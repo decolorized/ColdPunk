@@ -377,11 +377,11 @@ mw_err_t mw_hal_init(void)
 #endif
 
     // --- 1. TRNG (TZ 8.2) -------------------------------------------------
+    // A failure is not fatal: random.c keeps its fault flag set and the UI
+    // works in the degraded mode (no new seeds, see mw_random_healthy()).
     mw_rng_status_t rng = mw_random_init();
     if (rng != MW_RNG_OK) {
-        MW_LOGE("hal", "RNG init/self-test failed (%d). Refusing to boot.",
-                (int)rng);
-        return MW_ERR_IO;
+        MW_LOGE("hal", "RNG init/self-test failed (%d): degraded mode.", (int)rng);
     }
 
     // --- 2. PSRAM ---------------------------------------------------------
@@ -458,8 +458,12 @@ int mw_battery_percent(void)
 #if BATTERY_ADC_PIN >= 0
     // Eight samples through the calibrated ADC path; the divider is on the
     // board, so the header supplies its ratio.
+    // The SAR ADC is also the TRNG's noise source: switch the entropy source
+    // off for the reads and back on after them (random.h), under the RNG lock.
     uint32_t acc = 0;
+    mw_random_adc_begin();
     for (int i = 0; i < 8; ++i) acc += analogReadMilliVolts(BATTERY_ADC_PIN);
+    mw_random_adc_end();
     uint32_t mv = (acc / 8u) * (uint32_t)BATTERY_DIV_NUM
                              / (uint32_t)BATTERY_DIV_DEN;
 

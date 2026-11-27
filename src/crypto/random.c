@@ -27,6 +27,8 @@
 #include "esp_random.h"
 #include "esp_system.h"
 #include "bootloader_random.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #endif
 #endif
 
@@ -55,6 +57,41 @@ typedef struct {
 } mw_drbg_t;
 
 static mw_drbg_t g_drbg;
+
+// Sticky fault flag: set by any failed health test (boot, mw_random_selftest,
+// mw_random_reseed) and kept until the next power-on. The device does NOT
+// halt on it (owner's decision): new long-lived secrets (seeds, the eFuse key)
+// are refused, everything else keeps running on the DRBG, which is hedged
+// with wallet secrets before signing (mw_random_hedge) so signatures stay
+// safe without a working TRNG.
+static int g_rng_fault;
+
+// ---------------------------------------------------------------------------
+// Lock. The UI task (core 0) and the crypto task (core 1) both draw from the
+// DRBG; two unsynchronised drbg_generate() calls could read the same key and
+// counter and hand both tasks the same keystream. Every public entry point
+// takes this recursive mutex; the static helpers assume it is held.
+// The host build is single-threaded: no-op.
+// ---------------------------------------------------------------------------
+#if !defined(MW_HOST_BUILD) && defined(ARDUINO)
+static SemaphoreHandle_t g_rng_mutex = NULL;
+static StaticSemaphore_t g_rng_mutex_buf;
+
+static void rng_lock(void) {
+    if (g_rng_mutex == NULL) {
+        // First use is in setup(), before the UI and crypto tasks exist, so
+        // this lazy creation cannot race.
+        g_rng_mutex = xSemaphoreCreateRecursiveMutexStatic(&g_rng_mutex_buf);
+    }
+    (void)xSemaphoreTakeRecursive(g_rng_mutex, portMAX_DELAY);
+}
+static void rng_unlock(void) {
+    (void)xSemaphoreGiveRecursive(g_rng_mutex);
+}
+#else
+static void rng_lock(void)   { }
+static void rng_unlock(void) { }
+#endif
 
 #if defined(MW_HOST_BUILD)
 static const uint8_t* g_test_stream     = NULL;
@@ -232,7 +269,7 @@ static int apt_check(const uint8_t* s, size_t len) {
     return 0;
 }
 
-mw_rng_status_t mw_random_selftest(void) {
+static mw_rng_status_t selftest_locked(void) {
     uint8_t sample[MW_SELFTEST_SAMPLE];
     mw_rng_status_t st = MW_RNG_OK;
 
@@ -271,21 +308,93 @@ done:
     return st;
 }
 
+mw_rng_status_t mw_random_selftest(void) {
+    rng_lock();
+    const mw_rng_status_t st = selftest_locked();
+    if (st != MW_RNG_OK) g_rng_fault = 1;
+    rng_unlock();
+    return st;
+}
+
+int mw_random_healthy(void) {
+    rng_lock();
+    const int ok = g_drbg.initialised && !g_rng_fault;
+    rng_unlock();
+    return ok;
+}
+
+void mw_random_hedge(const void* secret, size_t secret_len,
+                     const void* context, size_t context_len) {
+    static const char tag[] = "mw-drbg-hedge";
+    uint8_t digest[MW_KECCAK_DIGEST];
+    mw_keccak_ctx ctx;
+
+    rng_lock();
+    mw_keccak_init(&ctx);
+    mw_keccak_update(&ctx, (const uint8_t*)tag, sizeof(tag) - 1);
+    mw_keccak_update(&ctx, g_drbg.key.data, MW_CHACHA_KEY_SIZE);
+    if (secret != NULL && secret_len > 0) {
+        mw_keccak_update(&ctx, (const uint8_t*)secret, secret_len);
+    }
+    if (context != NULL && context_len > 0) {
+        mw_keccak_update(&ctx, (const uint8_t*)context, context_len);
+    }
+    mw_keccak_final(&ctx, digest);
+    memcpy(g_drbg.key.data, digest, MW_CHACHA_KEY_SIZE);
+    g_drbg.counter = 0;
+    rng_unlock();
+
+    mw_memzero(digest, sizeof(digest));
+    mw_memzero(&ctx, sizeof(ctx));
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
 
 mw_rng_status_t mw_random_init(void) {
+    rng_lock();
 #if !defined(MW_HOST_BUILD) && defined(ARDUINO)
     bootloader_random_enable();
 #endif
     memset(&g_drbg, 0, sizeof(g_drbg));
 
     mw_rng_status_t st = drbg_reseed();
-    if (st != MW_RNG_OK) {
-        return st;
+    if (st == MW_RNG_OK) {
+        st = selftest_locked();
     }
-    return mw_random_selftest();
+    // A failed test leaves the DRBG seeded (with whatever the source gave) and
+    // the fault flag set; the caller decides, the device keeps running.
+    if (st != MW_RNG_OK) g_rng_fault = 1;
+    rng_unlock();
+    return st;
+}
+
+mw_rng_status_t mw_random_reseed(void) {
+    rng_lock();
+    mw_rng_status_t st = selftest_locked();     // NOT_INIT, or a bad raw source
+    // drbg_reseed() hashes the current key together with 64 fresh raw bytes,
+    // so the result is at least as strong as either: mixed in even when the
+    // test failed (it cannot make the state weaker).
+    const mw_rng_status_t rs = drbg_reseed();
+    if (st == MW_RNG_OK) st = rs;
+    if (st != MW_RNG_OK) g_rng_fault = 1;
+    rng_unlock();
+    return st;
+}
+
+void mw_random_adc_begin(void) {
+    rng_lock();
+#if !defined(MW_HOST_BUILD) && defined(ARDUINO)
+    bootloader_random_disable();
+#endif
+}
+
+void mw_random_adc_end(void) {
+#if !defined(MW_HOST_BUILD) && defined(ARDUINO)
+    bootloader_random_enable();
+#endif
+    rng_unlock();
 }
 
 // Fail closed (audit round 2, item 1). Random bytes feed IVs, the fake
@@ -307,15 +416,18 @@ static void rng_fatal(const char* why) {
 }
 
 void mw_random_bytes(void* out, size_t len) {
+    rng_lock();
     if (!g_drbg.initialised) {
         // Late initialisation: never hand back predictable bytes.
         if (drbg_reseed() != MW_RNG_OK) {
             if (out && len) memset(out, 0, len);   // never left as garbage
+            rng_unlock();
             rng_fatal("no entropy source");
             return;
         }
     }
     drbg_generate((uint8_t*)out, len);
+    rng_unlock();
 }
 
 void mw_random_hedged_scalar(void* scalar_out,
@@ -346,10 +458,12 @@ void mw_random_hedged_scalar(void* scalar_out,
 
 void mw_random_set_test_source(const uint8_t* stream, size_t len) {
 #if defined(MW_HOST_BUILD)
+    rng_lock();
     g_test_stream     = stream;
     g_test_stream_len = len;
     memset(&g_drbg, 0, sizeof(g_drbg));
     (void)drbg_reseed();
+    rng_unlock();
 #else
     (void)stream;
     (void)len;

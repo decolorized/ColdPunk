@@ -597,6 +597,16 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_BOOTONLY_W2]      = "Если на плате USB-UART мост\nсам дёргает BOOT и RESET\n(прошивка шла без кнопки),\nэто его не остановит: для чипа\nон то же, что кнопка.\nНе прошитое вашим ключом\nостанавливает только secure boot.",
     [XSTR_BOOTONLY_DONE]    = "Готово. Прошивка - только\nс зажатой кнопкой BOOT.",
     [XSTR_BOOTONLY_ALREADY] = "Уже включено.",
+    [XSTR_RNG_FAULT_TITLE]  = "Неисправен ГСЧ",
+    [XSTR_RNG_FAULT]        = "Аппаратный генератор случайных\nчисел не прошёл самопроверку.\nНовые кошельки создавать\nнельзя. Подпись работает\nбезопасно (nonce привязаны\nк ключам), но рекомендуем\nперевести средства на кошелёк\nс исправного устройства.",
+    [XSTR_RNG_FAULT_CREATE] = "ГСЧ неисправен: создание\nнового seed заблокировано.\nСоздайте кошелёк на исправном\nустройстве и переведите\nсредства туда.",
+    [XSTR_RNG_FAULT_EFUSE]  = "ГСЧ неисправен: ключ eFuse\nнельзя прожечь (это навсегда,\nа ключ был бы предсказуем).\nУстройство не может быть\nнастроено.",
+    [XSTR_SEED_WEAK_TITLE]  = "Слабый seed",
+    [XSTR_SEED_WEAK_HEAD]   = "Эта фраза не похожа на\nслучайную:",
+    [XSTR_SEED_WEAK_WORDS]  = "- повторы или ряды слов",
+    [XSTR_SEED_WEAK_BITS]   = "- в ключе есть закономерность",
+    [XSTR_SEED_WEAK_SMALL]  = "- ключ слишком мал (подбирается)",
+    [XSTR_SEED_WEAK_TAIL]   = "Её могут знать или подобрать\nдругие. Импортируйте только\nчтобы сразу вывести средства\nна новый кошелёк. Продолжить?",
 };
 
 static const char* const X_EN[XSTR_COUNT] = {
@@ -1028,6 +1038,16 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_BOOTONLY_W2]      = "A USB-UART bridge that works\nBOOT and RESET by itself\n(flashing worked without the\nbutton) is the same as the\nbutton for the chip: this does\nnot stop it. Only secure boot\nstops foreign firmware.",
     [XSTR_BOOTONLY_DONE]    = "Done. Flashing needs the\nBOOT button now.",
     [XSTR_BOOTONLY_ALREADY] = "Already on.",
+    [XSTR_RNG_FAULT_TITLE]  = "RNG failure",
+    [XSTR_RNG_FAULT]        = "The hardware random number\ngenerator failed its self-test.\nNew wallets cannot be created.\nSigning stays safe (nonces are\nbound to the keys), but move\nthe funds to a wallet made on\na working device.",
+    [XSTR_RNG_FAULT_CREATE] = "The RNG is faulty: creating a\nnew seed is blocked. Create\na wallet on a working device\nand move the funds there.",
+    [XSTR_RNG_FAULT_EFUSE]  = "The RNG is faulty: the eFuse\nkey cannot be burned (it is\npermanent and would be\npredictable). The device\ncannot be set up.",
+    [XSTR_SEED_WEAK_TITLE]  = "Weak seed",
+    [XSTR_SEED_WEAK_HEAD]   = "This phrase does not look\nrandom:",
+    [XSTR_SEED_WEAK_WORDS]  = "- repeated words or word runs",
+    [XSTR_SEED_WEAK_BITS]   = "- the key has a pattern",
+    [XSTR_SEED_WEAK_SMALL]  = "- the key is tiny (guessable)",
+    [XSTR_SEED_WEAK_TAIL]   = "Others may know or guess it.\nImport it only to move the\nfunds to a new wallet at once.\nContinue?",
 };
 
 /* ------------------------------------------------------------------ */

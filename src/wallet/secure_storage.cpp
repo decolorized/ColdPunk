@@ -289,6 +289,8 @@ extern "C" mw_err_t mw_secure_key_provision(void)
 
     // Already provisioned correctly -> nothing to do (and nothing CAN be done).
     if (mw_secure_key_status() == MW_OK) return MW_OK;
+    // A failed RNG self-test: never burn a possibly predictable permanent key.
+    if (!mw_random_healthy()) return MW_ERR_IO;
 
     // The highest completely unused block; a block burned with another
     // purpose cannot be reclaimed.
@@ -577,6 +579,26 @@ static mw_err_t derive_label_key(const char* label, uint8_t out[32], bool legacy
     return MW_OK;
 }
 
+// Synthetic GCM IV: HMAC-SHA256(key, "mw-seal-iv" || random16 || SHA-256(pt))
+// truncated to 16 bytes. With a healthy TRNG it is a random IV as before;
+// with a failed one (degraded mode, random.h) two different plaintexts never
+// get the same IV under the same key, so GCM's nonce-reuse failure (keystream
+// and authentication key exposure) cannot happen. The IV is stored with the
+// record, so the format and mw_unseal() are unchanged.
+static void seal_iv(const uint8_t key[32], const uint8_t* pt, size_t pt_len,
+                    uint8_t iv16[MW_GCM_IV_BYTES])
+{
+    uint8_t msg[10 + 16 + MW_SHA256_DIGEST];
+    uint8_t mac[MW_SHA256_DIGEST];
+    memcpy(msg, "mw-seal-iv", 10);
+    mw_random_bytes(msg + 10, 16);
+    mw_sha256(pt_len ? pt : (const uint8_t*)"", pt_len, msg + 26);
+    mw_hmac_sha256(key, 32, msg, sizeof msg, mac);
+    memcpy(iv16, mac, MW_GCM_IV_BYTES);
+    mw_memzero(msg, sizeof msg);
+    mw_memzero(mac, sizeof mac);
+}
+
 extern "C" mw_err_t mw_seal(const char* label, const uint8_t* pt, size_t pt_len,
                             uint8_t* iv16, uint8_t* tag16, uint8_t* ct, size_t ct_cap)
 {
@@ -590,7 +612,7 @@ extern "C" mw_err_t mw_seal(const char* label, const uint8_t* pt, size_t pt_len,
     err = derive_label_key(label, key, false);
     if (err != MW_OK) { mw_memzero(key, sizeof key); return err; }
 
-    mw_random_bytes(iv16, MW_GCM_IV_BYTES);
+    seal_iv(key, pt, pt_len, iv16);
     rc = mw_aes256_gcm_encrypt(key, iv16, MW_GCM_IV_BYTES, NULL, 0,
                                pt, pt_len, ct, tag16);
     mw_memzero(key, sizeof key);

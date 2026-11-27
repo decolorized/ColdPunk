@@ -26,6 +26,35 @@ mw_rng_status_t mw_random_selftest(void);
 
 void mw_random_bytes(void* out, size_t len);
 
+// 1 when the generator is seeded and no health test has failed since
+// power-on. 0 after any failure (sticky until reboot): the UI must then refuse
+// to create seeds or burn the eFuse key and tell the user to move the funds.
+int mw_random_healthy(void);
+
+// Folds secret material and a context into the DRBG key:
+//     key = keccak("mw-drbg-hedge" || key || secret || context)
+// Never weakens the state. Called before signing with the wallet's secret
+// keys and the transaction, so that with a dead TRNG every random value of
+// that signature (CLSAG decoy responses, Bulletproof+ blinding, additional
+// tx keys, pseudo-output masks, file IVs) is still unpredictable to anyone
+// without the keys and differs between transactions - the RFC 6979 idea
+// applied to the whole generator.
+void mw_random_hedge(const void* secret, size_t secret_len,
+                     const void* context, size_t context_len);
+
+// Mixes 64 fresh bytes of raw platform entropy into the DRBG key, after the
+// health tests pass on a fresh raw sample. Call right before generating
+// long-lived secrets (wallet seed): the boot seeding may be hours old.
+mw_rng_status_t mw_random_reseed(void);
+
+// The SAR ADC is the TRNG's noise source (bootloader_random_enable). Using the
+// ADC driver (analogRead) while it is enabled is not allowed and switches the
+// entropy off. Bracket every ADC read with these: begin takes the RNG lock and
+// disables the source, end re-enables it and releases the lock, so no DRBG
+// reseed can run on a disabled source. No-ops on the host.
+void mw_random_adc_begin(void);
+void mw_random_adc_end(void);
+
 // Hedged nonce (TZ 8.2): k = hash_to_scalar(TRNG(32) || deterministic_context).
 // Never produces a nonce that is weaker than either source alone.
 void mw_random_hedged_scalar(void* scalar_out,

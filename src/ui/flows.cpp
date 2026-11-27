@@ -44,6 +44,7 @@
 #include "../crypto/ed25519.h"
 #include "../crypto/memzero.h"
 #include "../crypto/random.h"
+#include "../monero/seed_strength.h"
 #include "../crypto/hash.h"
 #include "../hal/hal.h"
 #include "../hal/log.h"
@@ -502,6 +503,28 @@ static mw_err_t store_seed_wallet(const char* name, mw_seed_type_t type,
 }
 
 // ===========================================================================
+//  Imported seed plausibility (seed_strength.h)
+// ===========================================================================
+// Shows what looks wrong with an imported secret and asks whether to go on.
+// true: nothing found, or the user chose to continue.
+static bool seed_weak_confirm(uint32_t weak) {
+    if (weak == 0) return true;
+    MW_LOGE("wallet", "imported secret looks non-random (flags %02x)", (unsigned)weak);
+    char msg[400];
+    size_t used = 0;
+    const auto add = [&](const char* line) {
+        const int w = snprintf(msg + used, sizeof(msg) - used, "%s\n", line);
+        if (w > 0) used += ((size_t)w < sizeof(msg) - used) ? (size_t)w : sizeof(msg) - used - 1;
+    };
+    add(TX(XSTR_SEED_WEAK_HEAD));
+    if (weak & MW_SEEDW_WORDS) add(TX(XSTR_SEED_WEAK_WORDS));
+    if (weak & MW_SEEDW_BITS)  add(TX(XSTR_SEED_WEAK_BITS));
+    if (weak & MW_SEEDW_SMALL) add(TX(XSTR_SEED_WEAK_SMALL));
+    add(TX(XSTR_SEED_WEAK_TAIL));
+    return mw_ui_confirm(TX(XSTR_SEED_WEAK_TITLE), msg, T(STR_NEXT), T(STR_CANCEL));
+}
+
+// ===========================================================================
 //  Create wallet (TZ 4.2, 6.5)
 // ===========================================================================
 static mw_err_t flow_create_wallet(void) {
@@ -525,6 +548,15 @@ static mw_err_t flow_create_wallet(void) {
     memset(&ps, 0, sizeof(ps));
     memset(&keys, 0, sizeof(keys));
 
+    // RNG degraded mode (owner's decision, 2026-11): no new seed from a
+    // generator that failed its self-test - not even with dice, which are
+    // mixed with that generator. Importing and signing stay available.
+    if (!mw_random_healthy()) {
+        MW_LOGE("wallet", "create refused: RNG fault");
+        mw_ui_message(TX(XSTR_RNG_FAULT_TITLE), TX(XSTR_RNG_FAULT_CREATE));
+        return MW_ERR_ABORTED;
+    }
+
     if (!ensure_secure_key()) return MW_ERR_ABORTED;
 
     if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
@@ -542,8 +574,10 @@ static mw_err_t flow_create_wallet(void) {
     if (src < 0) return MW_ERR_ABORTED;
 
     if (src == 0) {
-        if (mw_random_selftest() != MW_RNG_OK) {
-            mw_ui_message(T(STR_ERR_GENERIC), T(STR_ERR_GENERIC));
+        // Health tests on a fresh raw sample, then 64 fresh TRNG bytes mixed
+        // into the DRBG: the seed does not rest on the boot seeding alone.
+        if (mw_random_reseed() != MW_RNG_OK) {
+            mw_ui_message(TX(XSTR_RNG_FAULT_TITLE), TX(XSTR_RNG_FAULT_CREATE));
             return MW_ERR_IO;
         }
         mw_random_bytes(entropy, sizeof(entropy));
@@ -564,8 +598,8 @@ static mw_err_t flow_create_wallet(void) {
         // The seed is at least as strong as the better of the two sources -
         // biased dice cannot weaken it and a broken TRNG is covered by the
         // dice. (Consequence: the seed cannot be recomputed from the rolls.)
-        if (mw_random_selftest() != MW_RNG_OK) {
-            mw_ui_message(T(STR_ERR_GENERIC), T(STR_ERR_GENERIC));
+        if (mw_random_reseed() != MW_RNG_OK) {
+            mw_ui_message(TX(XSTR_RNG_FAULT_TITLE), TX(XSTR_RNG_FAULT_CREATE));
             e = MW_ERR_IO;
             goto fail;
         }
@@ -719,6 +753,11 @@ static mw_err_t flow_import_keys(void) {
     if (have_spend && (!mw_sc_check(&spend) || mw_sc_is_zero(&spend))) {
         mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_KEY_HEX_BAD));
         e = MW_ERR_INVALID_ARG;
+        goto fail;
+    }
+    if (have_spend &&
+        !seed_weak_confirm(mw_seed_check_secret(spend.b, 32, 256, 1))) {
+        e = MW_ERR_ABORTED;
         goto fail;
     }
 
@@ -877,7 +916,21 @@ static mw_err_t flow_import_wallet(void) {
                 restore_height = mw_polyseed_restore_height(&ps, active_network());
             }
         }
-        if (e == MW_OK) break;
+        if (e == MW_OK) {
+            // Plausibility of the phrase (owner's request, 2026-11): warn,
+            // never refuse - the wallet may be needed to move the funds out.
+            uint32_t weak;
+            if (type == MW_SEED_MONERO_LEGACY) {
+                weak = mw_seed_check_words(indices, 24, 1626u) |
+                       mw_seed_check_secret(material, 32, 256, 1);
+            } else {
+                weak = mw_seed_check_words(indices + 1, 15, 2048u) |
+                       mw_seed_check_secret(ps.secret, MW_POLYSEED_SECRET_SIZE,
+                                            MW_POLYSEED_SECRET_BITS, 0);
+            }
+            if (!seed_weak_confirm(weak)) { e = MW_ERR_ABORTED; goto fail; }
+            break;
+        }
 
         suspect = checksum_suspect(type);
         start   = suspect;
@@ -2573,6 +2626,7 @@ static void ensure_usb_link(void) {
 // goes into the highest free key block; declining returns to the game.
 static bool efuse_gate(void) {
     if (mw_secure_key_status() == MW_OK) return true;
+    // mw_screen_efuse_provision_run() refuses with a faulty RNG and says why.
     MW_LOGI("boot", "no eFuse key: offering to provision it");
     if (mw_secure_key_target_block() >= 0)
         mw_ui_message(TX(XSTR_EFUSE_PROVISION), TX(XSTR_EFUSE_FIRST));
@@ -2654,6 +2708,12 @@ extern "C" void mw_shell_run(void) {
                 mw_ui_message(T(STR_ERR_GENERIC), note);
                 mw_hal_last_crash_forget();
             }
+        }
+
+        // RNG degraded mode: said at every unlock until the next power-on
+        // shows a healthy generator again.
+        if (!mw_random_healthy()) {
+            mw_ui_message(TX(XSTR_RNG_FAULT_TITLE), TX(XSTR_RNG_FAULT));
         }
 
         mw_ui_autolock_arm(true);

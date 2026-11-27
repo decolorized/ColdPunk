@@ -396,6 +396,22 @@ mw_err_t mw_sign_transaction(const mw_account_keys_t* keys, mw_transaction_t* tx
         }
     }
 
+    // Hedge the whole generator with this wallet's secret keys and the
+    // complete unsigned transaction before anything random is drawn. With a
+    // healthy TRNG this changes nothing; with a failed one (degraded mode,
+    // random.h) every random value below - CLSAG decoy responses, BP+
+    // blinding factors, additional tx keys, pseudo-output masks - is still
+    // unknown to anyone without the keys and differs for every transaction.
+    // The key-bearing nonces (CLSAG alpha, tx secret key) are hedged on their
+    // own as well (mw_random_hedged_scalar with message and secret key).
+    {
+        uint8_t sec[64];
+        memcpy(sec, keys->sec.spend.b, 32);
+        memcpy(sec + 32, keys->sec.view.b, 32);
+        mw_random_hedge(sec, sizeof(sec), tx, sizeof(*tx));
+        mw_memzero(sec, sizeof(sec));
+    }
+
     memset(out, 0, sizeof(*out));
     tx->n_outputs = tx->n_destinations;
     memset(tx->out_ki_valid, 0, sizeof(tx->out_ki_valid));

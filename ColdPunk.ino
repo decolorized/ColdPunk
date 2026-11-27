@@ -175,13 +175,21 @@ void setup() {
         MW_LOGE("boot", "HAL init failed: %s", mw_err_str(err));
     }
     log_boot_diagnostics();
+    // mw_hal_init() runs mw_random_init() again (with the log up); check the
+    // generator once more so a failure there is not lost.
+    if (rng == MW_RNG_OK) rng = mw_random_selftest();
 
     if (mw_ui_init() != MW_OK) {
         MW_LOGE("boot", "UI init failed");
     }
 
+    // A failed TRNG test does NOT stop the device (owner's decision): the
+    // fault flag in random.c stays set until the next power-on, the shell
+    // refuses new seeds and the eFuse key, warns the user to move the funds,
+    // and signing stays safe through mw_random_hedge() (sign.c).
     if (rng != MW_RNG_OK) {
-        fatal("TRNG self-test failed", MW_ERR_IO);
+        MW_LOGE("boot", "TRNG self-test failed (%d): degraded mode, no new seeds",
+                (int)rng);
     }
 
     // ---- 3. memory arenas -----------------------------------------------

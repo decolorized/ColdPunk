@@ -121,21 +121,32 @@ static mw_err_t sd_path(char out[MW_SD_PATH_MAX], const char* in)
 // --------------------------------------------------------------------------
 #if MW_SD_SDMMC
 // SDIO: 4-bit first; a card or a slot that only does 1-bit still mounts.
+#if !defined(SD_CLK) || !defined(SD_CMD) || !defined(SD_D0)
+#error "MW_SD_SDMMC boards must define SD_CLK, SD_CMD and SD_D0 (see boards/README.md)"
+#endif
+// 4-bit needs D1..D3. A board that wires only CLK/CMD/D0 sets MW_SD_SDMMC_1BIT
+// or simply leaves SD_D1..SD_D3 undefined; both build the 1-bit path only.
+#if !MW_SD_SDMMC_1BIT && defined(SD_D1) && defined(SD_D2) && defined(SD_D3)
+#define MW_SD_TRY_4BIT 1
+#else
+#define MW_SD_TRY_4BIT 0
+#endif
+
 static bool sd_mount_sdmmc(void)
 {
-#if MW_SD_SDMMC_1BIT
-    // Only CLK/CMD/D0 reach the GPIOs; DAT3 is pulled/driven high elsewhere.
-    return SD_MMC.setPins(SD_CLK, SD_CMD, SD_D0) &&
-           SD_MMC.begin(MW_SD_MOUNT, true /* 1-bit */, false, SDMMC_FREQ_DEFAULT, 5);
-#endif
+#if MW_SD_TRY_4BIT
     if (SD_MMC.setPins(SD_CLK, SD_CMD, SD_D0, SD_D1, SD_D2, SD_D3) &&
         SD_MMC.begin(MW_SD_MOUNT, false /* 4-bit */, false /* never format */,
                      SDMMC_FREQ_DEFAULT, 5)) {
         return true;
     }
     SD_MMC.end();
+#endif
+    // 1-bit: only CLK/CMD/D0 (on 1-bit boards DAT3 is pulled/driven high
+    // elsewhere); also the fallback for a card or slot that refuses 4-bit.
     return SD_MMC.setPins(SD_CLK, SD_CMD, SD_D0) &&
-           SD_MMC.begin(MW_SD_MOUNT, true /* 1-bit */, false, SDMMC_FREQ_DEFAULT, 5);
+           SD_MMC.begin(MW_SD_MOUNT, true /* 1-bit */, false /* never format */,
+                        SDMMC_FREQ_DEFAULT, 5);
 }
 
 mw_err_t mw_sd_init(void)

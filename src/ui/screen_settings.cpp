@@ -48,6 +48,7 @@
 #include "../wallet/ki_cache.h"
 #include "../wallet/secure_storage.h"
 #include "../wallet/session.h"
+#include "../crypto/random.h"
 #include "../crypto/memzero.h"
 #include "../hal/touch_map.h"
 #include "../hal/display_drivers.h"
@@ -311,6 +312,13 @@ void mw_efuse_blocks_text(char* out, size_t cap) {
 
 bool mw_screen_efuse_provision_run(void) {
     if (mw_secure_key_status() == MW_OK) return true;   // already burned
+    // RNG degraded mode: the key is permanent; one made by a failed generator
+    // could be predictable for ever. Refused (owner's decision, 2026-11).
+    if (!mw_random_healthy()) {
+        MW_LOGE("settings", "eFuse provisioning refused: RNG fault");
+        mw_ui_message(TX(XSTR_RNG_FAULT_TITLE), TX(XSTR_RNG_FAULT_EFUSE));
+        return false;
+    }
 
     const int blk = mw_secure_key_target_block();
     if (blk < 0) {

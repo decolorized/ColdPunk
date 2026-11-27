@@ -330,16 +330,34 @@ mw_err_t mw_file_seal_k(const mw_file_kind_t* kind,
     }
 
     uint8_t* body = out + head;
-    mw_chacha_iv iv;
-    mw_random_bytes(iv.data, MW_IV_LEN);
-    memcpy(body, iv.data, MW_IV_LEN);
-
     mw_chacha_key key;
     if (file_key != NULL) {
         key = *file_key;
     } else {
         mw_file_key(keys, &key);
     }
+
+    // Synthetic IV: keccak(random || key || plaintext). With a healthy TRNG
+    // it is as random as before; with a failed one (degraded mode) two
+    // different files still never share a ChaCha20 IV under the same key -
+    // only an identical file gets an identical IV, which leaks nothing.
+    mw_chacha_iv iv;
+    {
+        uint8_t rnd[MW_IV_LEN], d[MW_KECCAK_DIGEST];
+        mw_keccak_ctx kc;
+        mw_random_bytes(rnd, sizeof(rnd));
+        mw_keccak_init(&kc);
+        mw_keccak_update(&kc, (const uint8_t*)"mw-file-iv", 10);
+        mw_keccak_update(&kc, rnd, sizeof(rnd));
+        mw_keccak_update(&kc, key.data, sizeof(key.data));
+        mw_keccak_update(&kc, plaintext, plaintext_len);
+        mw_keccak_final(&kc, d);
+        memcpy(iv.data, d, MW_IV_LEN);
+        mw_memzero(rnd, sizeof(rnd));
+        mw_memzero(d, sizeof(d));
+        mw_memzero(&kc, sizeof(kc));
+    }
+    memcpy(body, iv.data, MW_IV_LEN);
     mw_chacha20(plaintext, plaintext_len, &key, &iv, body + MW_IV_LEN);
     mw_memzero(&key, sizeof(key));
 
