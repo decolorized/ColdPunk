@@ -1,6 +1,8 @@
 // microSD: over SPI (sharing the display bus, TZ 2.2 / 3.2) or over SDIO
 // (SD_MMC) when the board header sets MW_SD_SDMMC (ES3C28P). Waveshare
-// ESP32-S3-Touch-LCD-2 uses SPI on the display bus.
+// ESP32-S3-Touch-LCD-2 uses SPI on the display bus. Waveshare
+// ESP32-S3-Touch-LCD-3.5B uses SD_MMC in 1-bit mode (MW_SD_SDMMC_1BIT) with
+// DAT3/CS on the TCA9554 expander, held high so the card stays in SD mode.
 //
 // FAT32 with long file names, files up to MW_SD_FILE_MAX (256 KB, the same
 // ceiling as the USB link).  A file is always read whole into the caller's
@@ -29,6 +31,7 @@
 #include <Arduino.h>
 #include <string.h>
 #include "display_drivers.h"
+#include "io_expander.h"
 
 #if !HAS_SD
 
@@ -120,6 +123,11 @@ static mw_err_t sd_path(char out[MW_SD_PATH_MAX], const char* in)
 // SDIO: 4-bit first; a card or a slot that only does 1-bit still mounts.
 static bool sd_mount_sdmmc(void)
 {
+#if MW_SD_SDMMC_1BIT
+    // Only CLK/CMD/D0 reach the GPIOs; DAT3 is pulled/driven high elsewhere.
+    return SD_MMC.setPins(SD_CLK, SD_CMD, SD_D0) &&
+           SD_MMC.begin(MW_SD_MOUNT, true /* 1-bit */, false, SDMMC_FREQ_DEFAULT, 5);
+#endif
     if (SD_MMC.setPins(SD_CLK, SD_CMD, SD_D0, SD_D1, SD_D2, SD_D3) &&
         SD_MMC.begin(MW_SD_MOUNT, false /* 4-bit */, false /* never format */,
                      SDMMC_FREQ_DEFAULT, 5)) {
@@ -137,6 +145,10 @@ mw_err_t mw_sd_init(void)
         pinMode(SD_DETECT, INPUT_PULLUP);
         if (digitalRead(SD_DETECT) != LOW) return MW_ERR_IO;   // no card
     }
+#if HAS_IO_EXPANDER
+    // DAT3 high at CMD0 selects SD (not SPI) mode.
+    if (IOEXP_SD_CS >= 0) mw_ioexp_write(IOEXP_SD_CS, true);
+#endif
     if (!sd_mount_sdmmc()) { SD_MMC.end(); return MW_ERR_IO; }
     if (SD_MMC.cardType() == CARD_NONE) { SD_MMC.end(); return MW_ERR_IO; }
     s_sd_ready = true;

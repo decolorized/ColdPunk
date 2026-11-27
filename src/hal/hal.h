@@ -21,6 +21,7 @@ extern "C" {
 #define DISPLAY_ILI9488 5
 #define DISPLAY_SSD1306 6
 #define DISPLAY_SH1106  7
+#define DISPLAY_AXS15231B 8   // QSPI, built-in touch (Waveshare ESP32-S3-Touch-LCD-3.5B)
 
 // ---------------- touch ----------------------------------------------------
 #define TOUCH_NONE    0
@@ -29,6 +30,7 @@ extern "C" {
 #define TOUCH_CST816S 3
 #define TOUCH_GT911   4
 #define TOUCH_XPT2046 5
+#define TOUCH_AXS15231B 6     // touch half of the AXS15231B, I2C 0x3B
 // CST816D / CST816T use the CST816S register map (0x15, regs 0x01..0x06).
 #define TOUCH_CST816D TOUCH_CST816S
 #define TOUCH_CST816T TOUCH_CST816S

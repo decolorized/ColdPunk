@@ -45,6 +45,7 @@
 #include "../hal/log.h"
 
 #include "../hal/hal.h"
+#include "../hal/display_drivers.h"   // MW_DISPLAY_CANVAS
 #include "../hal/touch_map.h"
 #include "../config/app_config.h"
 #include "../wallet/secure_storage.h"
@@ -237,6 +238,11 @@ static void mw_flush_cb(lv_display_t* disp, const lv_area_t* area, uint8_t* px_m
     mw_display_blit((int16_t)area->x1, (int16_t)area->y1, w, h,
                     (const uint16_t*)px_map);
     mw_display_wait_dma();
+#if defined(MW_DISPLAY_CANVAS) && MW_DISPLAY_CANVAS
+    // Full-frame panel (AXS15231B over QSPI): blits fill a canvas, the whole
+    // frame is sent once LVGL has rendered its last area.
+    if (lv_display_flush_is_last(disp)) mw_display_flush();
+#endif
     lv_display_flush_ready(disp);
 }
 #else
@@ -246,6 +252,9 @@ static void mw_flush_cb(lv_disp_drv_t* drv, const lv_area_t* area, lv_color_t* c
     mw_display_blit((int16_t)area->x1, (int16_t)area->y1, w, h,
                     (const uint16_t*)colors);
     mw_display_wait_dma();
+#if defined(MW_DISPLAY_CANVAS) && MW_DISPLAY_CANVAS
+    if (lv_disp_flush_is_last(drv)) mw_display_flush();
+#endif
     lv_disp_flush_ready(drv);
 }
 #endif

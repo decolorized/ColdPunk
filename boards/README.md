@@ -60,6 +60,7 @@ the three routes finds a header, the build stops with a pointer to this file.
 | `es3c28p.h` | ILI9341 240×320 SPI | FT6336G (I²C) | — | yes, SDIO (SD_MMC) | no | no | TZ 2.2 reference board |
 | `esp32s3_st7789_240x320.h` | ST7789 240×320 SPI, CS on GPIO10 | **none** | 6 buttons | **no** | no | no | YD-ESP32-S3 + a wired 2.0″/2.4″ module, same pins as the 240×240 board (`MW_BOARD_ST7789_240x320`) |
 | `esp32s3_touch_lcd_2_240x320.h` | ST7789T3 240×320 SPI, landscape | CST816D (I²C) | — | yes, shared bus (CS IO41) | no | no | Waveshare ESP32-S3-Touch-LCD-2 (`MW_BOARD_TOUCH_LCD_2`) |
+| `esp32s3_touch_lcd_3_5b.h` | AXS15231B 320×480 **QSPI**, landscape, full-frame PSRAM canvas | AXS15231B built-in (I²C 0x3B) | — | yes, SD_MMC 1-bit (DAT3 on TCA9554) | no (connector present) | no (AXP2101, not read) | Waveshare ESP32-S3-Touch-LCD-3.5B (`MW_BOARD_TOUCH_LCD_3_5B`); LCD reset via TCA9554 expander; **untested** |
 | `esp32s3_st7789_240x240.h` | ST7789 240×240 SPI, no CS | **none** | 6 buttons | **no** | no | no | YD-ESP32-S3 (DevKitC-1 clone) + a wired display module (`MW_BOARD_ST7789_240x240`), wiring in `tools/docs/boards/` |
 | `esp32s3_gc9a01_round.h` | GC9A01 240×240 round | CST816S (I²C) | — | **no** | no | GPIO1 | Waveshare ESP32-S3-Touch-LCD-1.28; USB only |
 | `esp32s3_ili9488_320x480.h` | ILI9488 320×480 SPI | XPT2046 (SPI, resistive) | — | yes, shared bus | no | GPIO4 | the only board that really needs calibration |
@@ -176,6 +177,12 @@ header never has to be touched when a new knob is added.
 | `CAM_LEDC_CHANNEL` / `_TIMER` | `LEDC_CHANNEL_1` / `LEDC_TIMER_1` | must not collide with the backlight |
 | `CAM_VFLIP` / `CAM_HMIRROR` | 0 / 0 | sensor orientation |
 | `LCD_R0…B4`, `LCD_DE/VSYNC/HSYNC/PCLK`, `LCD_SPI_*`, porches, `LCD_ST7701_INIT_OPS` | — / typical 480×480 | ST7701S RGB panels |
+| `TFT_D0…TFT_D3` | — (required) | QSPI data lines (`DISPLAY_AXS15231B`) |
+| `LCD_AXS15231B_INIT_OPS` | `axs15231b_320480_type1_init_operations` | Arduino_GFX register set for the AXS15231B glass |
+| `MW_SD_SDMMC` / `MW_SD_SDMMC_1BIT` | 0 / 0 | SD over SDIO; 1-bit = only `SD_CLK`/`SD_CMD`/`SD_D0` wired |
+| `HAS_IO_EXPANDER` | 0 | TCA9554/PCA9554 on I²C (`src/hal/io_expander.cpp`) |
+| `IOEXP_I2C_ADDR` / `IOEXP_SDA` / `IOEXP_SCL` | 0x20 / `TOUCH_SDA` / `TOUCH_SCL` | expander bus; init scans 0x20–0x27 if the address does not answer |
+| `IOEXP_LCD_RST` / `IOEXP_SD_CS` / `IOEXP_CAM_PWDN` / `IOEXP_PA_EN` | −1 | expander bit (0–7) for panel reset, SD DAT3/CS (held high), camera PWDN (held high), amplifier enable (held low) |
 
 ### Checks to run before trusting a new header
 

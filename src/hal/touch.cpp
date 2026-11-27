@@ -1,5 +1,6 @@
 // Touch controllers of TZ 2.4: FT6336G, FT6236, CST816S, GT911 (I2C) and
-// XPT2046 (SPI).
+// XPT2046 (SPI), plus the touch half of the AXS15231B (I2C 0x3B, Waveshare
+// ESP32-S3-Touch-LCD-3.5B).
 //
 // Capacitive controllers report pixels in the glass's own (rotation 0) axes.
 // They go through the fixed map of touch_map.h: board fix-ups
@@ -73,6 +74,8 @@ static const char* driver_name(void)
     return "CST816S";
 #elif TOUCH_DRIVER == TOUCH_GT911
     return "GT911";
+#elif TOUCH_DRIVER == TOUCH_AXS15231B
+    return "AXS15231B";
 #else
     return "XPT2046";
 #endif
@@ -166,6 +169,25 @@ static bool gt911_wr8(uint16_t reg, uint8_t val)
 }
 #endif  // GT911
 
+#if TOUCH_DRIVER == TOUCH_AXS15231B
+// The AXS15231B has no register map on its touch port: the host writes an
+// 11-byte read command (B5 AB A5 5A 00 00 <len BE16> 00 00 00) and then reads
+// <len> bytes back.  Reply: [0] gesture, [1] number of points, then per point
+// XH (event in bits 7:6, X bits 11:8), XL, YH (Y bits 11:8), YL, 2 more bytes.
+#define AXS_TOUCH_ADDR 0x3B
+static bool axs_read(uint8_t* buf, size_t len)
+{
+    static const uint8_t cmd[11] = { 0xB5, 0xAB, 0xA5, 0x5A, 0x00, 0x00,
+                                     0x00, 0x08, 0x00, 0x00, 0x00 };
+    Wire.beginTransmission(AXS_TOUCH_ADDR);
+    Wire.write(cmd, sizeof(cmd));
+    if (Wire.endTransmission() != 0) return false;
+    if ((size_t)Wire.requestFrom((int)AXS_TOUCH_ADDR, (int)len) != len) return false;
+    for (size_t i = 0; i < len; ++i) buf[i] = (uint8_t)Wire.read();
+    return true;
+}
+#endif
+
 static int raw_read(int32_t* u, int32_t* v)
 {
 #if (TOUCH_DRIVER == TOUCH_FT6336G) || (TOUCH_DRIVER == TOUCH_FT6236) || \
@@ -213,6 +235,17 @@ static int raw_read(int32_t* u, int32_t* v)
     }
     gt911_wr8(0x814E, 0x00);                            // ack, always
     return ok ? RAW_CONTACT : RAW_NONE;
+#elif TOUCH_DRIVER == TOUCH_AXS15231B
+    uint8_t b[8];
+    if (!axs_read(b, sizeof(b))) return RAW_NONE;
+    // 0 points = released; anything above 2 is the chip's idle filler.
+    if (b[1] == 0 || b[1] > 2) return RAW_NONE;
+    const uint8_t ev = (uint8_t)(b[2] >> 6);            // FT-style flag
+    if (ev == 3) return RAW_NONE;
+    *u = (int32_t)(((uint16_t)(b[2] & 0x0F) << 8) | b[3]);
+    *v = (int32_t)(((uint16_t)(b[4] & 0x0F) << 8) | b[5]);
+    if (*u >= TOUCH_NATIVE_W || *v >= TOUCH_NATIVE_H) return RAW_NONE;
+    return (ev == 1) ? RAW_LIFT : RAW_CONTACT;
 #else
 #error "TOUCH_DRIVER is not one of the TZ 2.4 controllers"
 #endif
@@ -266,6 +299,8 @@ static mw_err_t bus_init(void)
 #else
 #if TOUCH_DRIVER == TOUCH_CST816S
     const uint8_t addr = 0x15;
+#elif TOUCH_DRIVER == TOUCH_AXS15231B
+    const uint8_t addr = AXS_TOUCH_ADDR;
 #else
     const uint8_t addr = 0x38;
 #endif

@@ -218,6 +218,40 @@
 #ifndef SD_DETECT
 #define SD_DETECT -1                   // card-detect switch, active low
 #endif
+#ifndef MW_SD_SDMMC
+#define MW_SD_SDMMC 0                  // 1: SDIO (SD_MMC) instead of SPI
+#endif
+#ifndef MW_SD_SDMMC_1BIT
+#define MW_SD_SDMMC_1BIT 0             // 1: only CLK/CMD/D0 are wired
+#endif
+
+// I2C IO expander (TCA9554 / PCA9554).  Some boards route LCD reset, the SD
+// DAT3/CS line or the camera PWDN through it instead of a GPIO.  Pins are
+// expander bit numbers (0..7), -1 = not on the expander.
+#ifndef HAS_IO_EXPANDER
+#define HAS_IO_EXPANDER 0
+#endif
+#ifndef IOEXP_I2C_ADDR
+#define IOEXP_I2C_ADDR 0x20            // TCA9554 with A2..A0 = 000
+#endif
+#ifndef IOEXP_SDA
+#define IOEXP_SDA TOUCH_SDA
+#endif
+#ifndef IOEXP_SCL
+#define IOEXP_SCL TOUCH_SCL
+#endif
+#ifndef IOEXP_LCD_RST
+#define IOEXP_LCD_RST -1
+#endif
+#ifndef IOEXP_SD_CS
+#define IOEXP_SD_CS -1
+#endif
+#ifndef IOEXP_CAM_PWDN
+#define IOEXP_CAM_PWDN -1
+#endif
+#ifndef IOEXP_PA_EN
+#define IOEXP_PA_EN -1
+#endif
 #ifndef HAS_CAMERA
 #define HAS_CAMERA 0
 #endif
@@ -314,10 +348,37 @@
 #define MW_DISPLAY_RGB_PANEL 0
 #endif
 
+// True when the panel is an AXS15231B on a 4-wire QSPI bus (Waveshare
+// ESP32-S3-Touch-LCD-3.5B).  Over QSPI this controller ignores the row
+// address of a partial window, so the frame is composed in a full-size
+// Arduino_Canvas in PSRAM and pushed whole (MW_DISPLAY_CANVAS): blits only
+// write the canvas, mw_display_flush() sends it, and lvgl_port.cpp calls
+// that once per LVGL frame (on the last flushed area).
+#if (DISPLAY_DRIVER == DISPLAY_AXS15231B)
+#define MW_DISPLAY_QSPI   1
+#define MW_DISPLAY_CANVAS 1
+#else
+#define MW_DISPLAY_QSPI   0
+#define MW_DISPLAY_CANVAS 0
+#endif
+#if MW_DISPLAY_QSPI
+// QSPI data lines; TFT_CS / TFT_SCK / TFT_RST / TFT_BL are the usual names.
+#  ifndef TFT_D0
+#    error "QSPI panel: board_config.h must define TFT_D0..TFT_D3"
+#  endif
+// Arduino_GFX ships several AXS15231B register sets; which one a 320x480
+// glass needs is panel-specific.  Override in board_config.h if the image is
+// garbled (e.g. axs15231b_320480_type2_init_operations).
+#  ifndef LCD_AXS15231B_INIT_OPS
+#    define LCD_AXS15231B_INIT_OPS axs15231b_320480_type1_init_operations
+#  endif
+#endif
+
 // The SD card shares the display SPI bus whenever the clock pin matches.
 // When it does, the GFX backend must be the SPIClass-based Arduino_HWSPI so
 // both users arbitrate through beginTransaction()/endTransaction().
-#if HAS_SD && !MW_DISPLAY_MONO && !MW_DISPLAY_RGB_PANEL && (SD_SCK == TFT_SCK)
+#if HAS_SD && !MW_DISPLAY_MONO && !MW_DISPLAY_RGB_PANEL && !MW_DISPLAY_QSPI && \
+    !MW_SD_SDMMC && (SD_SCK == TFT_SCK)
 #define MW_SPI_BUS_SHARED 1
 #else
 #define MW_SPI_BUS_SHARED 0

@@ -29,6 +29,7 @@
 #include <Arduino.h>
 #include <string.h>
 #include "display_drivers.h"
+#include "io_expander.h"
 #include "log.h"
 
 // ---------------------------------------------------------------------------
@@ -139,6 +140,12 @@ static Arduino_ESP32RGBPanel* s_panel = nullptr;
 static Arduino_RGB_Display*   s_rgb   = nullptr;
 #endif
 
+#if MW_DISPLAY_CANVAS
+// Full-frame canvas (PSRAM) in front of the panel; s_gfx points at it.
+static Arduino_GFX*    s_panel_gfx = nullptr;
+static Arduino_Canvas* s_canvas    = nullptr;
+#endif
+
 Arduino_GFX* mw_display_gfx(void) { return s_gfx; }
 
 static bool mw_gfx_build(void)
@@ -173,6 +180,27 @@ static bool mw_gfx_build(void)
         DISPLAY_ROTATION, true /* auto_flush */,
         s_bus, TFT_RST, LCD_ST7701_INIT_OPS, LCD_ST7701_INIT_OPS_LEN);
     s_gfx = s_rgb;
+    return s_gfx != nullptr;
+
+#elif MW_DISPLAY_QSPI
+    // ---- AXS15231B 320x480 over QSPI (Waveshare ESP32-S3-Touch-LCD-3.5B) ----
+    // Reset comes from the IO expander (mw_display_init), so the driver gets
+    // no RST pin and only issues a software reset.  The panel object stays in
+    // rotation 0; the canvas does the rotation and pushes whole frames,
+    // because over QSPI the controller does not honour the row address of a
+    // partial window.  Arduino_Canvas allocates its 300 KB frame in PSRAM.
+    s_bus = new Arduino_ESP32QSPI(TFT_CS, TFT_SCK, TFT_D0, TFT_D1, TFT_D2, TFT_D3);
+    if (!s_bus) return false;
+    s_panel_gfx = new Arduino_AXS15231B(s_bus, TFT_RST, 0 /* rotation */,
+                                        DISPLAY_IPS ? true : false,
+                                        DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                                        0, 0, 0, 0,
+                                        LCD_AXS15231B_INIT_OPS,
+                                        sizeof(LCD_AXS15231B_INIT_OPS));
+    if (!s_panel_gfx) return false;
+    s_canvas = new Arduino_Canvas(DISPLAY_WIDTH, DISPLAY_HEIGHT, s_panel_gfx,
+                                  0, 0, DISPLAY_ROTATION);
+    s_gfx = s_canvas;
     return s_gfx != nullptr;
 
 #else   // ---- SPI colour panels -------------------------------------------
@@ -233,6 +261,14 @@ mw_err_t mw_display_init(void)
 {
     if (s_gfx) return MW_OK;
 
+#if HAS_IO_EXPANDER
+    // Boards whose panel reset (and SD DAT3, camera PWDN) sit on an I2C
+    // expander: put those lines in a safe state and reset the panel before
+    // the driver sends its init sequence.
+    if (!mw_ioexp_init()) return MW_ERR_IO;
+    mw_ioexp_lcd_reset();
+#endif
+
 #if MW_SPI_BUS_SHARED
     // Bring the shared bus up once, here, before either user touches it.
     // The SD chip select must be inactive while the panel is initialised.
@@ -266,6 +302,9 @@ mw_err_t mw_display_init(void)
             (s_log_w == MW_DISPLAY_EXPECT_W) ? "" : " (driver keeps the axes)");
 
     s_gfx->fillScreen(0x0000);          // dark theme (TZ 4.1) from frame one
+#if MW_DISPLAY_CANVAS
+    s_canvas->flush();
+#endif
     return MW_OK;
 }
 
@@ -281,12 +320,21 @@ void mw_display_blit(int16_t x, int16_t y, int16_t w, int16_t h,
 
 void mw_display_fill(uint16_t rgb565)
 {
-    if (s_gfx) s_gfx->fillScreen(rgb565);
+    if (!s_gfx) return;
+    s_gfx->fillScreen(rgb565);
+#if MW_DISPLAY_CANVAS
+    // Overwrites the whole PSRAM frame too, so whatever was on screen (a
+    // seed, a QR) does not linger in the canvas after a black fill.
+    s_canvas->flush();
+#endif
 }
 
 void mw_display_flush(void)
 {
-#if MW_DISPLAY_RGB_PANEL
+#if MW_DISPLAY_CANVAS
+    // Push the composed frame.  lvgl_port.cpp calls this once per LVGL frame.
+    if (s_canvas) s_canvas->flush();
+#elif MW_DISPLAY_RGB_PANEL
     // Arduino_RGB_Display was built with auto_flush = true, so the bounce
     // buffer is already pushed; flush() is kept for the manual-flush variant.
     if (s_rgb) s_rgb->flush();
@@ -300,7 +348,12 @@ void mw_display_wait_dma(void)
     // exists so lvgl_port.cpp can call lv_disp_flush_ready() unconditionally
     // and so an async DMA backend can be dropped in later without touching
     // the port.
+#if MW_DISPLAY_CANVAS
+    // Blits only wrote the PSRAM canvas; the frame goes out from
+    // mw_display_flush() after the last area of the LVGL frame.
+#else
     mw_display_flush();
+#endif
 }
 
 // ===========================================================================
