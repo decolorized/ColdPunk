@@ -61,6 +61,25 @@ void mw_aes256_encrypt_block(const uint8_t key[MW_AES256_KEY_BYTES],
                              const uint8_t in[MW_AES_BLOCK_BYTES],
                              uint8_t out[MW_AES_BLOCK_BYTES]);
 
+// 2026-11: AES-256-GCM in parts (no AAD), for records too large to hold in
+// RAM twice (the key image container). The result is exactly that of the
+// one-shot calls above over the concatenated data.
+//   * every update but the last takes a multiple of 16 bytes; after an
+//     update of another length the stream only finishes;
+//   * `out` may alias `in`;
+//   * decrypting hands out plaintext BEFORE the tag is checked: the caller
+//     must discard everything it took from the stream unless
+//     mw_gcm_stream_verify() returns MW_AES_GCM_OK.
+// The context is allocated (NULL: no memory or a bad argument) and wiped by
+// mw_gcm_stream_free().
+typedef struct mw_gcm_stream mw_gcm_stream_t;
+mw_gcm_stream_t* mw_gcm_stream_new(const uint8_t key[MW_AES256_KEY_BYTES],
+                                   const uint8_t* iv, size_t iv_len, int decrypting);
+int  mw_gcm_stream_update(mw_gcm_stream_t* s, const uint8_t* in, size_t len, uint8_t* out);
+int  mw_gcm_stream_finish(mw_gcm_stream_t* s, uint8_t tag[MW_GCM_TAG_BYTES]);   // encrypting
+int  mw_gcm_stream_verify(mw_gcm_stream_t* s, const uint8_t tag[MW_GCM_TAG_BYTES]); // decrypting
+void mw_gcm_stream_free(mw_gcm_stream_t* s);
+
 #ifdef __cplusplus
 }
 #endif

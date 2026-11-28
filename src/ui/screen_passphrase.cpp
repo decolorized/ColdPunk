@@ -128,6 +128,30 @@ mw_err_t mw_screen_passphrase_open_run(const char* wallet_name, char* out,
     snprintf(title, sizeof(title), "%s: %s", wallet_name ? wallet_name : "",
              T(STR_PASSPHRASE));
     mw_session_wipe_input();
+    // 2026-11-28 (owner): the entry always starts on the large digit pad - a
+    // PIN or a passphrase of digits opens from there (masked, no review);
+    // "ABC" goes to the full keyboard for a passphrase with letters.
+    {
+        char pad[17];                             // MW_PIN_MAX digits
+        bool letters = false;
+        for (;;) {
+            memset(pad, 0, sizeof(pad));
+            const mw_err_t pe = mw_screen_pin_run_alt(title, TX(XSTR_PP_PAD_HINT), pad,
+                                                      sizeof(pad), true, "ABC", &letters);
+            if (pe != MW_OK) {
+                mw_memzero(pad, sizeof(pad));
+                mw_memzero(out, out_cap);
+                return MW_ERR_ABORTED;
+            }
+            if (letters) break;
+            if (pad[0]) {
+                snprintf(out, out_cap, "%s", pad);
+                mw_memzero(pad, sizeof(pad));
+                return MW_OK;
+            }
+        }
+        mw_memzero(pad, sizeof(pad));
+    }
     // 0.3.6: what was typed is shown before the slow open - Back returns to
     // the keyboard with it, Open opens. `out` keeps the text between rounds.
     for (;;) {

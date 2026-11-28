@@ -531,6 +531,11 @@ mw_err_t mw_sd_list_files(const char* dir, mw_sd_entry_t* out, int max, int* cou
 // The first `cap` bytes of a file (fewer for a short file).
 mw_err_t mw_sd_read_head(const char* path, uint8_t* buf, size_t cap, size_t* len);
 bool     mw_sd_exists(const char* path);
+// 2026-11-28: one file read in pieces, of any size (the firmware update,
+// fw_update_esp32.cpp). One at a time; reopen to start over.
+mw_err_t mw_sd_stream_open(const char* path, uint32_t* size);
+mw_err_t mw_sd_stream_read(uint8_t* buf, size_t cap, size_t* got);
+void     mw_sd_stream_close(void);
 // Sets the FAT modification time (the device has no clock of its own).
 mw_err_t mw_sd_set_mtime(const char* path, int64_t unix_time);
 // Fresh mount for one piece of work: whatever was mounted before is released

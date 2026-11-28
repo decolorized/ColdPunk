@@ -619,6 +619,49 @@ extern "C" mw_err_t mw_seal(const char* label, const uint8_t* pt, size_t pt_len,
     return (rc == MW_AES_GCM_OK) ? MW_OK : MW_ERR_INVALID_ARG;
 }
 
+// 2026-11: sealing in parts (secure_storage.h). The synthetic IV takes the
+// caller's commitment to the plaintext in place of SHA-256(pt).
+static void seal_iv_commit(const uint8_t key[32], const uint8_t commit[32],
+                           uint8_t iv16[MW_GCM_IV_BYTES])
+{
+    uint8_t msg[12 + 16 + 32];
+    uint8_t mac[MW_SHA256_DIGEST];
+    memcpy(msg, "mw-seal-iv-s", 12);
+    mw_random_bytes(msg + 12, 16);
+    memcpy(msg + 28, commit, 32);
+    mw_hmac_sha256(key, 32, msg, sizeof msg, mac);
+    memcpy(iv16, mac, MW_GCM_IV_BYTES);
+    mw_memzero(msg, sizeof msg);
+    mw_memzero(mac, sizeof mac);
+}
+
+extern "C" mw_err_t mw_seal_stream_begin(const char* label, const uint8_t commit[32], uint8_t iv16[16],
+                              mw_gcm_stream_t** out)
+{
+    uint8_t key[32];
+    if (!label || !commit || !iv16 || !out) return MW_ERR_INVALID_ARG;
+    *out = NULL;
+    mw_err_t err = derive_label_key(label, key, false);
+    if (err != MW_OK) { mw_memzero(key, sizeof key); return err; }
+    seal_iv_commit(key, commit, iv16);
+    *out = mw_gcm_stream_new(key, iv16, MW_GCM_IV_BYTES, 0);
+    mw_memzero(key, sizeof key);
+    return *out ? MW_OK : MW_ERR_MEMORY;
+}
+
+extern "C" mw_err_t mw_unseal_stream_begin(const char* label, const uint8_t iv16[16], bool legacy,
+                                mw_gcm_stream_t** out)
+{
+    uint8_t key[32];
+    if (!label || !iv16 || !out) return MW_ERR_INVALID_ARG;
+    *out = NULL;
+    mw_err_t err = derive_label_key(label, key, legacy);
+    if (err != MW_OK) { mw_memzero(key, sizeof key); return err; }
+    *out = mw_gcm_stream_new(key, iv16, MW_GCM_IV_BYTES, 1);
+    mw_memzero(key, sizeof key);
+    return *out ? MW_OK : MW_ERR_MEMORY;
+}
+
 static bool g_last_legacy = false;
 
 extern "C" mw_err_t mw_unseal(const char* label, const uint8_t* ct, size_t ct_len,

@@ -24,6 +24,8 @@
 #             encryption itself (irreversible)
 #   update/   signed and encrypted: for flash.sh / flash.bat on a device that
 #             is already secured
+#   sd/       (A/B layouts) coldpunk-<version>-<board>.bin: the file for an
+#             update from the SD card, copied there by write-sd.sh / .bat
 #
 # The keys never go into the firmware folder. Downloads as
 # build-idf-bootloader.sh (ESP-IDF etc., about 3 GB once).
@@ -31,7 +33,7 @@ set -eu
 cd "$(dirname "$0")"
 case "${1:-}" in -h|--help) sed -n '2,31p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
-cp_init build-secure.sh "${1:-release}" "${2:-16}"
+cp_init build-secure.sh "${1:-}" "${2:-}"
 cp_keys_dir
 [ -f "$SB_KEY" ] && [ -f "$FE_KEY" ] ||
     die "no keys in $KEYS - run ./make-keys.sh once first"
@@ -48,24 +50,13 @@ cp_idf_bootloader secure
 W="$TC/secure/$PROFILE"
 rm -rf "$W"; mkdir -p "$W"
 
-# ---- the app image, padded for the signature ----------------------------------
-# The same elf2image call as the Arduino recipe, plus --secure-pad-v2. Checked
-# first without the padding: it must give exactly Arduino's own image.
-IMG_ARGS="--chip esp32s3 elf2image --flash-mode dio --flash-freq 80m --flash-size ${FLASH_MB}MB --elf-sha256-offset 0xb0"
-# shellcheck disable=SC2086
-"$ESPTOOL" $IMG_ARGS -o "$W/app_check.bin" "$BUILD/ColdPunk.ino.elf" >/dev/null
-cmp -s "$W/app_check.bin" "$BUILD/ColdPunk.ino.bin" ||
-    die "the app image does not match the Arduino build (flash options changed? see IMG_ARGS)"
-# shellcheck disable=SC2086
-"$ESPTOOL" $IMG_ARGS --secure-pad-v2 -o "$W/app_padded.bin" "$BUILD/ColdPunk.ino.elf" >/dev/null
+# ---- the app image, padded and signed (tools/build/lib.sh) ----------------------
+cp_sign_app "$W"
 
-# ---- signing -------------------------------------------------------------------
+# ---- the bootloader, signed -------------------------------------------------------
 "$ESPSECURE" sign-data --version 2 --keyfile "$SB_KEY" --output "$W/bootloader.bin" "$BL_BIN" >/dev/null
-"$ESPSECURE" sign-data --version 2 --keyfile "$SB_KEY" --output "$W/coldpunk.bin" "$W/app_padded.bin" >/dev/null
-for f in bootloader.bin coldpunk.bin; do
-    "$ESPSECURE" verify-signature --version 2 --keyfile "$SB_KEY" "$W/$f" >/dev/null ||
-        die "signature check of $f failed"
-done
+"$ESPSECURE" verify-signature --version 2 --keyfile "$SB_KEY" "$W/bootloader.bin" >/dev/null ||
+    die "signature check of bootloader.bin failed"
 bl_size=$(wc -c < "$W/bootloader.bin")
 [ "$bl_size" -le 32768 ] ||
     die "the signed bootloader is $bl_size bytes; it must fit below the partition table (32768)"
@@ -93,6 +84,10 @@ for f in flash.sh flash.bat secure-first-flash.sh secure-first-flash.bat efuse-s
     cp "tools/flash/secure/$f" "$OUT/"
 done
 cp_layout_files
+# 2026-11-28: the file for an update from the SD card - the same signed image
+# as first/coldpunk.bin (the device encrypts it itself as it writes it).
+SD_FILE=
+[ "$AB" = 1 ] && cp_sd_package "$W/coldpunk.bin"
 chmod +x "$OUT/flash.sh" "$OUT/secure-first-flash.sh" "$OUT/esptool" "$OUT/espefuse"
 # Which keys this folder belongs to: the digest of the signing key's public
 # part (what the chip will hold) and a hash of the encryption key (only to
@@ -107,10 +102,12 @@ echo "$(sha256 "$OUT/first/bootloader.bin")" > "$OUT/bootloader_sha256.txt"
 echo "$VERSION" > "$OUT/version.txt"
 cp_sums "$OUT" first/bootloader.bin first/partitions.bin first/boot_app0.bin first/coldpunk.bin \
     update/bootloader.bin update/partitions.bin update/boot_app0.bin update/coldpunk.bin \
-    layout.txt layouts.txt layout.sh layout.ps1
+    layout.txt layouts.txt layout.sh layout.ps1 $SD_FILE
 
 echo
 echo "Done: firmware/$NAME"
 echo "  signed bootloader: $bl_size bytes; key digest $(cat "$OUT/secure_boot_key_digest.txt")"
 echo "First time (irreversible): firmware/$NAME/secure-first-flash.sh [port]"
 echo "Updates of a secured device: firmware/$NAME/flash.sh [port]   (firmware only; 'full' also writes the bootloader)"
+[ -n "$SD_FILE" ] && echo "Or from the SD card: firmware/$NAME/write-sd.sh [card folder]   ($SD_FILE)"
+exit 0

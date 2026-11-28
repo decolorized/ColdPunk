@@ -21,13 +21,18 @@
 # firmware/ColdPunk-<version>-<board>[-debug|-hid][-8mb-ab|...]/: the images, esptool and
 # flash.sh / flash.bat, which flash the board without touching the wallets.
 #
-# See also build-idf-bootloader.sh and build-secure.sh.
+# With keys/ (make-keys.sh) the folder also holds sd/coldpunk-<version>-
+# <board>.bin, the signed file for an update from the SD card, and
+# write-sd.sh / write-sd.bat, which copy it to a card (docs/sd_update.md).
+# Without arguments the board, layout and build of configure.sh are used.
+#
+# See also build-idf-bootloader.sh, build-secure.sh and build-update.sh.
 # Needs: curl (or wget), tar, sha256sum (or shasum).
 set -eu
 cd "$(dirname "$0")"
-case "${1:-}" in -h|--help) sed -n '2,27p' "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,30p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
-cp_init build.sh "${1:-release}" "${2:-16}"
+cp_init build.sh "${1:-}" "${2:-}"
 
 cp_arduino_cli
 cp_esptool
@@ -47,8 +52,19 @@ cp "$ET_DIR/LICENSE"                    "$OUT/esptool-LICENSE.txt"
 cp tools/flash/flash.sh tools/flash/flash.bat tools/flash/README.txt "$OUT/"
 cp_layout_files
 chmod +x "$OUT/flash.sh" "$OUT/esptool"
-cp_sums "$OUT" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1
+# 2026-11-28: with keys/ the file for an update from the SD card as well
+# (signed; the firmware above carries the key that checks it).
+SD_FILE=
+if [ "$UPDATE_KEY" = 1 ] && [ "$AB" = 1 ]; then
+    W="$TC/sd/$PROFILE"; rm -rf "$W"; mkdir -p "$W"
+    cp_sign_app "$W"
+    cp_sd_package "$W/coldpunk.bin"
+fi
+cp_sums "$OUT" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1 $SD_FILE
 
 echo
 echo "Done: firmware/$NAME"
 echo "Flash: firmware/$NAME/flash.sh [port]   (wallets are kept)"
+[ -n "$SD_FILE" ] && echo "SD update: firmware/$NAME/write-sd.sh [card folder]   ($SD_FILE)"
+[ "$CONF_TYPE" = secure ] && echo "NOTE: coldpunk.conf says 'secure': build-secure.sh (or build-update.sh) builds that type."
+exit 0

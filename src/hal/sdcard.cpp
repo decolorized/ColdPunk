@@ -50,6 +50,9 @@ mw_err_t mw_sd_list_files(const char* d, mw_sd_entry_t* o, int m, int* c)
 mw_err_t mw_sd_read_head(const char* p, uint8_t* b, size_t c, size_t* l)
 { (void)p; (void)b; (void)c; if (l) *l = 0; return MW_ERR_NOT_SUPPORTED; }
 bool     mw_sd_exists(const char* p) { (void)p; return false; }
+mw_err_t mw_sd_stream_open(const char* p, uint32_t* s) { (void)p; if (s) *s = 0; return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_stream_read(uint8_t* b, size_t c, size_t* g) { (void)b; (void)c; if (g) *g = 0; return MW_ERR_NOT_SUPPORTED; }
+void     mw_sd_stream_close(void) {}
 mw_err_t mw_sd_set_mtime(const char* p, int64_t t) { (void)p; (void)t; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_ensure(void) { return MW_ERR_NOT_SUPPORTED; }
 void     mw_sd_release(void) {}
@@ -234,6 +237,7 @@ mw_err_t mw_sd_ensure(void)
 void mw_sd_release(void)
 {
     if (!s_sd_ready) return;
+    mw_sd_stream_close();        // a file still open would outlive the volume
     SDFS.end();
     s_sd_ready = false;
 }
@@ -333,6 +337,42 @@ mw_err_t mw_sd_read_file(const char* path, uint8_t* buf, size_t cap,
     if (got != size) return MW_ERR_IO;
     if (len) *len = got;
     return MW_OK;
+}
+
+// --------------------------------------------------------------------------
+// Read in pieces (2026-11-28: the firmware update, a file of up to 4 MB)
+// --------------------------------------------------------------------------
+static File s_stream;
+
+mw_err_t mw_sd_stream_open(const char* path, uint32_t* size)
+{
+    if (size) *size = 0;
+    mw_sd_stream_close();
+    if (!s_sd_ready) return MW_ERR_IO;
+    char full[MW_SD_PATH_MAX];
+    mw_err_t e = sd_path(full, path);
+    if (e != MW_OK) return e;
+    s_stream = SDFS.open(full, FILE_READ);
+    if (!s_stream) return MW_ERR_IO;
+    if (s_stream.isDirectory()) { s_stream.close(); return MW_ERR_INVALID_ARG; }
+    if (size) *size = (uint32_t)s_stream.size();
+    return MW_OK;
+}
+
+mw_err_t mw_sd_stream_read(uint8_t* buf, size_t cap, size_t* got)
+{
+    if (got) *got = 0;
+    if (!buf || !got) return MW_ERR_INVALID_ARG;
+    if (!s_stream) return MW_ERR_IO;
+    const int n = s_stream.read(buf, cap);
+    if (n < 0) return MW_ERR_IO;
+    *got = (size_t)n;
+    return MW_OK;
+}
+
+void mw_sd_stream_close(void)
+{
+    if (s_stream) s_stream.close();
 }
 
 // --------------------------------------------------------------------------

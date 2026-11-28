@@ -190,7 +190,11 @@ extern "C" void mw_flash_info(mw_flash_info_t* out)
                                              ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL) != NULL;
     out->table = table_on_flash();
     out->smaller_build = out->board_bytes > ((uint32_t)MW_FLASH_MB << 20);
-    MW_LOGI("flash", "board %u MB, build %u MB%s, table %s", (unsigned)(out->board_bytes >> 20),
+    out->header_bytes = esp_flash_default_chip ? esp_flash_default_chip->size : 0;
+    out->header_small = out->header_bytes != 0 &&
+                        out->header_bytes < ((uint32_t)MW_FLASH_MB << 20);
+    MW_LOGI("flash", "board %u MB, header %u MB, build %u MB%s, table %s",
+            (unsigned)(out->board_bytes >> 20), (unsigned)(out->header_bytes >> 20),
             (unsigned)MW_FLASH_MB, MW_FLASH_AB ? " A/B" : "",
             out->table ? out->table->name : "unknown");
 }

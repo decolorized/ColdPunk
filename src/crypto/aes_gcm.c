@@ -461,3 +461,221 @@ int mw_aes256_gcm_decrypt(const uint8_t key[32],
 #endif
     return portable_decrypt(key, iv, iv_len, aad, aad_len, ct, ct_len, tag, pt);
 }
+
+// ---------------------------------------------------------------------------
+// GCM in parts (2026-11, aes_gcm.h)
+// ---------------------------------------------------------------------------
+#include <stdlib.h>
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+#include "mbedtls/version.h"
+#endif
+
+struct mw_gcm_stream {
+    int         decrypting;
+    int         hw;          // the mbedTLS context below is in use
+    int         tail;        // an update of a length that is not a multiple of 16 came
+    int         done;
+    uint64_t    len;
+    aes256_ks_t ks;
+    ghash_ctx   gh;
+    uint8_t     j0[16];
+    uint8_t     ctr[16];
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+    mbedtls_gcm_context mc;
+#endif
+};
+
+static void stream_wipe_free(mw_gcm_stream_t* s)
+{
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+    if (s->hw) mbedtls_gcm_free(&s->mc);
+#endif
+    mw_memzero(s, sizeof *s);
+    free(s);
+}
+
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+static int hw_stream_start(mw_gcm_stream_t* s, const uint8_t key[32],
+                           const uint8_t* iv, size_t iv_len)
+{
+    const int mode = s->decrypting ? MBEDTLS_GCM_DECRYPT : MBEDTLS_GCM_ENCRYPT;
+    mbedtls_gcm_init(&s->mc);
+    int rc = mbedtls_gcm_setkey(&s->mc, MBEDTLS_CIPHER_ID_AES, key, 256);
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    if (rc == 0) rc = mbedtls_gcm_starts(&s->mc, mode, iv, iv_len);
+    if (rc == 0) rc = mbedtls_gcm_update_ad(&s->mc, NULL, 0);     // no AAD, said explicitly
+#else
+    if (rc == 0) rc = mbedtls_gcm_starts(&s->mc, mode, iv, iv_len, NULL, 0);
+#endif
+    if (rc != 0) mbedtls_gcm_free(&s->mc);
+    return rc == 0;
+}
+
+static int hw_stream_update(mw_gcm_stream_t* s, const uint8_t* in, size_t len, uint8_t* out)
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    size_t olen = 0;
+    const int rc = mbedtls_gcm_update(&s->mc, in, len, out, len, &olen);
+    return rc == 0 && olen == len;
+#else
+    return mbedtls_gcm_update(&s->mc, len, in, out) == 0;
+#endif
+}
+
+static int hw_stream_tag(mw_gcm_stream_t* s, uint8_t tag[16])
+{
+#if MBEDTLS_VERSION_NUMBER >= 0x03000000
+    size_t olen = 0;
+    return mbedtls_gcm_finish(&s->mc, NULL, 0, &olen, tag, 16) == 0 && olen == 0;
+#else
+    return mbedtls_gcm_finish(&s->mc, tag, 16) == 0;
+#endif
+}
+
+static mw_gcm_stream_t* stream_new(const uint8_t key[32], const uint8_t* iv, size_t iv_len,
+                                   int decrypting, int allow_hw);
+
+// 1 when the mbedTLS stream gives what the portable one-shot code gives, in
+// parts of 32 and 29 bytes, both ways, and refuses a wrong tag (one check).
+static int hw_stream_usable(void)
+{
+    static int s_state = -1;
+    if (s_state >= 0) return s_state;
+    s_state = 0;
+    uint8_t key[32], iv[16], pt[61], a[61], b[61], ta[16], tb[16];
+    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(0x3c + 5 * i);
+    for (int i = 0; i < 16; i++) iv[i] = (uint8_t)(0x71 ^ (13 * i));
+    for (int i = 0; i < 61; i++) pt[i] = (uint8_t)(i * 31 + 3);
+    int ok = portable_encrypt(key, iv, 16, NULL, 0, pt, 61, a, ta) == MW_AES_GCM_OK;
+    mw_gcm_stream_t* s = ok ? stream_new(key, iv, 16, 0, 1) : NULL;
+    ok = ok && s && s->hw &&
+         mw_gcm_stream_update(s, pt, 32, b) == MW_AES_GCM_OK &&
+         mw_gcm_stream_update(s, pt + 32, 29, b + 32) == MW_AES_GCM_OK &&
+         mw_gcm_stream_finish(s, tb) == MW_AES_GCM_OK &&
+         memcmp(a, b, 61) == 0 && memcmp(ta, tb, 16) == 0;
+    if (s) { stream_wipe_free(s); s = NULL; }
+    for (int pass = 0; ok && pass < 2; pass++) {
+        if (pass) ta[0] ^= 1;
+        s = stream_new(key, iv, 16, 1, 1);
+        ok = s && s->hw &&
+             mw_gcm_stream_update(s, a, 32, b) == MW_AES_GCM_OK &&
+             mw_gcm_stream_update(s, a + 32, 29, b + 32) == MW_AES_GCM_OK &&
+             memcmp(b, pt, 61) == 0 &&
+             mw_gcm_stream_verify(s, ta) == (pass ? MW_AES_GCM_BAD_TAG : MW_AES_GCM_OK);
+        if (s) { stream_wipe_free(s); s = NULL; }
+    }
+    mw_memzero(key, sizeof key);
+    s_state = ok ? 1 : 0;
+    return s_state;
+}
+#endif
+
+static mw_gcm_stream_t* stream_new(const uint8_t key[32], const uint8_t* iv, size_t iv_len,
+                                   int decrypting, int allow_hw)
+{
+    if (!key || !iv || iv_len == 0) return NULL;
+    mw_gcm_stream_t* s = (mw_gcm_stream_t*)calloc(1, sizeof *s);
+    if (!s) return NULL;
+    s->decrypting = decrypting ? 1 : 0;
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+    if (allow_hw && hw_stream_start(s, key, iv, iv_len)) {
+        s->hw = 1;
+        return s;
+    }
+#else
+    (void)allow_hw;
+#endif
+    uint8_t h[16], zero[16];
+    memset(zero, 0, sizeof zero);
+    aes256_key_expand(&s->ks, key);
+    aes256_encrypt_ks(&s->ks, zero, h);
+    if (iv_len == 12) {
+        memcpy(s->j0, iv, 12);
+        s->j0[12] = 0; s->j0[13] = 0; s->j0[14] = 0; s->j0[15] = 1;
+    } else {
+        ghash_ctx gj;
+        ghash_init(&gj, h);
+        ghash_update(&gj, iv, iv_len);
+        ghash_lengths(&gj, 0, iv_len);
+        memcpy(s->j0, gj.y, 16);
+        mw_memzero(&gj, sizeof gj);
+    }
+    ghash_init(&s->gh, h);
+    memcpy(s->ctr, s->j0, 16);
+    mw_memzero(h, sizeof h);
+    return s;
+}
+
+mw_gcm_stream_t* mw_gcm_stream_new(const uint8_t key[32], const uint8_t* iv, size_t iv_len,
+                                   int decrypting)
+{
+    int hw = 0;
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+    hw = hw_stream_usable();
+#endif
+    return stream_new(key, iv, iv_len, decrypting, hw);
+}
+
+int mw_gcm_stream_update(mw_gcm_stream_t* s, const uint8_t* in, size_t len, uint8_t* out)
+{
+    if (!s || s->done || s->tail) return MW_AES_GCM_BAD_ARG;
+    if (len == 0) return MW_AES_GCM_OK;
+    if (!in || !out) return MW_AES_GCM_BAD_ARG;
+    if (s->len + len > (uint64_t)((1ULL << 36) - 32)) return MW_AES_GCM_BAD_ARG;
+    if (len % 16) s->tail = 1;
+    s->len += len;
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+    if (s->hw) {
+        if (!hw_stream_update(s, in, len, out)) { s->done = 1; return MW_AES_GCM_BAD_ARG; }
+        return MW_AES_GCM_OK;
+    }
+#endif
+    uint8_t ks_blk[16];
+    for (size_t off = 0; off < len; off += 16) {
+        const size_t n = (len - off < 16) ? (len - off) : 16;
+        if (s->decrypting) ghash_update(&s->gh, in + off, n);
+        inc32(s->ctr);
+        aes256_encrypt_ks(&s->ks, s->ctr, ks_blk);
+        for (size_t i = 0; i < n; i++) out[off + i] = (uint8_t)(in[off + i] ^ ks_blk[i]);
+        if (!s->decrypting) ghash_update(&s->gh, out + off, n);
+    }
+    mw_memzero(ks_blk, sizeof ks_blk);
+    return MW_AES_GCM_OK;
+}
+
+static int stream_tag(mw_gcm_stream_t* s, uint8_t tag[16])
+{
+    if (!s || s->done) return MW_AES_GCM_BAD_ARG;
+    s->done = 1;
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+    if (s->hw) return hw_stream_tag(s, tag) ? MW_AES_GCM_OK : MW_AES_GCM_BAD_ARG;
+#endif
+    uint8_t ks_blk[16];
+    ghash_lengths(&s->gh, 0, s->len);
+    aes256_encrypt_ks(&s->ks, s->j0, ks_blk);
+    for (int i = 0; i < 16; i++) tag[i] = (uint8_t)(s->gh.y[i] ^ ks_blk[i]);
+    mw_memzero(ks_blk, sizeof ks_blk);
+    return MW_AES_GCM_OK;
+}
+
+int mw_gcm_stream_finish(mw_gcm_stream_t* s, uint8_t tag[16])
+{
+    if (!s || !tag || s->decrypting) return MW_AES_GCM_BAD_ARG;
+    return stream_tag(s, tag);
+}
+
+int mw_gcm_stream_verify(mw_gcm_stream_t* s, const uint8_t tag[16])
+{
+    uint8_t computed[16];
+    if (!s || !tag || !s->decrypting) return MW_AES_GCM_BAD_ARG;
+    int rc = stream_tag(s, computed);
+    if (rc == MW_AES_GCM_OK && !mw_ct_equal(computed, tag, MW_GCM_TAG_BYTES))
+        rc = MW_AES_GCM_BAD_TAG;
+    mw_memzero(computed, sizeof computed);
+    return rc;
+}
+
+void mw_gcm_stream_free(mw_gcm_stream_t* s)
+{
+    if (s) stream_wipe_free(s);
+}

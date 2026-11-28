@@ -42,6 +42,7 @@ typedef struct {
     size_t      len;
     size_t      cap;          // digits allowed (caller's out_cap - 1)
     bool        mask;
+    const char* alt;          // 2026-11-28: label of the "letters" button (NULL: none)
     lv_obj_t*   lbl_value;
     bool        done;
 } pin_ctx_t;
@@ -84,7 +85,14 @@ static void pin_bksp_cb(lv_event_t* e) {
     pin_paint(c);
 }
 
-static void pin_ok_cb(lv_event_t* e)     { MW_UNUSED(e); pin_finish(&s_pin, 1); }
+static void pin_ok_cb(lv_event_t* e) {
+    MW_UNUSED(e);
+    // 2026-11-28: on the tiny pad (no room for another button) OK with
+    // nothing typed switches to the letters.
+    if (s_pin.alt && s_pin.len == 0) { pin_finish(&s_pin, 2); return; }
+    pin_finish(&s_pin, 1);
+}
+static void pin_alt_cb(lv_event_t* e)    { MW_UNUSED(e); pin_finish(&s_pin, 2); }
 static void pin_cancel_cb(lv_event_t* e) { MW_UNUSED(e); pin_finish(&s_pin, 0); }
 static void pin_escape(void* user)       { MW_UNUSED(user); pin_finish(&s_pin, 0); }
 
@@ -144,6 +152,7 @@ static void pin_build(void* arg) {
     MW_OBJ_CLEAR_FLAG(grid, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t* bc = NULL;
+    lv_obj_t* ba = NULL;      // 2026-11-28: the letters button
     if (tiny) {
         // No Cancel button: the Back key cancels (pin_escape).
     } else if (side) {
@@ -151,11 +160,20 @@ static void pin_build(void* arg) {
         lv_obj_remove_style_all(sp);
         lv_obj_set_width(sp, lv_pct(100));
         lv_obj_set_flex_grow(sp, 1);
+        if (c->alt) {
+            ba = mw_ui_button(info, c->alt, pin_alt_cb, NULL);
+            lv_obj_set_flex_grow(ba, 0);
+            lv_obj_set_width(ba, lv_pct(100));
+        }
         bc = mw_ui_button(info, T(STR_CANCEL), pin_cancel_cb, NULL);
         lv_obj_set_flex_grow(bc, 0);
         lv_obj_set_width(bc, lv_pct(100));
     } else {
         lv_obj_t* f = mw_ui_page_footer(&c->page);
+        if (c->alt) {
+            ba = mw_ui_button(f, c->alt, pin_alt_cb, NULL);
+            lv_obj_set_flex_grow(ba, 1);
+        }
         bc = mw_ui_button(f, T(STR_CANCEL), pin_cancel_cb, NULL);
         lv_obj_set_flex_grow(bc, 1);
     }
@@ -210,6 +228,7 @@ static void pin_build(void* arg) {
         mw_ui_focus_add(&c->page, b);
         if (!first) first = b;
     }
+    if (ba) mw_ui_focus_add(&c->page, ba);
     if (bc) mw_ui_focus_add(&c->page, bc);
 
     if (first) lv_group_focus_obj(first);
@@ -218,10 +237,18 @@ static void pin_build(void* arg) {
 
 mw_err_t mw_screen_pin_run(const char* title, const char* hint, char* out,
                            size_t out_cap, bool mask) {
+    return mw_screen_pin_run_alt(title, hint, out, out_cap, mask, NULL, NULL);
+}
+
+mw_err_t mw_screen_pin_run_alt(const char* title, const char* hint, char* out,
+                               size_t out_cap, bool mask, const char* alt_label,
+                               bool* alt_out) {
+    if (alt_out) *alt_out = false;
     if (!out || out_cap < 2) return MW_ERR_INVALID_ARG;
     out[0] = '\0';
 
     memset(&s_pin, 0, sizeof(s_pin));
+    s_pin.alt   = alt_out ? alt_label : NULL;
     s_pin.title = title ? title : TX(XSTR_CODE_TITLE);
     s_pin.hint  = hint;
     s_pin.cap   = out_cap - 1;
@@ -232,6 +259,7 @@ mw_err_t mw_screen_pin_run(const char* title, const char* hint, char* out,
     if (r == 1) snprintf(out, out_cap, "%s", s_pin.buf);
     mw_memzero(s_pin.buf, sizeof(s_pin.buf));
     s_pin.len = 0;
+    if (r == 2 && alt_out) { *alt_out = true; return MW_OK; }
     return (r == 1) ? MW_OK : MW_ERR_ABORTED;
 }
 

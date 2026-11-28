@@ -58,6 +58,13 @@ extern "C" {
 #ifndef MW_KI_LOW_LEFT
 #define MW_KI_LOW_LEFT    300u
 #endif
+// 2026-11: RAM the key images never take (signing, the screen, the link):
+// the room estimate counts the free RAM above it.
+#ifndef MW_KI_RAM_MARGIN
+#define MW_KI_RAM_MARGIN  (512u * 1024u)
+#endif
+// RAM of one key image while the wallet is open (sizeof(mw_ki_entry_t)).
+#define MW_KI_RAM_ENTRY   256u
 
 #define MW_KI_F_EXPORTED  0x01   // produced by a key image export
 #define MW_KI_F_SPENT     0x02   // an input of a transaction this device signed
@@ -268,22 +275,51 @@ size_t   mw_ki_store_size(void);
 
 // 2026-11: room for key images in the account's container, with the open
 // cache as the next save would write it.
+// 2026-11: RAM as well - every key image takes 256 bytes in RAM while the
+// wallet is open; `more` is the smaller of the two counts.
 typedef struct {
     size_t   container;   // size of the file now (0: none)
     size_t   need;        // bytes the next save writes (before the 64 KiB steps)
     size_t   limit;       // largest size the container may have now
     size_t   reserve;     // free space kept for the other accounts
-    uint32_t more;        // key images that still fit (estimate)
+    size_t   ram_free;    // free RAM for the key images (after MW_KI_RAM_MARGIN)
+    uint32_t more_flash;  // key images that still fit in the storage
+    uint32_t more_ram;    // ... in RAM
+    uint32_t more;        // the smaller of the two (estimate)
     bool     full;        // the next save cannot be written (MW_ERR_TOO_MANY)
     bool     low;         // more < MW_KI_LOW_LEFT
+    bool     by_ram;      // RAM is the tighter limit
+    // 2026-11-28 (the "Free space" page):
+    size_t   store_free;  // free bytes of the whole storage (mw_fstore_free_bytes)
+    uint32_t stored;      // key images of the account (all its wallets; the
+                          // open one as RAM holds it)
+    uint32_t stored_open; // ... of the wallet open now (0: none open)
+    bool     opened;      // the container opened (counts are known)
 } mw_ki_room_t;
 mw_err_t mw_ki_store_room(mw_ki_room_t* out);
-// 2026-11, the fallback when the storage is full: the last save of the open
-// cache failed with MW_ERR_TOO_MANY. The cache keeps working in RAM (lookups,
-// signing), but what was added since the last good save is gone when the
-// wallet closes, the device locks or the power goes: the next session needs
-// the outputs export again. Cleared by a save that succeeds.
+// 2026-11, the fallback ("emergency mode"): the last save of the open cache
+// failed - for ANY reason: the storage is full, no RAM for the buffers, a
+// write or read fault - or the container could not be read when the wallet
+// opened (it is then never overwritten in this session, so nothing in it is
+// lost). The cache keeps working in RAM (lookups, signing), but what was
+// added since the last good save is gone when the wallet closes, the device
+// locks or the power goes: the next session needs the outputs export
+// again. Cleared by a save that succeeds.
 bool     mw_ki_cache_ram_only(void);
+// The error that put the cache in that mode (MW_OK: not in it).
+mw_err_t mw_ki_cache_ram_reason(void);
+// True once after every failed save (and after an open that could not read
+// the container): the UI must tell the user every time (2026-11: "always
+// notify").
+bool     mw_ki_cache_ram_notice_take(void);
+// The mode came from the open: the saved key images are NOT in RAM (the
+// container could not be read) and this session leaves the file as it is.
+bool     mw_ki_cache_load_failed(void);
+#ifdef MW_HOST_BUILD
+// Host tests: a RAM budget for the key image cache (its entries, buffers
+// and containers), SIZE_MAX: none.
+void     mw_host_ki_ram(size_t bytes);
+#endif
 
 // Imports the per-wallet cache files of older firmware for `wallet_id` into
 // the container and removes them (and their NVS generations).

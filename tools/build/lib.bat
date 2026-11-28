@@ -34,11 +34,16 @@ set "IDF_CMAKE=3.30.2"
 set "IDF_NINJA=1.12.1"
 set "TC=%ROOT%\toolchain"
 
+rem What configure.bat chose (coldpunk.conf) fills what the arguments leave out.
+call :conf
 set "KIND=%~2"
-if "%KIND%"=="" set "KIND=release"
+if "%KIND%"=="" set "KIND=%CONF_KIND%"
 set "LAYOUT=%~3"
+if "%LAYOUT%"=="" set "LAYOUT=%CONF_LAYOUT%"
 if "%LAYOUT%"=="" set "LAYOUT=16"
-for %%V in (16 8ab 8 4ab 4) do if /i "%KIND%"=="%%V" (set "LAYOUT=%%V" & set "KIND=release")
+for %%V in (16 8ab 8 4ab 4) do if /i "%KIND%"=="%%V" (set "LAYOUT=%%V" & set "KIND=%CONF_KIND%")
+if "%KIND%"=="" set "KIND=release"
+if defined CONF_LAYOUT echo coldpunk.conf: board %CONF_BOARD%, layout %CONF_LAYOUT%, type %CONF_TYPE%, build %CONF_KIND%
 set "PROFILE="
 set "SUFFIX="
 if /i "%KIND%"=="release" (set "PROFILE=coldpunk")
@@ -98,6 +103,22 @@ exit /b 0
 :unmap
 if defined TD_MADE subst %TD% /d >nul 2>nul
 set "TD_MADE="
+exit /b 0
+
+rem ---- :conf: CONF_BOARD, CONF_LAYOUT, CONF_TYPE, CONF_KIND from coldpunk.conf
+rem (configure.bat); empty without the file or for a value it does not know.
+:conf
+set "CONF_BOARD="
+set "CONF_LAYOUT="
+set "CONF_TYPE="
+set "CONF_KIND="
+if not exist "%ROOT%\coldpunk.conf" exit /b 0
+for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
+    if /i "%%A"=="BOARD"  if not defined CONF_BOARD  set "CONF_BOARD=%%B"
+    if /i "%%A"=="LAYOUT" if not defined CONF_LAYOUT for %%V in (16 8ab 8 4ab 4) do if /i "%%B"=="%%V" set "CONF_LAYOUT=%%V"
+    if /i "%%A"=="TYPE"   if not defined CONF_TYPE   for %%V in (plain secure) do if /i "%%B"=="%%V" set "CONF_TYPE=%%V"
+    if /i "%%A"=="KIND"   if not defined CONF_KIND   for %%V in (release debug hid) do if /i "%%B"=="%%V" set "CONF_KIND=%%V"
+)
 exit /b 0
 
 rem ---- :fetch URL FILE SHA256: downloads once, checks every time ----------
@@ -193,6 +214,7 @@ exit /b 0
 rem ---- :arduino_build: BUILD (ColdPunk.ino.bin, .elf, ...) ------------------
 :arduino_build
 set "BUILD=%TD%\build\%PROFILE%"
+call :update_key || exit /b 1
 "%CLI%" --config-file "%CFG%" compile --profile %PROFILE% --build-path "%BUILD%" --warnings default "%ROOT%" || exit /b 1
 rem The build took the layout's partition table, and the firmware fits it.
 fc /b "%BUILD%\partitions.csv" "%ROOT%\%PT_CSV%" >nul 2>nul || (
@@ -311,6 +333,54 @@ rem ---- :keys_dir: KEYS, SB_KEY, FE_KEY -------------------------------------
 if defined COLDPUNK_KEYS (set "KEYS=%COLDPUNK_KEYS%") else (set "KEYS=%ROOT%\keys")
 set "SB_KEY=%KEYS%\secure_boot_signing_key.pem"
 set "FE_KEY=%KEYS%\flash_encryption_key.bin"
+exit /b 0
+
+rem ---- the firmware update from the SD card (2026-11-28, docs\sd_update.md) ---
+rem :update_key: src\config\update_key.h, the digest of the signing key's public
+rem part, built into the firmware (the device takes from the card only files
+rem signed with it); without keys\ "no key". UPDATE_KEY=1 when there is one.
+:update_key
+call :keys_dir
+set "UPDATE_KEY=0"
+if exist "%TD%\update_key.bin" del "%TD%\update_key.bin"
+if not exist "%SB_KEY%" goto :update_key_write
+"%ESPSECURE%" digest-sbv2-public-key --keyfile "%SB_KEY%" --output "%TD%\update_key.bin" >nul || (
+    echo Cannot read %SB_KEY%.
+    exit /b 1
+)
+set "UPDATE_KEY=1"
+:update_key_write
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\update_key.ps1" -Digest "%TD%\update_key.bin" -Out "%ROOT%\src\config\update_key.h" -Have %UPDATE_KEY% || exit /b 1
+if exist "%TD%\update_key.bin" del "%TD%\update_key.bin"
+if "%UPDATE_KEY%"=="0" echo NOTE: no %SB_KEY% - this firmware gets no SD update key ^(make-keys.bat makes one^).
+exit /b 0
+
+rem :sign_app DIR: DIR\coldpunk.bin, the firmware padded and signed for Secure
+rem Boot V2 - the image of a secured device and the SD update file.
+:sign_app
+set "IMG_ARGS=--chip esp32s3 elf2image --flash-mode dio --flash-freq 80m --flash-size %FLASH_MB%MB --elf-sha256-offset 0xb0"
+"%ESPTOOL%" %IMG_ARGS% -o "%~1\app_check.bin" "%BUILD%\ColdPunk.ino.elf" >nul || exit /b 1
+fc /b "%~1\app_check.bin" "%BUILD%\ColdPunk.ino.bin" >nul || (
+    echo The app image does not match the Arduino build ^(flash options changed? see IMG_ARGS^).
+    exit /b 1
+)
+"%ESPTOOL%" %IMG_ARGS% --secure-pad-v2 -o "%~1\app_padded.bin" "%BUILD%\ColdPunk.ino.elf" >nul || exit /b 1
+"%ESPSECURE%" sign-data --version 2 --keyfile "%SB_KEY%" --output "%~1\coldpunk.bin" "%~1\app_padded.bin" >nul || exit /b 1
+"%ESPSECURE%" verify-signature --version 2 --keyfile "%SB_KEY%" "%~1\coldpunk.bin" >nul || (
+    echo Signature check of coldpunk.bin failed.
+    exit /b 1
+)
+exit /b 0
+
+rem :sd_package SIGNED_BIN: OUT\sd\coldpunk-<version>-<board><suffix>.bin (SD_FILE:
+rem its path in OUT, with /) and the scripts that copy it to a card.
+:sd_package
+set "SD_FILE=sd/coldpunk-%VERSION%-%BOARD%%SUFFIX%.bin"
+rem The whole file goes into the other slot, the signature sector too.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\check_app.ps1" -Csv "%ROOT%\%PT_CSV%" -Bin "%~1" -Layout %LAYOUT% || exit /b 1
+if not exist "%OUT%\sd" mkdir "%OUT%\sd" || exit /b 1
+copy /y "%~1" "%OUT%\%SD_FILE:/=\%" >nul || exit /b 1
+for %%F in (write-sd.bat write-sd.ps1 write-sd.sh) do copy /y "%ROOT%\tools\flash\%%F" "%OUT%\" >nul || exit /b 1
 exit /b 0
 
 rem ---- :out NAME: a fresh firmware\NAME (OUT) -------------------------------

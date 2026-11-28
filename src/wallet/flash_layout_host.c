@@ -18,6 +18,8 @@ void mw_flash_info(mw_flash_info_t* out)
     out->has_ota1 = MW_FLASH_AB != 0;
     out->table = mw_layout_self();
     out->smaller_build = false;
+    out->header_bytes = (uint32_t)MW_FLASH_MB << 20;
+    out->header_small = false;
 }
 
 mw_err_t mw_fw_check(mw_fw_check_t* out)

@@ -225,13 +225,30 @@ typedef enum {
     XSTR_PT_UPDATE, XSTR_PT_W1, XSTR_PT_W_UNLOCKED, XSTR_PT_W_LOCKED, XSTR_PT_W_POWER,
     XSTR_PT_LOW_BATT, XSTR_PT_LOCKED_OFF, XSTR_PT_WRITING, XSTR_PT_DONE,
     XSTR_PT_TEST_FAIL, XSTR_PT_RESTORED, XSTR_PT_BROKEN,
-    XSTR_FLASH_SMALLER_TITLE, XSTR_FLASH_SMALLER,
+    XSTR_FLASH_SMALLER_TITLE, XSTR_FLASH_SMALLER, XSTR_FLASH_HDR,
     XSTR_FS_ADOPT_TITLE, XSTR_FS_ADOPTED, XSTR_FS_FOREIGN,
     // Key image storage nearly full / RAM fallback (2026-11)
     XSTR_KI_LOW_TITLE, XSTR_KI_LOW, XSTR_KI_RAM_TITLE, XSTR_KI_RAM_MODE, XSTR_KI_FULL_OPEN,
     XSTR_KI_RAM_CLOSE, XSTR_KI_RAM_CLOSE_ASK, XSTR_WL_RAM_MODE,
     // The passphrase session remembered until the lock (2026-11)
     XSTR_WL_PP_CLOSE,
+    // The fallback on any save error, RAM in the room estimate (2026-11)
+    XSTR_KI_WHY_FULL, XSTR_KI_WHY_RAM, XSTR_KI_WHY_IO, XSTR_KI_RAM_OPEN, XSTR_KI_LOW_RAM,
+    XSTR_KI_FULL_OPEN_RAM,
+    // PIN in place of the passphrase, the free space page (2026-11-28)
+    XSTR_PP_PAD_HINT, XSTR_WL_PIN, XSTR_PIN_ENTER, XSTR_PIN_NEW, XSTR_PIN_REPEAT,
+    XSTR_PIN_MISMATCH, XSTR_PIN_RULES, XSTR_PIN_INFO, XSTR_PIN_SET_NEW, XSTR_PIN_FORGET,
+    XSTR_PIN_SET_DONE, XSTR_PIN_FORGET_ASK, XSTR_PIN_FORGOTTEN, XSTR_PIN_WRONG,
+    XSTR_PIN_ERASED, XSTR_FREE_SPACE, XSTR_SPACE_SLOT, XSTR_SPACE_SLOT_FREE, XSTR_SPACE_SLOT_FULL,
+    XSTR_SPACE_OPEN, XSTR_SPACE_BY_RAM, XSTR_SPACE_UNREAD, XSTR_SPACE_DISK,
+    // Firmware update from the SD card (2026-11-28)
+    XSTR_FWU_TITLE, XSTR_FWU_NO_SLOT, XSTR_FWU_NO_KEY, XSTR_FWU_NO_FILES,
+    XSTR_FWU_CHECKING, XSTR_FWU_WHY_NOT_IMAGE, XSTR_FWU_WHY_TOO_BIG, XSTR_FWU_WHY_NO_SIG,
+    XSTR_FWU_WHY_BAD_SIG, XSTR_FWU_WHY_UNKNOWN_KEY, XSTR_FWU_WHY_NO_INFO, XSTR_FWU_WHY_BOARD,
+    XSTR_FWU_WHY_LAYOUT, XSTR_FWU_WHY_OLDER, XSTR_FWU_WHY_SAME, XSTR_FWU_WHY_EPOCH,
+    XSTR_FWU_REINSTALL, XSTR_FWU_CONFIRM, XSTR_FWU_INSTALL, XSTR_FWU_WRITING,
+    XSTR_FWU_FAIL_IO, XSTR_FWU_FAIL_CHECK, XSTR_FWU_DONE, XSTR_FWU_UPDATED,
+    XSTR_FWU_ROLLED_BACK, XSTR_JTAG_W_NOKEY,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -509,6 +526,12 @@ bool mw_screen_qr_static_run(const char* title, const char* text);
 // cancel. `hint` is shown above the digits.
 mw_err_t mw_screen_pin_run(const char* title, const char* hint, char* out,
                            size_t out_cap, bool mask);
+// 2026-11-28: the same pad with a button `alt_label` (the tiny pad: OK with
+// nothing typed); pressing it returns MW_OK with *alt_out true and `out`
+// empty.
+mw_err_t mw_screen_pin_run_alt(const char* title, const char* hint, char* out,
+                               size_t out_cap, bool mask, const char* alt_label,
+                               bool* alt_out);
 // The critical-action gate: shows `body`, then a random 4-digit number the
 // user has to type back on the keypad. true only when the number matched.
 bool     mw_ui_confirm_code(const char* title, const char* body);

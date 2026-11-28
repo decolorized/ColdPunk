@@ -62,6 +62,7 @@
 #include "../wallet/device_auth.h"
 #include "../wallet/file_store.h"
 #include "../wallet/flash_layout.h"
+#include "../wallet/fw_update.h"
 #include "../wallet/ki_cache.h"
 #include "../wallet/secure_storage.h"
 #include "../wallet/session.h"
@@ -1118,26 +1119,58 @@ static bool s_ki_low_warned;
 static void ki_low_warning(bool at_open) {
     mw_ki_room_t r;
     if (s_ki_low_warned || mw_ki_store_room(&r) != MW_OK) return;
-    MW_LOGI("kicache", "storage: container %u KiB, may grow to %u KiB, ~%u more key images",
-            (unsigned)(r.container / 1024u), (unsigned)(r.limit / 1024u), (unsigned)r.more);
+    MW_LOGI("kicache", "storage: container %u KiB, may grow to %u KiB; ~%u more key images "
+            "(flash %u, RAM %u)", (unsigned)(r.container / 1024u), (unsigned)(r.limit / 1024u),
+            (unsigned)r.more, (unsigned)r.more_flash, (unsigned)r.more_ram);
     if (!r.low) return;
     s_ki_low_warned = true;
     if (at_open && r.more == 0) {
-        mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_FULL_OPEN));
+        mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(r.by_ram ? XSTR_KI_FULL_OPEN_RAM : XSTR_KI_FULL_OPEN));
         return;
     }
     char msg[400];
-    snprintf(msg, sizeof(msg), TX(XSTR_KI_LOW), (unsigned)r.more);
+    snprintf(msg, sizeof(msg), TX(r.by_ram ? XSTR_KI_LOW_RAM : XSTR_KI_LOW), (unsigned)r.more);
     mw_ui_message(TX(XSTR_KI_LOW_TITLE), msg);
 }
+
+// 2026-11: why the key images are only in RAM, for the message.
+static const char* ki_ram_why(void) {
+    switch (mw_ki_cache_ram_reason()) {
+    case MW_ERR_TOO_MANY: return TX(XSTR_KI_WHY_FULL);
+    case MW_ERR_MEMORY:   return TX(XSTR_KI_WHY_RAM);
+    default:              return TX(XSTR_KI_WHY_IO);
+    }
+}
+
+// 2026-11, "always notify": every failed save of the key image cache (and an
+// open that could not read it) is shown - the cache lives on in RAM only
+// for this session (signing works, nothing new survives the close).
+static void ki_ram_notice(void) {
+    if (!mw_ki_cache_ram_notice_take() || lock_requested()) return;
+    s_ki_low_warned = true;
+    char msg[640];
+    if (mw_ki_cache_load_failed())
+        snprintf(msg, sizeof(msg), "%s", TX(XSTR_KI_RAM_OPEN));
+    else
+        snprintf(msg, sizeof(msg), TX(XSTR_KI_RAM_MODE), ki_ram_why());
+    mw_ui_message(TX(XSTR_KI_RAM_TITLE), msg);
+}
+
+// Saves the open cache; a failure is always shown.
+static mw_err_t ki_save(void) {
+    const mw_err_t e = mw_ki_cache_save();
+    ki_ram_notice();
+    return e;
+}
+
+// Key images of a session that were lost at a lock (the message waits for
+// the next wallet open).
+static bool s_ki_lost_at_lock;
 
 static void cache_full_warning(void) {
     ki_growth_warning();
     if (mw_ki_cache_ram_only()) {
-        // 2026-11, the fallback: the storage is full, the cache lives on in
-        // RAM for this session (signing works, nothing survives the close).
-        s_ki_low_warned = true;
-        mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_RAM_MODE));
+        ki_ram_notice();
     } else if (mw_ops_cache_save_error() != MW_OK) {
         mw_ui_message(T(STR_ERR_GENERIC), TX(mw_ops_cache_save_error() == MW_ERR_TOO_MANY
                                                  ? XSTR_KI_STORAGE_FULL : XSTR_KI_SAVE_FAIL));
@@ -1272,7 +1305,7 @@ static void record_signed(const mw_tx_review_t* rv) {
         }
         (void)mw_ki_cache_tx_add(&t);
     }
-    (void)mw_ki_cache_save();
+    (void)ki_save();
 }
 
 // The signed set never left the device: its inputs are not pending.
@@ -1282,7 +1315,7 @@ static void undo_signed(uint32_t first_seq, uint32_t n) {
     for (uint32_t i = 0; i < n; ++i) k += mw_ki_cache_sign_undo(first_seq + i);
     if (k) {
         MW_LOGI("file", "signed set not delivered: %u input(s) back in the balance", (unsigned)k);
-        (void)mw_ki_cache_save();
+        (void)ki_save();
     }
 }
 
@@ -2145,8 +2178,7 @@ static void pending_txs(void) {
         const uint32_t k = mw_ki_cache_pending_cancel(seq);
         MW_LOGI("bal", "transaction #%u marked not sent by the user: %u input(s) back",
                 (unsigned)seq, (unsigned)k);
-        const mw_err_t e = mw_ki_cache_save();
-        if (e != MW_OK) ui_err(e);
+        (void)ki_save();                          // a failure is shown
     }
 }
 
@@ -2254,6 +2286,7 @@ static void edit_pp_hint(uint32_t id) {
 }
 
 static bool open_wallet_pp(uint32_t id, mw_account_keys_t* keys);
+static void pin_menu(uint32_t id, const mw_account_keys_t* keys);
 
 // The open wallet. Returns WH_PP when the user opened its passphrase wallet
 // ("Open passphrase"): `keys` then holds that wallet and the caller opens it
@@ -2283,6 +2316,12 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_KI_ROLLBACK));
     }
     s_ki_low_warned = false;
+    if (s_ki_lost_at_lock) {
+        // 2026-11: the key images of the last session went with a lock.
+        s_ki_lost_at_lock = false;
+        mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_RAM_CLOSE));
+    }
+    ki_ram_notice();                              // the container did not read
     if (ke == MW_OK) ki_low_warning(true);
     // Leftovers from before the wallet was open are not for this wallet.
     for (int k = 0; k < MW_FILE_KIND_COUNT; ++k) mw_link_inbox_clear((mw_file_kind_id_t)k);
@@ -2292,8 +2331,8 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             s_open.name, (unsigned)mw_ki_cache_count());
 
     enum { WA_ADDR = 0, WA_ADDR_QR, WA_BALANCE, WA_VK, WA_VK_QR, WA_QR, WA_SD, WA_SD_VK,
-           WA_OPEN_PP, WA_PP_CLOSE, WA_RENAME, WA_PP_HINT, WA_NETWORK,
-           WA_CHECK_SEED, WA_DELETE, WA_COUNT };
+           WA_OPEN_PP, WA_PP_CLOSE, WA_PIN, WA_RENAME, WA_PP_HINT, WA_NETWORK,
+           WA_CHECK_SEED, WA_SPACE, WA_DELETE, WA_COUNT };
     // SD card files only on boards with a card slot.
     const bool with_sd = mw_hal_caps()->has_sd;
     int focus = 0;
@@ -2302,20 +2341,22 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         const uint32_t seq = mw_ui_wake_seq();
         if (handle_pending(keys)) continue;
         if (lock_requested()) break;
+        ki_ram_notice();                          // 2026-11: any save that failed meanwhile
 
         char net_item[48];
         snprintf(net_item, sizeof(net_item), TX(XSTR_WL_NETWORK), net_label(active_network()));
         const char* all_items[WA_COUNT] = {
             TX(XSTR_WL_ADDR_TEXT), TX(XSTR_WL_ADDR_QR), TX(XSTR_WL_BALANCE), TX(XSTR_WL_VK_TEXT),
             TX(XSTR_WL_VK_QR), TX(XSTR_WL_QR), TX(XSTR_WL_SD), TX(XSTR_WL_SD_VK), TX(XSTR_WL_OPEN_PP),
-            TX(XSTR_WL_PP_CLOSE), TX(XSTR_WL_RENAME), TX(XSTR_PP_HINT), net_item, TX(XSTR_CHECK_SEED),
+            TX(XSTR_WL_PP_CLOSE), TX(XSTR_WL_PIN), TX(XSTR_WL_RENAME),
+            TX(XSTR_PP_HINT), net_item, TX(XSTR_CHECK_SEED), TX(XSTR_FREE_SPACE),
             T(STR_WALLET_DELETE)
         };
         const char* all_icons[WA_COUNT] = {
             LV_SYMBOL_HOME, LV_SYMBOL_IMAGE, LV_SYMBOL_LIST, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_IMAGE,
             LV_SYMBOL_IMAGE, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD,
-            LV_SYMBOL_CLOSE, LV_SYMBOL_EDIT,
-            LV_SYMBOL_KEYBOARD, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_TRASH
+            LV_SYMBOL_CLOSE, LV_SYMBOL_SETTINGS, LV_SYMBOL_EDIT,
+            LV_SYMBOL_KEYBOARD, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_DRIVE, LV_SYMBOL_TRASH
         };
         const wallet_entry_t* we = mw_wallet_get(id);
         const bool has_seed = we && (we->wallet_type == MW_SEED_MONERO_LEGACY ||
@@ -2338,8 +2379,10 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             // one exists), only from the session without a passphrase; the
             // hint can be set on every wallet too.
             if (a == WA_OPEN_PP && variant != 0) continue;
-            // 2026-11: "Close Wallet" only in a passphrase session.
+            // 2026-11: "Close Wallet" only in a passphrase session; the PIN
+            // is set from there too (it needs the passphrase wallet's keys).
             if (a == WA_PP_CLOSE && variant == 0) continue;
+            if (a == WA_PIN && (variant == 0 || keys->view_only)) continue;
             if (a == WA_CHECK_SEED && !has_seed) continue;
             if (a == WA_BALANCE && !balance_on) continue;
             items[shown]  = all_items[a];
@@ -2403,6 +2446,8 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             mw_memzero(&pk, sizeof(pk));
             break;
         }
+        case WA_PIN:     pin_menu(id, keys); break;
+        case WA_SPACE:   mw_flow_free_space(); break;
         case WA_PP_CLOSE:
             // Forgets the passphrase; the wallet without it opens.
             mw_wallet_pp_ram_forget(id);
@@ -2425,9 +2470,13 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         mw_ui_progress(s_open.name, 1000, TX(XSTR_SAVING));
         const mw_err_t se = mw_ki_cache_save();
         mw_ui_progress_close();
-        // 2026-11: the RAM-only key images are gone now.
-        if (se == MW_ERR_TOO_MANY && !lock_requested())
-            mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_RAM_CLOSE));
+        // 2026-11: the RAM-only key images are gone now, whatever the error;
+        // at a lock the message waits for the next open.
+        if (se != MW_OK) {
+            (void)mw_ki_cache_ram_notice_take();
+            if (lock_requested()) s_ki_lost_at_lock = true;
+            else mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_RAM_CLOSE));
+        }
     }
 closed:
     mw_ki_cache_close();
@@ -2488,16 +2537,30 @@ static bool open_wallet_pp(uint32_t id, mw_account_keys_t* keys) {
         mw_memzero(pass, sizeof(pass));
         return false;
     }
+    // 2026-11-28 (owner): one entry - the PIN when it is the PIN, otherwise
+    // the passphrase (mw_wallet_open_pp_or_pin).
     slow_progress_t sp;
     slow_progress_begin_pp(&sp, TX(XSTR_WALLET_UNLOCK));
-    const mw_err_t e = mw_wallet_open_pp(id, pass, keys);
+    const bool pin_shaped = mw_pin_valid(pass);
+    uint8_t left = MW_PIN_TRIES;
+    bool by_pin = false;
+    const mw_err_t e = mw_wallet_open_pp_or_pin(id, pass, keys, &left, &by_pin);
     slow_progress_end();
     mw_memzero(pass, sizeof(pass));
     mw_session_wipe_input();
     if (e == MW_ERR_DECRYPT) {
-        mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PP_WRONG));
+        if (!pin_shaped) {
+            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PP_WRONG));
+        } else if (left == 0) {
+            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PIN_ERASED));
+        } else {
+            char msg[96];
+            snprintf(msg, sizeof(msg), TX(XSTR_PIN_WRONG), (unsigned)left);
+            mw_ui_message(T(STR_ERR_GENERIC), msg);
+        }
         return false;
     }
+    if (e == MW_OK && by_pin) MW_LOGI("wallet", "passphrase wallet opened with the PIN");
     if (e != MW_OK) {
         ui_err(e);
         return false;
@@ -2505,6 +2568,92 @@ static bool open_wallet_pp(uint32_t id, mw_account_keys_t* keys) {
     // 2026-11: remembered until the device locks ("Close Wallet" forgets it).
     (void)mw_wallet_pp_ram_set(id, keys);
     return true;
+}
+
+// 2026-11-28: the PIN of the passphrase wallet open now (`keys`).
+static void pin_menu(uint32_t id, const mw_account_keys_t* keys) {
+    mw_ui_message(TX(XSTR_WL_PIN), TX(XSTR_PIN_INFO));
+    const char* items[2] = { TX(XSTR_PIN_SET_NEW), TX(XSTR_PIN_FORGET) };
+    const int r = mw_ui_choose(TX(XSTR_WL_PIN), items, 2, 0);
+    if (r == 1) {
+        if (!mw_ui_confirm(TX(XSTR_WL_PIN), TX(XSTR_PIN_FORGET_ASK), TX(XSTR_PIN_FORGET),
+                           T(STR_CANCEL)))
+            return;
+        const mw_err_t e = mw_wallet_pin_forget(id);
+        if (e == MW_OK) mw_ui_message_timeout(TX(XSTR_WL_PIN), TX(XSTR_PIN_FORGOTTEN), 1500);
+        else            ui_err(e);
+        return;
+    }
+    if (r != 0) return;
+    char pin[MW_PIN_MAX + 1], again[MW_PIN_MAX + 1];
+    for (;;) {
+        memset(pin, 0, sizeof(pin));
+        memset(again, 0, sizeof(again));
+        if (mw_screen_pin_run(TX(XSTR_WL_PIN), TX(XSTR_PIN_NEW), pin, sizeof(pin), true) != MW_OK)
+            break;
+        if (!mw_pin_valid(pin)) {
+            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PIN_RULES));
+            continue;
+        }
+        if (mw_screen_pin_run(TX(XSTR_WL_PIN), TX(XSTR_PIN_REPEAT), again, sizeof(again), true)
+            != MW_OK)
+            break;
+        if (strcmp(pin, again) != 0) {
+            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PIN_MISMATCH));
+            continue;
+        }
+        slow_progress_t sp;
+        slow_progress_begin_pp(&sp, TX(XSTR_SAVING));
+        const mw_err_t e = mw_wallet_pin_set(id, pin, keys);
+        slow_progress_end();
+        if (e == MW_OK) mw_ui_message(TX(XSTR_WL_PIN), TX(XSTR_PIN_SET_DONE));
+        else            ui_err(e);
+        break;
+    }
+    mw_memzero(pin, sizeof(pin));
+    mw_memzero(again, sizeof(again));
+}
+
+// 2026-11-28: free space in the account's slot (KB and key images) and on
+// the whole storage. From the wallet menu the open wallet's key images count
+// as RAM holds them; from the settings only what the container holds.
+void mw_flow_free_space(void) {
+    mw_ki_room_t r;
+    size_t total = 0;
+    const mw_err_t e = mw_ki_store_room(&r);
+    if (e != MW_OK) { ui_err(e); return; }
+    if (mw_fstore_total_bytes(&total) != MW_OK) total = 0;
+    static char body[640];
+    char line[160];
+    size_t n = 0;
+    auto put = [&](const char* s) {
+        const size_t l = strlen(s);
+        if (n + l < sizeof(body)) { memcpy(body + n, s, l); n += l; body[n] = 0; }
+    };
+    body[0] = 0;
+    snprintf(line, sizeof(line), TX(XSTR_SPACE_SLOT), (unsigned)((r.container + 1023) / 1024),
+             (unsigned)r.stored);
+    put(line);
+    if (r.stored_open) {
+        snprintf(line, sizeof(line), TX(XSTR_SPACE_OPEN), (unsigned)r.stored_open);
+        put(line);
+    }
+    if (!r.opened) put(TX(XSTR_SPACE_UNREAD));
+    if (r.full) {
+        put(TX(XSTR_SPACE_SLOT_FULL));
+    } else {
+        const size_t free_slot = r.limit > r.need ? r.limit - r.need : 0;
+        snprintf(line, sizeof(line), TX(XSTR_SPACE_SLOT_FREE), (unsigned)(free_slot / 1024),
+                 (unsigned)r.more);
+        put(line);
+        if (r.by_ram) put(TX(XSTR_SPACE_BY_RAM));
+    }
+    const size_t used = total > r.store_free ? total - r.store_free : 0;
+    snprintf(line, sizeof(line), TX(XSTR_SPACE_DISK), (unsigned)(total / 1024),
+             (unsigned)((used + 1023) / 1024), (unsigned)(r.store_free / 1024),
+             (unsigned)(r.reserve / 1024));
+    put(line);
+    mw_ui_text_view(TX(XSTR_FREE_SPACE), body);
 }
 
 // ===========================================================================
@@ -2762,6 +2911,22 @@ extern "C" void mw_shell_flash_check(void) {
 #endif
     mw_flash_info_t fi;
     mw_flash_info(&fi);
+    if (fi.header_small) {
+        // 2026-11-28: built in the Arduino IDE with a smaller Tools > Flash
+        // Size than the layout needs (8 MB under the 16 MB table): ESP-IDF
+        // sees only that much flash. Stopped before the storage is touched.
+        MW_LOGE("boot", "image header says %u MB flash, the layout needs %u MB: "
+                "Tools > Flash Size is wrong; stopped, nothing touched",
+                (unsigned)(fi.header_bytes >> 20), (unsigned)fi.built_mb);
+        char msg[400];
+        snprintf(msg, sizeof(msg), TX(XSTR_FLASH_HDR), (unsigned)fi.built_mb,
+                 (unsigned)(fi.header_bytes >> 20), (unsigned)fi.built_mb);
+        mw_ui_message(TX(XSTR_FLASH_SMALLER_TITLE), msg);
+        for (;;) {                           // until it is flashed again
+            mw_ui_tick();
+            mw_delay_ms(50);
+        }
+    }
     if (!fi.smaller_build || MW_FLASH_ALLOW_SMALLER) return;
     const unsigned board_mb = (unsigned)(fi.board_bytes >> 20);
     MW_LOGE("boot", "firmware for %u MB on a %u MB board: stopped, nothing touched",
@@ -2806,6 +2971,21 @@ extern "C" void mw_shell_run(void) {
         if (!efuse_gate()) continue;
         if (!device_auth()) continue;
         ensure_usb_link();
+
+        {   // 2026-11-28: a firmware from the SD card stays from the first
+            // correct password on; the note of the last update (fw_update.h).
+            mw_fw_boot_confirm();
+            char from[16], to[16];
+            const mw_fw_note_t n = mw_fw_boot_note(from, to);
+            if (n != MW_FW_NOTE_NONE) {
+                char msg[200];
+                if (n == MW_FW_NOTE_UPDATED)
+                    snprintf(msg, sizeof(msg), TX(XSTR_FWU_UPDATED), from, to);
+                else
+                    snprintf(msg, sizeof(msg), TX(XSTR_FWU_ROLLED_BACK), to, from);
+                mw_ui_message(TX(XSTR_FWU_TITLE), msg);
+            }
+        }
 
         {   // A crash crumb from the previous run (enums only, no secrets).
             uint8_t op = 0, st = 0;

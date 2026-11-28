@@ -4,6 +4,7 @@
 #define MW_SECURE_STORAGE_H
 
 #include "../monero/monero_types.h"
+#include "../crypto/aes_gcm.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -127,6 +128,24 @@ mw_err_t mw_seal(const char* label, const uint8_t* pt, size_t pt_len,
 mw_err_t mw_unseal(const char* label, const uint8_t* ct, size_t ct_len,
                    const uint8_t* iv16, const uint8_t* tag16,
                    uint8_t* pt, size_t pt_cap);
+// 2026-11: the same sealing in parts, for records too large to hold in RAM
+// twice (the key image container). Same key, same IV size, same layout:
+// a record sealed in parts opens with mw_unseal() and the other way round.
+//   mw_seal_stream_begin(): `commit` is a digest that binds the WHOLE
+//     plaintext (it stands in for SHA-256(pt) of mw_seal()'s synthetic IV,
+//     which a stream cannot know in advance: two different plaintexts must
+//     never get the same commit, or a failed TRNG could repeat an IV);
+//     writes the IV to iv16.
+//   mw_unseal_stream_begin(): `legacy` opens a record of the old bring-up
+//     mode (see mw_secure_last_unseal_legacy()); the caller retries with it
+//     when the tag does not verify.
+// Then mw_gcm_stream_update() / _finish() (the tag) / _verify(), and
+// mw_gcm_stream_free() (aes_gcm.h). The stream keeps its key: changing the
+// installed user key afterwards does not affect it.
+mw_err_t mw_seal_stream_begin(const char* label, const uint8_t commit[32], uint8_t iv16[16],
+                              mw_gcm_stream_t** out);
+mw_err_t mw_unseal_stream_begin(const char* label, const uint8_t iv16[16], bool legacy,
+                                mw_gcm_stream_t** out);
 // True when the last mw_unseal() succeeded only with the hardware part of
 // the old bring-up mode (keccak256(label) instead of the eFuse HMAC): such a
 // record still opens and is re-sealed under the eFuse key by the next re-key.

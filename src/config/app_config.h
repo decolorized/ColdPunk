@@ -3,6 +3,14 @@
 #define MW_APP_CONFIG_H
 
 #define MW_FIRMWARE_VERSION      "0.3.6"
+// 2026-11-28 (SD update, docs/sd_update.md): an update from the card must
+// have at least this epoch. Raised by hand after a security fix, so that no
+// firmware from before the fix can be put back from the card, even one of a
+// higher number on another branch. Not in eFuse (yet): a cable flash can
+// still go back.
+#ifndef MW_FW_SECURITY_EPOCH
+#define MW_FW_SECURITY_EPOCH     0
+#endif
 #define MW_FIRMWARE_NAME         "Monero Cold Wallet"
 
 // TZ 7.1. Per user (multi-user, v9): every user has a directory of its own.

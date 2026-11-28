@@ -48,6 +48,7 @@
 #include "../wallet/ki_cache.h"
 #include "../wallet/secure_storage.h"
 #include "../wallet/flash_layout.h"
+#include "../wallet/fw_update.h"
 #include "../wallet/session.h"
 #include "../crypto/random.h"
 #include "../crypto/memzero.h"
@@ -62,7 +63,8 @@ enum {
     SET_BACK = 0, SET_KB, SET_LAYOUT, SET_BRIGHT, SET_AUTOLOCK, SET_CALIB,
     SET_FORMAT, SET_LANG, SET_NET, SET_DEBUG, SET_PASSWORD, SET_ABOUT,
     SET_EFUSE, SET_RESET, SET_TOUCH_TEST, SET_USER_ADD, SET_USER_DELETE, SET_ACCOUNT,
-    SET_BALANCE, SET_LOCK_FLASH, SET_BOOT_ONLY, SET_GAME, SET_FW_CHECK, SET_PT_UPDATE
+    SET_BALANCE, SET_LOCK_FLASH, SET_BOOT_ONLY, SET_GAME, SET_FW_CHECK, SET_PT_UPDATE,
+    SET_SPACE, SET_FW_SD
 };
 
 // The logged-in account's name, read on the crypto task before each build.
@@ -83,7 +85,7 @@ typedef struct {
 static set_ctx_t s_set;
 
 // Row index -> SET_* action. Filled by settings_build() on every rebuild.
-#define SET_MAX_ROWS 24
+#define SET_MAX_ROWS 28
 static int s_set_actions[SET_MAX_ROWS];
 static int s_set_count = 0;
 
@@ -193,9 +195,12 @@ static void settings_build(void* arg) {
     add(LV_SYMBOL_CLOSE,    TX(XSTR_USER_DELETE), NULL, SET_USER_DELETE);
     add(LV_SYMBOL_LIST,     TX(XSTR_SET_BALANCE),
         s_balance_on ? TX(XSTR_ON) : TX(XSTR_OFF), SET_BALANCE);
+    add(LV_SYMBOL_DRIVE,    TX(XSTR_FREE_SPACE), NULL, SET_SPACE);   // 2026-11-28
 
     add(LV_SYMBOL_FILE,     TX(XSTR_SETTINGS_ABOUT), NULL, SET_ABOUT);
     add(LV_SYMBOL_OK,       TX(XSTR_FW_CHECK), NULL, SET_FW_CHECK);
+    if (mw_hal_caps()->has_sd)                                       // 2026-11-28
+        add(LV_SYMBOL_DOWNLOAD, TX(XSTR_FWU_TITLE), NULL, SET_FW_SD);
     if (s_pt_update)
         add(LV_SYMBOL_WARNING, TX(XSTR_PT_UPDATE), NULL, SET_PT_UPDATE);
 
@@ -851,6 +856,9 @@ static bool lock_layout_ok(void) {
     }
     if (f.built_ab && !f.has_ota1)
         return mw_ui_confirm(TX(XSTR_JTAG_LOCK), TX(XSTR_JTAG_W_PT), T(STR_NEXT), T(STR_CANCEL));
+    // 2026-11-28: after the lock the card is the only way to update.
+    if (f.built_ab && mw_fw_sd_possible() == MW_FW_NO_KEY)
+        return mw_ui_confirm(TX(XSTR_JTAG_LOCK), TX(XSTR_JTAG_W_NOKEY), T(STR_NEXT), T(STR_CANCEL));
     return true;
 }
 
@@ -946,6 +954,183 @@ static void pt_update(void) {
     case MW_ERR_FORMAT:   mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PT_BROKEN)); break;
     default:              mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e)); break;
     }
+}
+
+// ---------------------------------------------------------------------------
+// 2026-11-28: Settings -> Update firmware from SD (fw_update.h,
+// docs/sd_update.md). The file is checked in full before the flash is
+// touched; the user sees version, board, key and the file's SHA-256 and
+// types the password; then the other slot is written, read back, checked
+// again and made the boot slot. The new firmware stays only after the first
+// correct password (mw_fw_boot_confirm in flows.cpp).
+// ---------------------------------------------------------------------------
+static int s_fw_pct = -1;
+static void fw_prog(int pct) {
+    if (pct == s_fw_pct) return;              // the page only when it moves
+    s_fw_pct = pct;
+    mw_ui_progress(TX(XSTR_FWU_TITLE), pct * 10, NULL);
+}
+
+static const char* layout_name(uint8_t mb, bool ab) {
+    const mw_layout_t* l = mw_layout_find(mb, ab);
+    return l ? l->name : "?";
+}
+
+// The verdict as a sentence (MW_FW_SAME is asked about by the caller).
+static void fw_refusal(const mw_fw_result_t* r) {
+    const mw_fw_info_t* me = mw_fw_self_info();
+    char msg[256];
+    switch (r->why) {
+    case MW_FW_NOT_IMAGE:   snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_WHY_NOT_IMAGE)); break;
+    case MW_FW_TOO_BIG:     snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_WHY_TOO_BIG)); break;
+    case MW_FW_NO_SIG:      snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_WHY_NO_SIG)); break;
+    case MW_FW_BAD_SIG:     snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_WHY_BAD_SIG)); break;
+    case MW_FW_UNKNOWN_KEY: snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_WHY_UNKNOWN_KEY)); break;
+    case MW_FW_NO_INFO:     snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_WHY_NO_INFO)); break;
+    case MW_FW_NO_KEY:      snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_NO_KEY)); break;
+    case MW_FW_OTHER_BOARD:
+        snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_BOARD), r->info.board, me->board);
+        break;
+    case MW_FW_OTHER_LAYOUT:
+        snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_LAYOUT),
+                 layout_name(r->info.flash_mb, r->info.ab != 0),
+                 layout_name(me->flash_mb, me->ab != 0));
+        break;
+    case MW_FW_OLDER:
+        snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_OLDER), r->info.version, me->version);
+        break;
+    case MW_FW_EPOCH:
+        snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_EPOCH), (unsigned)r->info.epoch,
+                 (unsigned)me->epoch);
+        break;
+    default:                snprintf(msg, sizeof msg, "%s", mw_err_str(MW_ERR_FORMAT)); break;
+    }
+    mw_ui_message(TX(XSTR_FWU_TITLE), msg);
+}
+
+static void fw_sd_update(void) {
+    if (lockout_note()) return;
+    const mw_fw_info_t* me = mw_fw_self_info();
+    switch (mw_fw_sd_possible()) {
+    case MW_FW_OTHER_LAYOUT: {
+        char msg[256];
+        snprintf(msg, sizeof msg, TX(XSTR_FWU_NO_SLOT), layout_name(me->flash_mb, me->ab != 0),
+                 layout_name(me->flash_mb, true));
+        mw_ui_message(TX(XSTR_FWU_TITLE), msg);
+        return;
+    }
+    case MW_FW_NO_KEY:
+        mw_ui_message(TX(XSTR_FWU_TITLE), TX(XSTR_FWU_NO_KEY));
+        return;
+    default:
+        break;
+    }
+    if (mw_sd_ensure() != MW_OK) {
+        mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
+        mw_sd_release();
+        return;
+    }
+    static mw_fw_file_t files[MW_FW_LIST_MAX];
+    const int n = mw_fw_list(files, MW_FW_LIST_MAX);
+    if (n <= 0) {
+        mw_sd_release();
+        mw_ui_message(TX(XSTR_FWU_TITLE), TX(XSTR_FWU_NO_FILES));
+        return;
+    }
+    const char* items[MW_FW_LIST_MAX];
+    for (int i = 0; i < n; i++) items[i] = files[i].name;
+    const int pick = mw_ui_choose(TX(XSTR_FWU_TITLE), items, n, 0);
+    if (pick < 0) { mw_sd_release(); return; }
+    const char* path = files[pick].path;
+
+    // 1. The whole file, nothing written.
+    static mw_fw_result_t r;
+    bool reinstall = false;
+    s_fw_pct = -1;
+    fw_prog(0);
+    mw_err_t e = mw_fw_sd_check(path, false, fw_prog, &r);
+    mw_ui_progress_close();
+    if (e == MW_OK && r.why == MW_FW_SAME) {
+        char msg[160];
+        snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_SAME), r.info.version);
+        if (!mw_ui_confirm(TX(XSTR_FWU_TITLE), msg, TX(XSTR_FWU_REINSTALL), T(STR_CANCEL))) {
+            mw_sd_release();
+            return;
+        }
+        reinstall = true;
+        r.why = MW_FW_OK;         // SAME is the last rule: all the others passed
+    }
+    if (e != MW_OK) {
+        mw_sd_release();
+        mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_FWU_FAIL_IO));
+        return;
+    }
+    if (r.why != MW_FW_OK) {
+        mw_sd_release();
+        fw_refusal(&r);
+        return;
+    }
+
+    // 2. What it is, to compare with the PC: versions, board, key, SHA-256.
+    {
+        char key[24], sha[100], g[80];
+        mw_fw_hex_groups(r.key_digest, 4, key, sizeof key);
+        mw_fw_hex_groups(r.file_sha, 32, g, sizeof g);
+        // 16 groups -> 4 lines of 4
+        size_t o = 0;
+        for (size_t i = 0; g[i] && o + 2 < sizeof sha; i++) {
+            const bool brk = g[i] == ' ' && (i + 1) % 20 == 0;
+            sha[o++] = brk ? '\n' : g[i];
+        }
+        sha[o] = 0;
+        char body[400];
+        snprintf(body, sizeof body, TX(XSTR_FWU_CONFIRM), me->version, r.info.version,
+                 r.info.board, key, sha);
+        if (!mw_ui_confirm(TX(XSTR_FWU_TITLE), body, TX(XSTR_FWU_INSTALL), T(STR_CANCEL))) {
+            mw_sd_release();
+            return;
+        }
+    }
+    const int batt = mw_battery_percent();
+    if (batt >= 0 && batt < 30 && !mw_usb_connected()) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), TX(XSTR_PT_LOW_BATT), batt);
+        mw_sd_release();
+        mw_ui_message(TX(XSTR_FWU_TITLE), msg);
+        return;
+    }
+
+    // 3. The password of the account.
+    char pw[MW_DEVICE_PW_MAX + 1];
+    memset(pw, 0, sizeof(pw));
+    e = ask_password(TX(XSTR_PW_ENTER), pw, sizeof(pw));
+    if (e == MW_OK) {
+        mw_ui_progress(TX(XSTR_FWU_TITLE), 0, TX(XSTR_PW_STAGE_CHECK));
+        mw_flow_auth_progress_on(TX(XSTR_FWU_TITLE));
+        e = mw_device_auth_check(pw);
+        mw_flow_auth_progress_off();
+        mw_ui_progress_close();
+        if (e != MW_OK) show_auth_error(e);
+    }
+    mw_memzero(pw, sizeof(pw));
+    mw_session_wipe_input();
+    if (e != MW_OK) { mw_sd_release(); return; }
+
+    // 4. Into the other slot, read back, checked; then the switch.
+    mw_ui_message_timeout(TX(XSTR_FWU_TITLE), TX(XSTR_FWU_WRITING), 2500);
+    static mw_fw_result_t w;
+    s_fw_pct = -1;
+    fw_prog(0);
+    e = mw_fw_sd_install(path, reinstall, r.file_sha, fw_prog, &w);
+    mw_ui_progress_close();
+    mw_sd_release();
+    if (e == MW_OK) e = mw_fw_activate(&w);
+    if (e == MW_OK) {
+        mw_ui_message(T(STR_SUCCESS), TX(XSTR_FWU_DONE));
+        mw_reboot();
+        return;
+    }
+    mw_ui_message(T(STR_ERR_GENERIC), TX(e == MW_ERR_CHECKSUM ? XSTR_FWU_FAIL_CHECK : XSTR_FWU_FAIL_IO));
 }
 
 // Burning the eFuses that lock JTAG and the download modes (v0.3).
@@ -1196,12 +1381,20 @@ void mw_screen_settings_run(void) {
             break;
         }
 
+        case SET_SPACE:
+            mw_flow_free_space();
+            break;
+
         case SET_FW_CHECK:
             firmware_check();
             break;
 
         case SET_PT_UPDATE:
             pt_update();
+            break;
+
+        case SET_FW_SD:
+            fw_sd_update();
             break;
 
         case SET_EFUSE:

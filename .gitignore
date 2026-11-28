@@ -31,3 +31,10 @@ tools/test/.mw_test_*/
 # make-keys: the secure boot signing key and the flash encryption key.
 # NEVER commit them.
 /keys/
+
+# configure.sh / configure.bat: the choice of this PC, and the backup of
+# board_config.h; the SD update key the build scripts generate.
+/coldpunk.conf
+/board_config.h.bak
+/.configure.boards
+src/config/update_key.h

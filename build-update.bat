@@ -1,0 +1,66 @@
+@echo off
+rem ColdPunk: builds the firmware together with the file for an update from
+rem the SD card (2026-11-28, docs\sd_update.md), of the type configure.bat chose.
+rem
+rem   build-update.bat                       as in coldpunk.conf (configure.bat)
+rem   build-update.bat [release|debug|hid] [16|8ab|4ab] [plain|secure]
+rem
+rem plain = build.bat, secure = build-secure.bat (Secure Boot V2 and flash
+rem encryption). Both put sd\coldpunk-<version>-<board>.bin and write-sd.bat /
+rem write-sd.sh into the firmware folder. Needs keys\ (make-keys.bat, once):
+rem the file is signed with keys\secure_boot_signing_key.pem and the firmware
+rem carries that key's digest, so a device takes only files signed with it.
+rem The first install is always by cable (flash.bat, or secure-first-flash.bat);
+rem every later one can come from the card. Only layouts with two firmware
+rem slots (16, 8ab, 4ab) can be updated from the card.
+setlocal EnableExtensions
+set "PAUSE_AT_END="
+echo %CMDCMDLINE% | findstr /i /c:" /c " >nul && set "PAUSE_AT_END=1"
+cd /d "%~dp0"
+set "ROOT=%CD%"
+set "LIB=%ROOT%\tools\build\lib.bat"
+call "%LIB%" :conf
+call "%LIB%" :keys_dir
+set "K="
+set "L="
+set "T="
+:args
+if "%~1"=="" goto :args_done
+set "A=%~1"
+set "OK="
+for %%V in (release debug hid) do if /i "%A%"=="%%V" (set "K=%%V" & set "OK=1")
+for %%V in (16 8ab 8 4ab 4) do if /i "%A%"=="%%V" (set "L=%%V" & set "OK=1")
+for %%V in (plain secure) do if /i "%A%"=="%%V" (set "T=%%V" & set "OK=1")
+if not defined OK (
+    echo Unknown argument "%A%": release^|debug^|hid, 16^|8ab^|4ab, plain^|secure.
+    goto :fail
+)
+shift
+goto :args
+:args_done
+if not defined K set "K=%CONF_KIND%"
+if not defined K set "K=release"
+if not defined L set "L=%CONF_LAYOUT%"
+if not defined L set "L=16"
+if not defined T set "T=%CONF_TYPE%"
+if not defined T set "T=plain"
+if "%L%"=="8" goto :oneslot
+if "%L%"=="4" goto :oneslot
+if not exist "%SB_KEY%" (
+    echo No %SB_KEY% - run make-keys.bat once first ^(the SD update needs the signing key^).
+    goto :fail
+)
+echo SD update build: %T%, layout %L%, %K%
+set "PAUSE_AT_END="
+if /i "%T%"=="secure" (
+    call "%ROOT%\build-secure.bat" %K% %L%
+) else (
+    call "%ROOT%\build.bat" %K% %L%
+)
+exit /b %errorlevel%
+
+:oneslot
+echo Layout %L% has one firmware slot: no update from the SD card ^(use %L%ab^).
+:fail
+if defined PAUSE_AT_END pause
+exit /b 1

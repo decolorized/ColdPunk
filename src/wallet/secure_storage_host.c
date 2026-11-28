@@ -424,6 +424,49 @@ mw_err_t mw_host_seal_legacy(const char* label, const uint8_t* pt, size_t pt_len
     return seal_with(label, pt, pt_len, iv16, tag16, ct, ct_cap, true);
 }
 
+// 2026-11: sealing in parts (secure_storage.h). The synthetic IV takes the
+// caller's commitment to the plaintext in place of SHA-256(pt).
+static void seal_iv_commit(const uint8_t key[32], const uint8_t commit[32],
+                           uint8_t iv16[MW_GCM_IV_BYTES])
+{
+    uint8_t msg[12 + 16 + 32];
+    uint8_t mac[MW_SHA256_DIGEST];
+    memcpy(msg, "mw-seal-iv-s", 12);
+    mw_random_bytes(msg + 12, 16);
+    memcpy(msg + 28, commit, 32);
+    mw_hmac_sha256(key, 32, msg, sizeof msg, mac);
+    memcpy(iv16, mac, MW_GCM_IV_BYTES);
+    mw_memzero(msg, sizeof msg);
+    mw_memzero(mac, sizeof mac);
+}
+
+mw_err_t mw_seal_stream_begin(const char* label, const uint8_t commit[32], uint8_t iv16[16],
+                              mw_gcm_stream_t** out)
+{
+    uint8_t key[32];
+    if (!label || !commit || !iv16 || !out) return MW_ERR_INVALID_ARG;
+    *out = NULL;
+    mw_err_t err = derive_label_key(label, key, false);
+    if (err != MW_OK) { mw_memzero(key, sizeof key); return err; }
+    seal_iv_commit(key, commit, iv16);
+    *out = mw_gcm_stream_new(key, iv16, MW_GCM_IV_BYTES, 0);
+    mw_memzero(key, sizeof key);
+    return *out ? MW_OK : MW_ERR_MEMORY;
+}
+
+mw_err_t mw_unseal_stream_begin(const char* label, const uint8_t iv16[16], bool legacy,
+                                mw_gcm_stream_t** out)
+{
+    uint8_t key[32];
+    if (!label || !iv16 || !out) return MW_ERR_INVALID_ARG;
+    *out = NULL;
+    mw_err_t err = derive_label_key(label, key, legacy);
+    if (err != MW_OK) { mw_memzero(key, sizeof key); return err; }
+    *out = mw_gcm_stream_new(key, iv16, MW_GCM_IV_BYTES, 1);
+    mw_memzero(key, sizeof key);
+    return *out ? MW_OK : MW_ERR_MEMORY;
+}
+
 static bool g_last_legacy = false;
 
 bool mw_secure_last_unseal_legacy(void)
@@ -771,6 +814,120 @@ int mw_fstore_list(const char* prefix, char (*names)[MW_FSTORE_NAME_MAX + 1], in
     return n;
 }
 
+// 2026-11: writing and reading in parts (file_store.h).
+static int    g_fs_fault = MW_HOST_FS_OK;
+static size_t g_fs_after = 0;
+void mw_host_fstore_fault(int kind, size_t after) { g_fs_fault = kind; g_fs_after = after; }
+
+struct mw_fstore_wr {
+    FILE*  f;
+    size_t len;
+    char   p[640];
+    char   tmp[660];
+};
+
+mw_err_t mw_fstore_wopen(const char* name, mw_fstore_wr_t** out)
+{
+    mw_fstore_wr_t* w;
+    if (!out) return MW_ERR_INVALID_ARG;
+    *out = NULL;
+    if (!fstore_name_ok(name)) return MW_ERR_INVALID_ARG;
+    if (ensure_dir() != 0) return MW_ERR_IO;
+    w = (mw_fstore_wr_t*)calloc(1, sizeof *w);
+    if (!w) return MW_ERR_MEMORY;
+    fstore_recover(name);
+    fstore_path(name, w->p, sizeof w->p);
+    snprintf(w->tmp, sizeof w->tmp, "%s.tmp", w->p);
+    w->f = fopen(w->tmp, "wb");
+    if (!w->f) { free(w); return MW_ERR_IO; }
+    *out = w;
+    return MW_OK;
+}
+
+mw_err_t mw_fstore_wput(mw_fstore_wr_t* w, const uint8_t* data, size_t len)
+{
+    if (!w || !w->f || (!data && len)) return MW_ERR_INVALID_ARG;
+    if (g_fs_fault == MW_HOST_FS_WRITE && w->len + len > g_fs_after) return MW_ERR_IO;
+    if (len && fwrite(data, 1, len, w->f) != len) return MW_ERR_IO;
+    w->len += len;
+    return MW_OK;
+}
+
+void mw_fstore_wabort(mw_fstore_wr_t* w)
+{
+    if (!w) return;
+    if (w->f) fclose(w->f);
+    (void)remove(w->tmp);
+    free(w);
+}
+
+mw_err_t mw_fstore_wcommit(mw_fstore_wr_t* w, const uint8_t* head, size_t head_len)
+{
+    char bak[660];
+    if (!w || !w->f) { mw_fstore_wabort(w); return MW_ERR_INVALID_ARG; }
+    if (head_len > w->len || (head_len && !head)) { mw_fstore_wabort(w); return MW_ERR_INVALID_ARG; }
+    const int closed = fclose(w->f);
+    w->f = NULL;
+    if (closed != 0) { mw_fstore_wabort(w); return MW_ERR_IO; }
+    if (head_len) {
+        FILE* f = fopen(w->tmp, "r+b");
+        int ok = f && fwrite(head, 1, head_len, f) == head_len;
+        if (f && fclose(f) != 0) ok = 0;
+        if (!ok) { mw_fstore_wabort(w); return MW_ERR_IO; }
+    }
+    if (g_fs_fault == MW_HOST_FS_COMMIT) { mw_fstore_wabort(w); return MW_ERR_IO; }
+    snprintf(bak, sizeof bak, "%s.bak", w->p);
+    (void)remove(bak);
+    if (host_exists(w->p) && rename(w->p, bak) != 0) { mw_fstore_wabort(w); return MW_ERR_IO; }
+    if (rename(w->tmp, w->p) != 0) {
+        (void)rename(bak, w->p);
+        mw_fstore_wabort(w);
+        return MW_ERR_IO;
+    }
+    (void)remove(bak);
+    free(w);
+    return MW_OK;
+}
+
+struct mw_fstore_rd {
+    FILE*  f;
+    size_t done;
+};
+
+mw_err_t mw_fstore_ropen(const char* name, mw_fstore_rd_t** out, size_t* size)
+{
+    size_t len = 0;
+    char p[640];
+    if (!out || !size) return MW_ERR_INVALID_ARG;
+    *out = NULL;
+    if (!fstore_name_ok(name)) return MW_ERR_INVALID_ARG;
+    if (mw_fstore_size(name, &len) != MW_OK) return MW_ERR_IO;
+    mw_fstore_rd_t* r = (mw_fstore_rd_t*)calloc(1, sizeof *r);
+    if (!r) return MW_ERR_MEMORY;
+    fstore_path(name, p, sizeof p);
+    r->f = fopen(p, "rb");
+    if (!r->f) { free(r); return MW_ERR_IO; }
+    *size = len;
+    *out = r;
+    return MW_OK;
+}
+
+mw_err_t mw_fstore_rget(mw_fstore_rd_t* r, uint8_t* buf, size_t len)
+{
+    if (!r || !r->f || (!buf && len)) return MW_ERR_INVALID_ARG;
+    if (g_fs_fault == MW_HOST_FS_READ && r->done + len > g_fs_after) return MW_ERR_IO;
+    if (len && fread(buf, 1, len, r->f) != len) return MW_ERR_IO;
+    r->done += len;
+    return MW_OK;
+}
+
+void mw_fstore_rclose(mw_fstore_rd_t* r)
+{
+    if (!r) return;
+    if (r->f) fclose(r->f);
+    free(r);
+}
+
 // Host: as much as the test sets (mw_host_fstore_set_free), else plenty.
 static size_t g_host_free = (size_t)64 * 1024 * 1024;
 void mw_host_fstore_set_free(size_t n);
@@ -779,6 +936,14 @@ mw_err_t mw_fstore_free_bytes(size_t* out)
 {
     if (!out) return MW_ERR_INVALID_ARG;
     *out = g_host_free;
+    return MW_OK;
+}
+
+// 2026-11-28: the host store has no fixed size; free + 1 MiB is a stand-in.
+mw_err_t mw_fstore_total_bytes(size_t* out)
+{
+    if (!out) return MW_ERR_INVALID_ARG;
+    *out = g_host_free + (size_t)1024 * 1024;
     return MW_OK;
 }
 

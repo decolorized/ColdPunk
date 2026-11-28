@@ -714,6 +714,17 @@ MW_TEST(test_cache_room_and_ram_fallback)
     CHECK(!r.full && !r.low);
     CHECK(r.more > 10000u);                               // 64 MiB "free" on the host
     CHECK_EQ_INT((int)r.reserve, (int)MW_KI_STORE_RESERVE);
+    // 2026-11-28 (the "Free space" page): the counts and the storage's free bytes.
+    CHECK(r.opened);
+    CHECK_EQ_INT((int)r.stored, 100);
+    CHECK_EQ_INT((int)r.stored_open, 100);
+    CHECK_EQ_INT((int)r.store_free, 64 * 1024 * 1024);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_store_room(&r), MW_OK);            // from the settings: none open
+    CHECK(r.opened);
+    CHECK_EQ_INT((int)r.stored, 100);
+    CHECK_EQ_INT((int)r.stored_open, 0);
+    CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
 
     // Room for one more 64 KiB step only (a container of two steps).
     mw_host_fstore_set_free(MW_KI_STORE_RESERVE + 2 * MW_KI_STORE_STEP);

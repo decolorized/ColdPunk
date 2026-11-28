@@ -13,6 +13,8 @@ extern "C" {
 #define MW_PP_HINT_LEN 32
 // 0.3.5: the passphrase record of every wallet (see mw_wallet_open_pp).
 #define MW_PP_REC_LEN  64
+// 2026-11-28: the PIN record of every wallet (see mw_wallet_open_pin).
+#define MW_PIN_REC_LEN 64
 
 // TZ 7.1 - layout kept byte-compatible with the spec.
 typedef struct {
@@ -36,6 +38,13 @@ typedef struct {
     // has the version byte and random bytes - the same size, the same look;
     // all zero = not written yet (a record from before 0.3.5).
     uint8_t  pp_rec[MW_PP_REC_LEN];
+    // 2026-11-28: the PIN record (mw_wallet_open_pin): [0] version (1)
+    // [1] wrong PINs in a row [2..3] 0 [4..15] IV [16..47] AES-256-GCM of the
+    // passphrase wallet's private spend key [48..63] tag, under a key derived
+    // from the PIN like pp_rec. Every wallet has one of the same look; a
+    // wallet without a PIN has random bytes there. All zero = not written yet
+    // (a directory from before version 4).
+    uint8_t  pin_rec[MW_PIN_REC_LEN];
     // v0.3: the wallet's network (MW_WNET_*; MW_WNET_DEFAULT = the device
     // setting, for records written before 0.3) and a balance the user typed
     // in (piconero, valid while MW_BAL_MANUAL is set).
@@ -136,6 +145,41 @@ mw_err_t mw_wallet_open_pp(uint32_t id, const char* passphrase,
 mw_err_t mw_wallet_pp_ram_set(uint32_t id, const mw_account_keys_t* pp_keys);
 bool     mw_wallet_pp_ram_get(uint32_t id, mw_account_keys_t* keys_out);
 void     mw_wallet_pp_ram_forget(uint32_t id);       // 0: all
+
+// 2026-11-28: a PIN in place of the passphrase. Set from a passphrase session
+// (the keys of the passphrase wallet), it opens that wallet from then on -
+// also after a lock or a restart - with the PIN typed on the keypad.
+//   * 4..16 digits (mw_pin_valid()).
+//   * The same derivation as the passphrase record (MW_PP_KDF_ROUNDS with the
+//     eFuse HMAC in between: a guess needs this chip), its own salt.
+//   * MW_PIN_TRIES wrong PINs in a row erase the PIN record (the passphrase
+//     still opens the wallet, a new PIN can be set). The count is in the
+//     sealed directory and goes up BEFORE a try, so cutting the power during
+//     the work does not give a free guess.
+//   * Every wallet has a record of the same look and counts and erases in
+//     the same way, so nothing tells whether a wallet has a PIN (or a
+//     passphrase wallet).
+#define MW_PIN_MIN   4
+#define MW_PIN_MAX   16
+#define MW_PIN_TRIES 3
+bool     mw_pin_valid(const char* pin);
+// MW_ERR_INVALID_ARG: not a valid PIN, a view-only key set, no such wallet.
+mw_err_t mw_wallet_pin_set(uint32_t id, const char* pin, const mw_account_keys_t* pp_keys);
+// Replaces the PIN record with random bytes (the PIN no longer opens).
+mw_err_t mw_wallet_pin_forget(uint32_t id);
+// MW_OK: keys_out holds the passphrase wallet. MW_ERR_DECRYPT: wrong PIN (or
+// no PIN); *left (may be NULL) gets the tries left before the record is
+// erased, 0 when it just was. Other codes: storage faults (nothing tried).
+mw_err_t mw_wallet_open_pin(uint32_t id, const char* pin, mw_account_keys_t* keys_out,
+                            uint8_t* left);
+// The one entry of "Open passphrase" (owner, 2026-11-28): what was typed is
+// the PIN when it opens the PIN record, otherwise the passphrase. Input that
+// is not PIN-shaped (letters, under 4 or over 16 digits) is only a
+// passphrase and counts nothing (the right one resets the count). PIN-shaped input counts as a wrong PIN
+// unless it opened as the PIN or as the passphrase (digit passphrases work;
+// they take the PIN's work on top). *by_pin: it was the PIN.
+mw_err_t mw_wallet_open_pp_or_pin(uint32_t id, const char* input, mw_account_keys_t* keys_out,
+                                  uint8_t* left, bool* by_pin);
 
 // Progress of mw_wallet_open_pp() (permille), NULL to stop.
 typedef void (*mw_wallet_pp_progress_fn)(int permille, void* ctx);

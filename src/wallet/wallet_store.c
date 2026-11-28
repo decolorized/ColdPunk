@@ -121,6 +121,8 @@ mw_err_t mw_store_blob_erase(const char* key);
 //               then the passphrase hint [152..183] (NUL-ended)
 // Version 3 (0.3.5): the same header, record[248] = the version 2 record and
 //               the passphrase record [184..247] (wallet_entry_t.pp_rec).
+// Version 4 (2026-11-28): record[312] = the version 3 record and the PIN
+//               record [248..311] (wallet_entry_t.pin_rec).
 // Version 1 (v9.1, read and converted): header[64] (no generation),
 // record[152] (per-wallet generations at 140..147, no hint).
 // The file has the same size whatever it holds, like the decoys; files of an
@@ -129,11 +131,14 @@ mw_err_t mw_store_blob_erase(const char* key);
 #define DIR_PREFIX     "u"
 #define DIR_TAG        "mw.user.dir.v1"
 #define DIR_LABEL      "mw.dir.v1"
-#define DIR_VERSION    3
+#define DIR_VERSION    4
 #define DIR_HDR        128
-#define DIR_REC        248
+#define DIR_REC        312
 #define DIR_PT_LEN     (DIR_HDR + MAX_WALLETS * DIR_REC)
 #define DIR_FILE_LEN   (32 + DIR_PT_LEN)
+#define DIR3_REC       248
+#define DIR3_PT_LEN    (DIR_HDR + MAX_WALLETS * DIR3_REC)
+#define DIR3_FILE_LEN  (32 + DIR3_PT_LEN)
 #define DIR2_REC       184
 #define DIR2_PT_LEN    (DIR_HDR + MAX_WALLETS * DIR2_REC)
 #define DIR2_FILE_LEN  (32 + DIR2_PT_LEN)
@@ -385,16 +390,18 @@ static void dir_serialize(const wallet_store_t* s, uint32_t next_id, uint8_t fla
         memcpy(r + 152, w->pp_hint, MW_PP_HINT_LEN);
         r[152 + MW_PP_HINT_LEN - 1] = 0;
         memcpy(r + 184, w->pp_rec, MW_PP_REC_LEN);
+        memcpy(r + 248, w->pin_rec, MW_PIN_REC_LEN);
     }
 }
 
-// Version 1 or 2, by `ver`.
+// Version 1..4, by `ver`.
 static mw_err_t dir_deserialize(wallet_store_t* s, uint32_t* next_id, uint8_t* flags,
                                 uint8_t other[32], const uint8_t* pt, int ver)
 {
     uint32_t i, count;
     const size_t hdr = ver == 1 ? DIR1_HDR : DIR_HDR;
-    const size_t rec = ver == 1 ? DIR1_REC : ver == 2 ? DIR2_REC : DIR_REC;
+    const size_t rec = ver == 1 ? DIR1_REC : ver == 2 ? DIR2_REC :
+                       ver == 3 ? DIR3_REC : DIR_REC;
     if (memcmp(pt, "MWUD", 4) != 0) return MW_ERR_MAGIC;
     if (pt[4] != ver) return MW_ERR_VERSION;
     count = pt[5];
@@ -430,6 +437,7 @@ static mw_err_t dir_deserialize(wallet_store_t* s, uint32_t* next_id, uint8_t* f
         w->is_hidden      = (r[138] != 0);
         w->pp_state       = (r[139] <= MW_PP_REC) ? r[139] : MW_PP_UNKNOWN;
         if (ver >= 3) memcpy(w->pp_rec, r + 184, MW_PP_REC_LEN);
+        if (ver >= 4) memcpy(w->pin_rec, r + 248, MW_PIN_REC_LEN);
         if (ver != 1) {
             memcpy(w->pp_hint, r + 152, MW_PP_HINT_LEN);
             w->pp_hint[MW_PP_HINT_LEN - 1] = 0;
@@ -466,7 +474,7 @@ static mw_err_t dir_write(const wallet_store_t* s, uint32_t next_id, uint8_t fla
     return e;
 }
 
-// Reads the directory of the installed user key (version 3, 2 or 1 - then
+// Reads the directory of the installed user key (version 4, 3, 2 or 1 - then
 // *v1 is set when v1 is not NULL; *ver_out gets the version).
 //   MW_ERR_IO       there is no such file
 //   MW_ERR_DECRYPT  a file of that name does not open (damaged)
@@ -480,9 +488,11 @@ static mw_err_t dir_read_vv(wallet_store_t* s, uint32_t* next_id, uint8_t* flags
     mw_err_t e = dir_name(name);
     if (e != MW_OK) return e;
     if (mw_fstore_size(name, &len) != MW_OK) return MW_ERR_IO;
-    if (len != DIR_FILE_LEN && len != DIR2_FILE_LEN && len != DIR1_FILE_LEN)
+    if (len != DIR_FILE_LEN && len != DIR3_FILE_LEN && len != DIR2_FILE_LEN &&
+        len != DIR1_FILE_LEN)
         return MW_ERR_FORMAT;
-    const int ver = len == DIR1_FILE_LEN ? 1 : len == DIR2_FILE_LEN ? 2 : 3;
+    const int ver = len == DIR1_FILE_LEN ? 1 : len == DIR2_FILE_LEN ? 2 :
+                    len == DIR3_FILE_LEN ? 3 : 4;
     const size_t fl = len, pl = len - 32;
     uint8_t* pt = (uint8_t*)dir_alloc(pl);
     uint8_t* f  = (uint8_t*)dir_alloc(fl);
@@ -497,7 +507,12 @@ static mw_err_t dir_read_vv(wallet_store_t* s, uint32_t* next_id, uint8_t* flags
     int used = ver;
     if (e == MW_OK) {
         e = mw_unseal(DIR_LABEL, f + 32, pl, f, f + 16, pt, pl);
-        if (e == MW_ERR_DECRYPT && ver == 3) {
+        if (e == MW_ERR_DECRYPT && ver == 4) {
+            // A version 3 directory padded to the current size (slots_scan).
+            e = mw_unseal(DIR_LABEL, f + 32, DIR3_PT_LEN, f, f + 16, pt, DIR3_PT_LEN);
+            used = 3;
+        }
+        if (e == MW_ERR_DECRYPT && ver >= 3) {
             // A version 2 directory padded to the current size (slots_scan).
             e = mw_unseal(DIR_LABEL, f + 32, DIR2_PT_LEN, f, f + 16, pt, DIR2_PT_LEN);
             used = 2;
@@ -766,15 +781,16 @@ static mw_err_t pp_hw_step(const char* tag, uint8_t step, const uint8_t state[32
 }
 
 // The record key of wallet `id` for `passphrase`. Always the full work.
-static mw_err_t pp_kdf(const char* passphrase, uint32_t id, const uint8_t uid[16],
-                       uint8_t key[32])
+// 2026-11-28: `pin` selects the PIN record's own salt and eFuse tags.
+static mw_err_t pp_kdf_x(const char* passphrase, uint32_t id, const uint8_t uid[16],
+                         uint8_t key[32], bool pin)
 {
     uint8_t salt[12 + 16 + 4 + 1], state[32], next_pw[64], h[32];
     const unsigned steps = MW_PP_KDF_HW_STEPS;
     const uint32_t per = MW_PP_KDF_ROUNDS / MW_PP_KDF_HW_STEPS;
     mw_err_t e = MW_OK;
 
-    memcpy(salt, "mw.pp.kdf.v1", 12);
+    memcpy(salt, pin ? "mw.pin.kdf.1" : "mw.pp.kdf.v1", 12);
     memcpy(salt + 12, uid, 16);
     put_u32(salt + 28, id);
     salt[32] = 0;
@@ -783,7 +799,7 @@ static mw_err_t pp_kdf(const char* passphrase, uint32_t id, const uint8_t uid[16
     mw_pbkdf2_sha256((const uint8_t*)passphrase, strlen(passphrase), salt, sizeof salt, per,
                      state, sizeof state);
     for (unsigned i = 1; i < steps && e == MW_OK; ++i) {
-        e = pp_hw_step("mw.pp.hw", (uint8_t)i, state, h);
+        e = pp_hw_step(pin ? "mw.pin.hw" : "mw.pp.hw", (uint8_t)i, state, h);
         if (e != MW_OK) break;
         memcpy(next_pw, state, 32);
         memcpy(next_pw + 32, h, 32);
@@ -792,7 +808,7 @@ static mw_err_t pp_kdf(const char* passphrase, uint32_t id, const uint8_t uid[16
         pp_prog_tick(0, NULL);
         mw_pbkdf2_sha256(next_pw, sizeof next_pw, salt, sizeof salt, per, state, sizeof state);
     }
-    if (e == MW_OK) e = pp_hw_step("mw.pp.hw.final", 0, state, h);
+    if (e == MW_OK) e = pp_hw_step(pin ? "mw.pin.hw.final" : "mw.pp.hw.final", 0, state, h);
     if (e == MW_OK) mw_hmac_sha256(h, sizeof h, state, sizeof state, key);
     mw_pbkdf2_set_progress(NULL, NULL);
     g_pp_prog_base = MW_PP_KDF_ROUNDS;
@@ -802,6 +818,12 @@ static mw_err_t pp_kdf(const char* passphrase, uint32_t id, const uint8_t uid[16
     mw_memzero(h, sizeof h);
     mw_memzero(salt, sizeof salt);
     return e;
+}
+
+static mw_err_t pp_kdf(const char* passphrase, uint32_t id, const uint8_t uid[16],
+                       uint8_t key[32])
+{
+    return pp_kdf_x(passphrase, id, uid, key, false);
 }
 
 static void pp_aad(uint32_t id, const uint8_t uid[16], uint8_t aad[12 + 4 + 16])
@@ -909,6 +931,195 @@ void mw_wallet_pp_ram_forget(uint32_t id)
         if (id == 0 || g_pp_ram[i].id == id) mw_memzero(&g_pp_ram[i], sizeof g_pp_ram[i]);
 }
 
+// ---- 2026-11-28: the PIN record --------------------------------------------
+// wallet_entry_t.pin_rec: [0] version [1] wrong PINs in a row [2..3] 0
+// [4..15] IV [16..47] the passphrase wallet's private spend key under
+// AES-256-GCM [48..63] tag; key: pp_kdf_x(pin = true). Like pp_rec, a wallet
+// without a PIN holds the version byte and random bytes.
+#define PIN_REC_V1  1
+#define PIN_CNT_OFF 1
+
+static void pin_rec_random(uint8_t rec[MW_PIN_REC_LEN])
+{
+    mw_random_bytes(rec, MW_PIN_REC_LEN);
+    rec[0] = PIN_REC_V1;
+    rec[1] = rec[2] = rec[3] = 0;
+}
+
+static void pin_aad(uint32_t id, const uint8_t uid[16], uint8_t aad[13 + 4 + 16])
+{
+    memcpy(aad, "mw.pin.rec.v1", 13);
+    put_u32(aad + 13, id);
+    memcpy(aad + 17, uid, 16);
+}
+
+bool mw_pin_valid(const char* pin)
+{
+    size_t n = 0;
+    if (!pin) return false;
+    for (; pin[n]; n++)
+        if (pin[n] < '0' || pin[n] > '9' || n >= MW_PIN_MAX) return false;
+    return n >= MW_PIN_MIN;
+}
+
+mw_err_t mw_wallet_pin_set(uint32_t id, const char* pin, const mw_account_keys_t* pp_keys)
+{
+    if (!mw_pin_valid(pin) || !pp_keys || pp_keys->view_only) return MW_ERR_INVALID_ARG;
+    mw_err_t e = ensure_loaded();
+    if (e != MW_OK) return e;
+    if (find_index(id) < 0) return MW_ERR_INVALID_ARG;
+    uint8_t uid[16], key[32], aad[33], rec[MW_PIN_REC_LEN];
+    e = mw_wallet_store_account_uid(uid);
+    if (e == MW_OK) e = pp_kdf_x(pin, id, uid, key, true);
+    if (e == MW_OK) {
+        pin_rec_random(rec);                             // version, count 0, IV
+        pin_aad(id, uid, aad);
+        if (mw_aes256_gcm_encrypt(key, rec + PP_IV_OFF, 12, aad, sizeof aad,
+                                  pp_keys->sec.spend.b, 32, rec + PP_CT_OFF,
+                                  rec + PP_TAG_OFF) != MW_AES_GCM_OK)
+            e = MW_ERR_FORMAT;
+    }
+    if (e == MW_OK) {
+        const int idx = find_index(id);
+        if (idx < 0) e = MW_ERR_INVALID_ARG;
+        else {
+            memcpy(g_store.wallets[idx].pin_rec, rec, sizeof rec);
+            e = persist();
+        }
+    }
+    mw_memzero(key, sizeof key);
+    mw_memzero(rec, sizeof rec);
+    if (e == MW_OK) MW_LOGI("wallet", "PIN set");
+    return e;
+}
+
+mw_err_t mw_wallet_pin_forget(uint32_t id)
+{
+    mw_err_t e = ensure_loaded();
+    if (e != MW_OK) return e;
+    const int idx = find_index(id);
+    if (idx < 0) return MW_ERR_INVALID_ARG;
+    pin_rec_random(g_store.wallets[idx].pin_rec);
+    return persist();
+}
+
+// One try: counted (and written) before it is made - a power cut in the
+// middle of the work must not give a free guess; nothing is tried when the
+// count cannot be written. *ok: the PIN opened the record (keys_out set).
+static mw_err_t pin_try(uint32_t id, const char* pin, mw_account_keys_t* keys_out, bool* ok)
+{
+    *ok = false;
+    mw_err_t e = ensure_loaded();
+    if (e != MW_OK) return e;
+    int idx = find_index(id);
+    if (idx < 0) return MW_ERR_INVALID_ARG;
+    wallet_entry_t* w = &g_store.wallets[idx];
+    if (w->pin_rec[0] != PIN_REC_V1) pin_rec_random(w->pin_rec);   // never written
+    uint8_t cnt = w->pin_rec[PIN_CNT_OFF];
+    if (cnt >= MW_PIN_TRIES) cnt = MW_PIN_TRIES - 1;    // a stray count: one try left
+    w->pin_rec[PIN_CNT_OFF] = (uint8_t)(cnt + 1);
+    e = persist();
+    if (e != MW_OK) {
+        w->pin_rec[PIN_CNT_OFF] = cnt;
+        return e;
+    }
+    uint8_t rec[MW_PIN_REC_LEN];
+    memcpy(rec, w->pin_rec, sizeof rec);
+
+    // The same work for every wallet and every PIN.
+    uint8_t uid[16], key[32], aad[33], spend[32];
+    const bool valid = mw_pin_valid(pin);
+    memset(spend, 0, sizeof spend);
+    e = mw_wallet_store_account_uid(uid);
+    if (e == MW_OK && valid) e = pp_kdf_x(pin, id, uid, key, true);
+    if (e == MW_OK && valid) {
+        pin_aad(id, uid, aad);
+        *ok = mw_aes256_gcm_decrypt(key, rec + PP_IV_OFF, 12, aad, sizeof aad,
+                                    rec + PP_CT_OFF, 32, rec + PP_TAG_OFF, spend)
+              == MW_AES_GCM_OK;
+    }
+    mw_memzero(key, sizeof key);
+    mw_memzero(rec, sizeof rec);
+    if (e == MW_OK && *ok) {
+        mw_keys_from_legacy_seed(spend, keys_out);  // as pp_rec_open()
+        e = mw_keys_derive_public(keys_out);
+        if (e != MW_OK) *ok = false;
+    }
+    mw_memzero(spend, sizeof spend);
+    if (!*ok) mw_memzero(keys_out, sizeof *keys_out);
+    return e;
+}
+
+// After a try: `owner` (the PIN or the passphrase opened) resets the count,
+// otherwise MW_PIN_TRIES in a row erase the record. *left as open_pin().
+static void pin_after(uint32_t id, bool owner, uint8_t* left)
+{
+    if (left) *left = MW_PIN_TRIES;
+    const int idx = find_index(id);
+    if (idx < 0) return;
+    wallet_entry_t* w = &g_store.wallets[idx];
+    if (owner) {
+        w->pin_rec[PIN_CNT_OFF] = 0;
+        (void)persist();             // a stale count only costs a try later
+        return;
+    }
+    const uint8_t now = w->pin_rec[PIN_CNT_OFF];
+    if (now >= MW_PIN_TRIES) {
+        pin_rec_random(w->pin_rec);                 // erased: the PIN is gone
+        (void)persist();
+        MW_LOGI("wallet", "PIN record erased after %u wrong PINs", (unsigned)MW_PIN_TRIES);
+        if (left) *left = 0;
+    } else if (left) {
+        *left = (uint8_t)(MW_PIN_TRIES - now);
+    }
+}
+
+mw_err_t mw_wallet_open_pin(uint32_t id, const char* pin, mw_account_keys_t* keys_out,
+                            uint8_t* left)
+{
+    if (left) *left = MW_PIN_TRIES;
+    if (!keys_out || !pin) return MW_ERR_INVALID_ARG;
+    bool ok = false;
+    mw_err_t e = pin_try(id, pin, keys_out, &ok);
+    if (e != MW_OK) return e;
+    pin_after(id, ok, left);
+    return ok ? MW_OK : MW_ERR_DECRYPT;
+}
+
+mw_err_t mw_wallet_open_pp_or_pin(uint32_t id, const char* input, mw_account_keys_t* keys_out,
+                                  uint8_t* left, bool* by_pin)
+{
+    if (left) *left = MW_PIN_TRIES;
+    if (by_pin) *by_pin = false;
+    if (!keys_out || !input) return MW_ERR_INVALID_ARG;
+    // Not PIN-shaped: only a passphrase, nothing counted; the right one
+    // resets the count (it is the owner).
+    if (!mw_pin_valid(input)) {
+        const mw_err_t pe = mw_wallet_open_pp(id, input, keys_out);
+        const int idx = pe == MW_OK ? find_index(id) : -1;
+        if (idx >= 0 && g_store.wallets[idx].pin_rec[PIN_CNT_OFF] != 0)
+            pin_after(id, true, left);
+        return pe;
+    }
+    bool ok = false;
+    mw_err_t e = pin_try(id, input, keys_out, &ok);
+    if (e != MW_OK) return e;
+    if (ok) {
+        pin_after(id, true, left);
+        if (by_pin) *by_pin = true;
+        return MW_OK;
+    }
+    // A passphrase of digits is still a passphrase.
+    e = mw_wallet_open_pp(id, input, keys_out);
+    if (e == MW_OK) {
+        pin_after(id, true, left);
+        return MW_OK;
+    }
+    if (e != MW_ERR_DECRYPT) return e;
+    pin_after(id, false, left);
+    return MW_ERR_DECRYPT;
+}
+
 // `pp_pass` and `pp_keys`: the passphrase and its wallet (both or neither).
 static mw_err_t create_entry(const char* name, uint8_t wallet_type, bool view_only,
                              const uint8_t* payload, size_t payload_len,
@@ -953,6 +1164,7 @@ static mw_err_t create_entry(const char* name, uint8_t wallet_type, bool view_on
     } else {
         pp_rec_random(w->pp_rec);
     }
+    pin_rec_random(w->pin_rec);              // 2026-11-28: no PIN yet
     seed_label(id, label, sizeof label);
     err = mw_seal(label, plain, sizeof plain, w->seed_iv, w->seed_tag,
                   w->encrypted_seed, sizeof w->encrypted_seed);
@@ -1641,7 +1853,7 @@ static struct {
 static unsigned g_dc_next;
 
 // A decoy of any directory size (v9.1 decoys are DIR1_FILE_LEN, those of
-// 0.3.0..0.3.4 DIR2_FILE_LEN).
+// 0.3.0..0.3.4 DIR2_FILE_LEN, 0.3.5..0.3.6 DIR3_FILE_LEN).
 static bool is_decoy(const char* name, uint8_t* f, bool* old_size)
 {
     size_t len = 0;
@@ -1656,7 +1868,8 @@ static bool is_decoy(const char* name, uint8_t* f, bool* old_size)
     }
     bool d = false;
     if (mw_fstore_size(name, &len) == MW_OK &&
-        (len == DIR_FILE_LEN || len == DIR2_FILE_LEN || len == DIR1_FILE_LEN) &&
+        (len == DIR_FILE_LEN || len == DIR3_FILE_LEN || len == DIR2_FILE_LEN ||
+         len == DIR1_FILE_LEN) &&
         mw_fstore_read(name, f, len, &len) == MW_OK && decoy_tag(f, tag) == MW_OK) {
         d = mw_ct_equal(tag, f + 16, 16) != 0;
         if (d && old_size) *old_size = len != DIR_FILE_LEN;
@@ -1710,7 +1923,7 @@ static int slots_scan(int* decoys)
         // update: padded to the current size (dir_read_v() reads it), so it
         // does not stand out among the converted slots.
         if (mw_fstore_size(g_slot_names[i], &len) == MW_OK &&
-            (len == DIR1_FILE_LEN || len == DIR2_FILE_LEN)) {
+            (len == DIR1_FILE_LEN || len == DIR2_FILE_LEN || len == DIR3_FILE_LEN)) {
             const size_t old = len;
             if (mw_fstore_read(g_slot_names[i], f, old, &len) == MW_OK && len == old) {
                 mw_random_bytes(f + old, DIR_FILE_LEN - old);
@@ -2049,6 +2262,11 @@ mw_err_t mw_wallet_store_upgrade(void)
         for (i = 0; i < g_store.count && i < MAX_WALLETS; i++) {
             wallet_entry_t* w = &g_store.wallets[i];
             const bool seed = w->wallet_type == MW_WT_LEGACY || w->wallet_type == MW_WT_POLYSEED;
+            // 2026-11-28 (directory version 4): every wallet gets a PIN record.
+            if (w->pin_rec[0] == 0) {
+                pin_rec_random(w->pin_rec);
+                changed = true;
+            }
             if (w->pp_rec[0] != 0) continue;
             if (seed && (w->pp_state == MW_PP_SET || w->pp_state == MW_PP_UNKNOWN)) continue;
             pp_rec_random(w->pp_rec);
@@ -2187,6 +2405,29 @@ mw_err_t mw_host_wallet_store_write_v1(const wallet_store_t* st, uint32_t next_i
     }
     e = mw_seal(DIR_LABEL, pt, DIR1_PT_LEN, f, f + 16, f + 32, DIR1_PT_LEN);
     if (e == MW_OK) e = mw_fstore_write(name, f, DIR1_FILE_LEN);
+    mw_wallet_store_close();
+    return e;
+}
+
+// 2026-11-28: the loaded directory written back as version 3 (0.3.5..0.3.6,
+// no PIN records); `padded`: random bytes up to the version 4 size, as
+// slots_scan() leaves a dormant account.
+mw_err_t mw_host_wallet_store_write_v3(bool padded);
+mw_err_t mw_host_wallet_store_write_v3(bool padded)
+{
+    char name[MW_FSTORE_NAME_MAX + 1];
+    static uint8_t pt[DIR_PT_LEN], v3[DIR3_PT_LEN], f[DIR_FILE_LEN];
+    mw_err_t e = ensure_loaded();
+    if (e == MW_OK) e = dir_name(name);
+    if (e != MW_OK) return e;
+    dir_serialize(&g_store, g_next_id, g_dir_flags, g_dir_other, pt);
+    memcpy(v3, pt, DIR_HDR);
+    v3[4] = 3;
+    for (uint32_t i = 0; i < MAX_WALLETS; i++)
+        memcpy(v3 + DIR_HDR + i * DIR3_REC, pt + DIR_HDR + i * DIR_REC, DIR3_REC);
+    mw_random_bytes(f, sizeof f);
+    e = mw_seal(DIR_LABEL, v3, DIR3_PT_LEN, f, f + 16, f + 32, DIR3_PT_LEN);
+    if (e == MW_OK) e = mw_fstore_write(name, f, padded ? DIR_FILE_LEN : DIR3_FILE_LEN);
     mw_wallet_store_close();
     return e;
 }

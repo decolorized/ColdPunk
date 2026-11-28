@@ -864,16 +864,11 @@ extern "C" uint32_t mw_fstore_seq(const char* name) {
     return g_seq;                                 // FAT: any change counts
 }
 
-extern "C" mw_err_t mw_fstore_write(const char* name, const uint8_t* data, size_t len) {
-    if (!name_ok(name) || (!data && len)) return MW_ERR_INVALID_ARG;
-    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
-    char p[64], tmp[72], bak[72];
-    path_for(name, p, sizeof p, nullptr);
-    path_for(name, tmp, sizeof tmp, ".tmp");
-    path_for(name, bak, sizeof bak, ".bak");
-
+// Puts the finished temporary file `tmp` (len bytes) in place of `name`.
+// FAT: recover(name) ran before the temporary file was written.
+static mw_err_t commit_tmp(const char* name, const char* p, const char* tmp, const char* bak,
+                    size_t len) {
     if (g_bk == BK_LFS) {
-        if (!write_file(tmp, data, len)) { unlink(tmp); return MW_ERR_IO; }
         if (rename(tmp, p) != 0) {
             // The rename over an existing file was refused: the old way.
             const bool had = idx_find(name) >= 0;
@@ -892,10 +887,6 @@ extern "C" mw_err_t mw_fstore_write(const char* name, const uint8_t* data, size_
         }
         return MW_OK;
     }
-
-    g_seq++;
-    recover(name);                                // FAT: a lone .bak is the file
-    if (!write_file(tmp, data, len)) { unlink(tmp); return MW_ERR_IO; }
     if (exists(bak)) unlink(bak);
     if (exists(p) && rename(p, bak) != 0) { unlink(tmp); return MW_ERR_IO; }
     if (rename(tmp, p) != 0) {
@@ -905,6 +896,120 @@ extern "C" mw_err_t mw_fstore_write(const char* name, const uint8_t* data, size_
     }
     unlink(bak);
     return MW_OK;
+}
+
+extern "C" mw_err_t mw_fstore_write(const char* name, const uint8_t* data, size_t len) {
+    if (!name_ok(name) || (!data && len)) return MW_ERR_INVALID_ARG;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    char p[64], tmp[72], bak[72];
+    path_for(name, p, sizeof p, nullptr);
+    path_for(name, tmp, sizeof tmp, ".tmp");
+    path_for(name, bak, sizeof bak, ".bak");
+    if (g_bk != BK_LFS) {
+        g_seq++;
+        recover(name);                            // FAT: a lone .bak is the file
+    }
+    if (!write_file(tmp, data, len)) { unlink(tmp); return MW_ERR_IO; }
+    return commit_tmp(name, p, tmp, bak, len);
+}
+
+// ---- 2026-11: writing and reading in parts (file_store.h) ---------------
+struct mw_fstore_wr {
+    FILE*  f;
+    size_t len;
+    char   name[MW_FSTORE_NAME_MAX + 1];
+    char   p[64], tmp[72], bak[72];
+};
+
+extern "C" mw_err_t mw_fstore_wopen(const char* name, mw_fstore_wr_t** out) {
+    if (!out) return MW_ERR_INVALID_ARG;
+    *out = nullptr;
+    if (!name_ok(name)) return MW_ERR_INVALID_ARG;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    mw_fstore_wr_t* w = (mw_fstore_wr_t*)calloc(1, sizeof *w);
+    if (!w) return MW_ERR_MEMORY;
+    snprintf(w->name, sizeof w->name, "%s", name);
+    path_for(name, w->p, sizeof w->p, nullptr);
+    path_for(name, w->tmp, sizeof w->tmp, ".tmp");
+    path_for(name, w->bak, sizeof w->bak, ".bak");
+    if (g_bk != BK_LFS) {
+        g_seq++;
+        recover(name);
+    }
+    w->f = fopen(w->tmp, "wb");
+    if (!w->f) { free(w); return MW_ERR_IO; }
+    *out = w;
+    return MW_OK;
+}
+
+extern "C" mw_err_t mw_fstore_wput(mw_fstore_wr_t* w, const uint8_t* data, size_t len) {
+    if (!w || !w->f || (!data && len)) return MW_ERR_INVALID_ARG;
+    if (len && fwrite(data, 1, len, w->f) != len) return MW_ERR_IO;
+    w->len += len;
+    return MW_OK;
+}
+
+extern "C" void mw_fstore_wabort(mw_fstore_wr_t* w) {
+    if (!w) return;
+    if (w->f) fclose(w->f);
+    unlink(w->tmp);
+    free(w);
+}
+
+extern "C" mw_err_t mw_fstore_wcommit(mw_fstore_wr_t* w, const uint8_t* head, size_t head_len) {
+    if (!w || !w->f || head_len > w->len || (head_len && !head)) {
+        mw_fstore_wabort(w);
+        return MW_ERR_INVALID_ARG;
+    }
+    const bool flushed = fflush(w->f) == 0;
+    const bool closed = fclose(w->f) == 0;
+    w->f = nullptr;
+    if (!flushed || !closed) { mw_fstore_wabort(w); return MW_ERR_IO; }
+    if (head_len) {
+        // The header in place: LittleFS copies that one block.
+        FILE* f = fopen(w->tmp, "r+b");
+        bool ok = f && fwrite(head, 1, head_len, f) == head_len;
+        if (f) {
+            if (fflush(f) != 0) ok = false;
+            if (fclose(f) != 0) ok = false;
+        }
+        if (!ok || fsize(w->tmp) != (long)w->len) { mw_fstore_wabort(w); return MW_ERR_IO; }
+    }
+    const mw_err_t e = commit_tmp(w->name, w->p, w->tmp, w->bak, w->len);
+    free(w);                                   // commit_tmp() removed tmp on a failure
+    return e;
+}
+
+struct mw_fstore_rd {
+    FILE* f;
+};
+
+extern "C" mw_err_t mw_fstore_ropen(const char* name, mw_fstore_rd_t** out, size_t* size) {
+    if (!out || !size) return MW_ERR_INVALID_ARG;
+    *out = nullptr;
+    size_t len = 0;
+    if (mw_fstore_size(name, &len) != MW_OK) return MW_ERR_IO;   // also recover()s (FAT)
+    char p[64];
+    path_for(name, p, sizeof p, nullptr);
+    mw_fstore_rd_t* r = (mw_fstore_rd_t*)calloc(1, sizeof *r);
+    if (!r) return MW_ERR_MEMORY;
+    r->f = fopen(p, "rb");
+    if (!r->f) { free(r); return MW_ERR_IO; }
+    *size = len;
+    *out = r;
+    return MW_OK;
+}
+
+extern "C" mw_err_t mw_fstore_rget(mw_fstore_rd_t* r, uint8_t* buf, size_t len) {
+    if (!r || !r->f || (!buf && len)) return MW_ERR_INVALID_ARG;
+    if (len && fread(buf, 1, len, r->f) != len) return MW_ERR_IO;
+    return MW_OK;
+}
+
+extern "C" void mw_fstore_rclose(mw_fstore_rd_t* r) {
+    if (!r) return;
+    if (r->f) fclose(r->f);
+    free(r);
 }
 
 extern "C" mw_err_t mw_fstore_size(const char* name, size_t* len) {
@@ -1028,6 +1133,16 @@ extern "C" mw_err_t mw_fstore_free_bytes(size_t* out) {
         used += ((uint64_t)g_idx[i].size + 4095u) / 4096u * 4096u + 4096u;
     const uint64_t total = part()->size;
     *out = total > used ? (size_t)(total - used) : 0;
+    return MW_OK;
+}
+
+// 2026-11-28: the partition's size (the FAT of an older firmware keeps a few
+// sectors for wear levelling: close enough for the "Free space" page).
+extern "C" mw_err_t mw_fstore_total_bytes(size_t* out) {
+    if (!out) return MW_ERR_INVALID_ARG;
+    const esp_partition_t* p = part();
+    if (!p) return MW_ERR_IO;
+    *out = (size_t)p->size;
     return MW_OK;
 }
 

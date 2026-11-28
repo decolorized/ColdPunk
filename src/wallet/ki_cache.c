@@ -54,6 +54,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 #if defined(__has_include)
@@ -94,10 +95,14 @@ static struct {
     uint8_t        variant;
     uint8_t        account[32];
     uint32_t       count;
-    uint32_t       cap;          // entries allocated in e
+    uint32_t       cap;          // entries allocated (nblk * KI_BLK_N)
     bool           dirty;
-    bool           ram_only;     // 2026-11: the last save found the storage full
-    mw_ki_entry_t* e;
+    bool           ram_only;     // 2026-11: the last save failed (any reason)
+    bool           ram_notice;   // ... and the UI has not been told yet
+    bool           keep_file;    // the container did not read at the open: never written
+    mw_err_t       ram_reason;
+    mw_ki_entry_t** blk;         // 2026-11: the entries, KI_BLK_N a block
+    uint32_t       nblk, blk_cap;
     mw_ki_tx_t*    tx;           // MW_KI_TX_MAX when allocated
     uint32_t       ntx;
     uint8_t        loaded_version; // container version the entries came from
@@ -117,9 +122,23 @@ static bool balance_on(void)
     return !(mw_wallet_store_opts() & MW_ACC_OPT_NO_BALANCE);
 }
 
+#if defined(MW_HOST_BUILD)
+// Host tests: a RAM budget (mw_host_ki_ram()).
+static size_t g_host_ram = SIZE_MAX;
+static size_t g_host_ram_used;
+void mw_host_ki_ram(size_t bytes) { g_host_ram = bytes; }
+#endif
+
 static void* ki_alloc(size_t n)
 {
     if (n == 0) n = 1;
+#if defined(MW_HOST_BUILD)
+    if (g_host_ram != SIZE_MAX && (g_host_ram_used > g_host_ram || n > g_host_ram - g_host_ram_used))
+        return NULL;
+    void* hp = malloc(n);
+    if (hp) g_host_ram_used += n;
+    return hp;
+#endif
 #if defined(MW_KI_PSRAM)
     void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (p) return p;
@@ -130,8 +149,12 @@ static void* ki_alloc(size_t n)
 static void ki_free(void* p, size_t n)
 {
     if (!p) return;
-    mw_memzero(p, n ? n : 1);
+    if (n == 0) n = 1;
+    mw_memzero(p, n);
     free(p);
+#if defined(MW_HOST_BUILD)
+    g_host_ram_used = g_host_ram_used > n ? g_host_ram_used - n : 0;
+#endif
 }
 
 static void put_u32(uint8_t* p, uint32_t v)
@@ -271,27 +294,65 @@ static void get_tx(const uint8_t* p, mw_ki_tx_t* t)
     t->addr[MW_KI_TX_ADDR] = 0;
 }
 
-// Room for `need` entries in g.e (grows by doubling, in PSRAM when there is).
+// ---------------------------------------------------------------------------
+// RAM: the entries live in blocks of KI_BLK_N (2026-11). Growing adds a
+// block and never moves the others, so the peak is the entries plus one
+// block (doubling one array needed the old and the new array at once), and
+// a pointer to an entry stays valid while the cache is open.
+// ---------------------------------------------------------------------------
+#define KI_BLK_SHIFT  8u
+#define KI_BLK_N      (1u << KI_BLK_SHIFT)        // 256 entries, 64 KiB
+#define KI_BLK_BYTES  ((size_t)KI_BLK_N * sizeof(mw_ki_entry_t))
+#define E(i)          (&g.blk[(uint32_t)(i) >> KI_BLK_SHIFT][(uint32_t)(i) & (KI_BLK_N - 1u)])
+
+// Room for `need` entries (in PSRAM when there is).
 static bool grow(uint32_t need)
 {
-    if (need <= g.cap) return true;
-    uint32_t cap = g.cap ? g.cap : 256;
-    while (cap < need) {
-        if (cap > 0x7FFFFFFFu / 2) return false;
-        cap *= 2;
+    while (g.cap < need) {
+        if (g.cap > 0xFFFFFFFFu - KI_BLK_N) return false;
+        if (g.nblk == g.blk_cap) {
+            const uint32_t nc = g.blk_cap ? g.blk_cap * 2u : 16u;
+            if (nc < g.blk_cap) return false;
+            mw_ki_entry_t** t = (mw_ki_entry_t**)ki_alloc((size_t)nc * sizeof *t);
+            if (!t) return false;
+            memset(t, 0, (size_t)nc * sizeof *t);
+            if (g.blk) {
+                memcpy(t, g.blk, (size_t)g.nblk * sizeof *t);
+                ki_free(g.blk, (size_t)g.blk_cap * sizeof *t);
+            }
+            g.blk = t;
+            g.blk_cap = nc;
+        }
+        mw_ki_entry_t* b = (mw_ki_entry_t*)ki_alloc(KI_BLK_BYTES);
+        if (!b) return false;
+        memset(b, 0, KI_BLK_BYTES);
+        g.blk[g.nblk++] = b;
+        g.cap += KI_BLK_N;
     }
-    const size_t bytes = (size_t)cap * sizeof(mw_ki_entry_t);
-    if (bytes / sizeof(mw_ki_entry_t) != cap) return false;
-    mw_ki_entry_t* n = (mw_ki_entry_t*)ki_alloc(bytes);
-    if (!n) return false;
-    memset(n, 0, bytes);
-    if (g.e) {
-        memcpy(n, g.e, (size_t)g.count * sizeof(mw_ki_entry_t));
-        ki_free(g.e, (size_t)g.cap * sizeof(mw_ki_entry_t));
-    }
-    g.e = n;
-    g.cap = cap;
     return true;
+}
+
+static void blocks_free(void)
+{
+    for (uint32_t i = 0; i < g.nblk; i++) ki_free(g.blk[i], KI_BLK_BYTES);
+    if (g.blk) ki_free(g.blk, (size_t)g.blk_cap * sizeof(mw_ki_entry_t*));
+    g.blk = NULL;
+    g.nblk = g.blk_cap = g.cap = 0;
+}
+
+// Free RAM for key images (before MW_KI_RAM_MARGIN).
+static size_t ki_ram_free(void)
+{
+#if defined(MW_HOST_BUILD)
+    if (g_host_ram == SIZE_MAX) return (size_t)1 << 30;
+    return g_host_ram > g_host_ram_used ? g_host_ram - g_host_ram_used : 0;
+#elif defined(MW_KI_PSRAM)
+    size_t f = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    if (f == 0) f = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+    return f;
+#else
+    return SIZE_MAX / 2;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -313,63 +374,6 @@ static size_t file_size_for(size_t payload)
     return sz < MW_KI_STORE_STEP ? MW_KI_STORE_STEP : sz;
 }
 
-typedef struct {
-    uint8_t* plain;          // decrypted container (NULL: none)
-    size_t   plain_len;      // bytes allocated / sealed
-    uint8_t  version;        // 1 or 2
-    uint32_t gen;
-    uint32_t payload;        // section bytes after the header
-    uint32_t sections;
-} store_t;
-
-static void store_free(store_t* s)
-{
-    ki_free(s->plain, s->plain_len);
-    memset(s, 0, sizeof *s);
-}
-
-// Reads and opens a container (under the installed key). A missing file is
-// an empty store (MW_OK); one that does not open or parse is MW_ERR_DECRYPT /
-// MW_ERR_FORMAT with an empty store; MW_ERR_IO / MW_ERR_MEMORY are faults
-// (the file may be fine).
-static mw_err_t store_read(const char* name, store_t* s)
-{
-    size_t size = 0, got = 0;
-    memset(s, 0, sizeof *s);
-    if (!name[0]) return MW_ERR_NOT_SUPPORTED;
-    if (mw_fstore_size(name, &size) != MW_OK) return MW_OK;
-    if (size < KS_SEAL_HDR + KS_HDR) return MW_ERR_FORMAT;
-    const size_t pl = size - KS_SEAL_HDR;
-    uint8_t* file = (uint8_t*)ki_alloc(size);
-    uint8_t* plain = (uint8_t*)ki_alloc(pl);
-    if (!file || !plain) {
-        ki_free(file, size);
-        ki_free(plain, pl);
-        return MW_ERR_MEMORY;
-    }
-    mw_err_t e = mw_fstore_read(name, file, size, &got);
-    if (e != MW_OK || got != size) e = MW_ERR_IO;     // a read fault: not "damaged"
-    if (e == MW_OK) e = mw_unseal(KS_LABEL, file + KS_SEAL_HDR, pl, file, file + 16, plain, pl);
-    ki_free(file, size);
-    if (e == MW_OK && (memcmp(plain, KS_MAGIC, 4) != 0 || plain[4] < 1 || plain[4] > KS_VERSION))
-        e = MW_ERR_FORMAT;
-    if (e == MW_OK) {
-        s->version = plain[4];
-        s->gen = get_u32(plain + 8);
-        s->payload = get_u32(plain + 12);
-        s->sections = get_u32(plain + 16);
-        if ((size_t)s->payload > pl - KS_HDR) e = MW_ERR_FORMAT;
-    }
-    if (e != MW_OK) {
-        ki_free(plain, pl);
-        memset(s, 0, sizeof *s);
-        return e;
-    }
-    s->plain = plain;
-    s->plain_len = pl;
-    return MW_OK;
-}
-
 // Entry size of a section of `kind` in a container of `version`; 0 for a
 // kind this firmware does not know.
 static size_t entry_len(uint8_t version, uint8_t kind)
@@ -381,81 +385,414 @@ static size_t entry_len(uint8_t version, uint8_t kind)
     return 0;
 }
 
-// Walks the sections: calls fn for each until it returns false. false when
-// a section does not fit (damaged payload).
-typedef bool (*sec_fn)(const uint8_t* sec, uint32_t id, uint8_t variant, uint8_t kind,
-                       uint32_t count, size_t sec_len, uint8_t version, void* ctx);
-static bool store_walk(const store_t* s, sec_fn fn, void* ctx)
-{
-    if (!s->plain) return true;
-    size_t off = KS_HDR;
-    const size_t end = KS_HDR + (size_t)s->payload;
-    for (uint32_t i = 0; i < s->sections; i++) {
-        if (off + KS_SEC_HDR > end) return false;
-        const uint8_t* sec = s->plain + off;
-        const uint8_t kind = s->version == 1 ? SEC_KI : sec[5];
-        const size_t el = entry_len(s->version, kind);
-        if (!el) return false;
-        const uint32_t count = get_u32(sec + 40);
-        if (count > (end - off - KS_SEC_HDR) / el) return false;
-        const size_t len = KS_SEC_HDR + (size_t)count * el;
-        if (!fn(sec, get_u32(sec), sec[4], kind, count, len, s->version, ctx)) break;
-        off += len;
-    }
-    return true;
-}
-
 typedef struct {
     uint32_t id;
     uint8_t  variant;        // 0xFF: both variants of id
     bool     active;
 } skip_t;
 
-typedef struct {
-    uint8_t* out;
-    size_t   off;
-    uint32_t sections;
-    skip_t   skip;
-    bool     measure;        // only count the bytes
-    bool     strip;          // drop amounts and transaction lists (estimate off)
-} copy_ctx_t;
+// ---- 2026-11: read and written in parts ----------------------------------
+// A container of megabytes is never held in RAM: it is decrypted and
+// encrypted in chunks of KS_CHUNK (aes_gcm.h, the stream functions), the
+// new one goes to the temporary file of mw_fstore_wopen() and replaces the
+// old one only when complete. The seal header (IV || tag) is written last,
+// into the first 32 bytes: the format is the one of mw_seal(). Plaintext
+// read from a stream counts only once the tag verified (ks_scan()).
+#define KS_CHUNK 4096u
 
-// Copies a section into a current-version container (older ones are widened; with
-// `strip` the amounts go and transaction lists are left out).
-static bool copy_sec(const uint8_t* sec, uint32_t id, uint8_t variant, uint8_t kind,
-                     uint32_t count, size_t len, uint8_t version, void* ctx)
+// The structure of a container (its sections, not their entries).
+typedef struct {
+    uint32_t id;
+    uint8_t  variant;
+    uint8_t  kind;
+    uint32_t count;
+} ks_sec_t;
+
+typedef struct {
+    bool      ok;            // describes a container that opened (tag verified)
+    bool      legacy;        // ... under the key of the old bring-up mode
+    bool      damaged;       // the sections after `nsec` did not parse
+    char      name[MW_FSTORE_NAME_MAX + 1];
+    uint8_t   seal[KS_SEAL_HDR];
+    size_t    size;
+    uint8_t   version;
+    uint32_t  gen;
+    uint32_t  nsec;
+    uint32_t  sec_cap;
+    ks_sec_t* sec;
+} ks_map_t;
+
+// The last container read or written, so that a save need not read it
+// through twice (once for the header it writes first, once to copy). It is
+// used only while the file still has the same size and seal header (a
+// different file under the same key cannot have both); wiped on close.
+static ks_map_t g_map;
+
+static void map_free(ks_map_t* m)
 {
-    copy_ctx_t* c = (copy_ctx_t*)ctx;
-    if (c->skip.active && id == c->skip.id &&
-        (c->skip.variant == 0xFF || c->skip.variant == variant)) return true;
-    if (kind == SEC_TX && c->strip) return true;
-    if (kind == SEC_KI && (version != KS_VERSION || c->strip)) {
-        const size_t el = entry_len(version, SEC_KI);
-        const size_t out_len = KS_SEC_HDR + (size_t)count * KI_ENTRY5;
-        if (!c->measure) {
-            uint8_t* o = c->out + c->off;
-            memcpy(o, sec, KS_SEC_HDR);
-            o[5] = SEC_KI;
-            o[6] = o[7] = 0;
-            for (uint32_t i = 0; i < count; i++) {
-                mw_ki_entry_t e;
-                get_entry_v(version, sec + KS_SEC_HDR + i * el, &e);
-                if (c->strip) {
-                    e.amount = 0; e.bal = 0;
-                    memset(e.spend_tx.b, 0, 32); e.spend_gidx = 0; e.spend_seq = 0;
-                }
-                put_entry5(o + KS_SEC_HDR + i * KI_ENTRY5, &e);
-                mw_memzero(&e, sizeof e);
-            }
+    if (m->sec) ki_free(m->sec, (size_t)m->sec_cap * sizeof(ks_sec_t));
+    memset(m, 0, sizeof *m);
+}
+
+static bool map_add(ks_map_t* m, const ks_sec_t* s)
+{
+    if (m->nsec == m->sec_cap) {
+        const uint32_t nc = m->sec_cap ? m->sec_cap * 2u : 16u;
+        if (nc < m->sec_cap) return false;
+        ks_sec_t* n = (ks_sec_t*)ki_alloc((size_t)nc * sizeof *n);
+        if (!n) return false;
+        if (m->sec) {
+            memcpy(n, m->sec, (size_t)m->nsec * sizeof *n);
+            ki_free(m->sec, (size_t)m->sec_cap * sizeof(ks_sec_t));
         }
-        c->off += out_len;
-        c->sections++;
-        return true;
+        m->sec = n;
+        m->sec_cap = nc;
     }
-    if (!c->measure) memcpy(c->out + c->off, sec, len);
-    c->off += len;
-    c->sections++;
+    m->sec[m->nsec++] = *s;
     return true;
+}
+
+// ---- reading -------------------------------------------------------------
+typedef struct {
+    mw_fstore_rd_t*  f;
+    mw_gcm_stream_t* gcm;
+    uint8_t  seal[KS_SEAL_HDR];
+    size_t   size;           // of the file
+    size_t   left;           // ciphertext bytes still in the file
+    uint8_t* buf;            // KS_CHUNK of decrypted bytes
+    size_t   pos, len;
+} ks_rd_t;
+
+static void rd_close(ks_rd_t* r)
+{
+    mw_gcm_stream_free(r->gcm);
+    mw_fstore_rclose(r->f);
+    if (r->buf) ki_free(r->buf, KS_CHUNK);
+    memset(r, 0, sizeof *r);
+}
+
+// MW_ERR_RANGE: no such file; MW_ERR_FORMAT: too short; MW_ERR_IO /
+// MW_ERR_MEMORY / MW_ERR_NOT_SUPPORTED (no key): faults.
+static mw_err_t rd_open(ks_rd_t* r, const char* name, bool legacy)
+{
+    size_t len = 0;
+    memset(r, 0, sizeof *r);
+    if (!name[0]) return MW_ERR_NOT_SUPPORTED;
+    if (mw_fstore_size(name, &len) != MW_OK) return MW_ERR_RANGE;
+    mw_err_t e = mw_fstore_ropen(name, &r->f, &r->size);
+    if (e != MW_OK) return e == MW_ERR_MEMORY ? e : MW_ERR_IO;
+    if (r->size < KS_SEAL_HDR + KS_HDR) { rd_close(r); return MW_ERR_FORMAT; }
+    r->buf = (uint8_t*)ki_alloc(KS_CHUNK);
+    if (!r->buf) { rd_close(r); return MW_ERR_MEMORY; }
+    if (mw_fstore_rget(r->f, r->seal, KS_SEAL_HDR) != MW_OK) { rd_close(r); return MW_ERR_IO; }
+    e = mw_unseal_stream_begin(KS_LABEL, r->seal, legacy, &r->gcm);
+    if (e != MW_OK) { rd_close(r); return e == MW_ERR_INVALID_ARG ? MW_ERR_IO : e; }
+    r->left = r->size - KS_SEAL_HDR;
+    return MW_OK;
+}
+
+static mw_err_t rd_fill(ks_rd_t* r)
+{
+    const size_t n = r->left < KS_CHUNK ? r->left : KS_CHUNK;
+    if (n == 0) return MW_ERR_FORMAT;            // past the end
+    if (mw_fstore_rget(r->f, r->buf, n) != MW_OK) return MW_ERR_IO;
+    if (mw_gcm_stream_update(r->gcm, r->buf, n, r->buf) != MW_AES_GCM_OK) return MW_ERR_IO;
+    r->left -= n;
+    r->pos = 0;
+    r->len = n;
+    return MW_OK;
+}
+
+// The next n plaintext bytes into out (NULL: skipped).
+static mw_err_t rd_get(ks_rd_t* r, uint8_t* out, size_t n)
+{
+    while (n) {
+        if (r->pos == r->len) {
+            const mw_err_t e = rd_fill(r);
+            if (e != MW_OK) return e;
+        }
+        size_t k = r->len - r->pos;
+        if (k > n) k = n;
+        if (out) { memcpy(out, r->buf + r->pos, k); out += k; }
+        r->pos += k;
+        n -= k;
+    }
+    return MW_OK;
+}
+
+// Reads the rest, then checks the tag: MW_OK or MW_ERR_DECRYPT (or a fault).
+static mw_err_t rd_finish(ks_rd_t* r)
+{
+    while (r->left) {
+        const mw_err_t e = rd_fill(r);
+        if (e != MW_OK) return e;
+    }
+    r->pos = r->len;
+    return mw_gcm_stream_verify(r->gcm, r->seal + 16) == MW_AES_GCM_OK ? MW_OK : MW_ERR_DECRYPT;
+}
+
+// ---- writing -------------------------------------------------------------
+typedef struct {
+    mw_fstore_wr_t*  f;
+    mw_gcm_stream_t* gcm;
+    uint8_t  seal[KS_SEAL_HDR];
+    uint8_t* buf;            // KS_CHUNK of plaintext, encrypted in place
+    size_t   len;            // bytes in buf
+    size_t   total;          // plaintext bytes put
+} ks_wr_t;
+
+static void wr_abort(ks_wr_t* w)
+{
+    mw_gcm_stream_free(w->gcm);
+    mw_fstore_wabort(w->f);
+    if (w->buf) ki_free(w->buf, KS_CHUNK);
+    mw_memzero(w, sizeof *w);
+}
+
+static mw_err_t wr_open(ks_wr_t* w, const char* name, const uint8_t commit[32])
+{
+    static const uint8_t zero[KS_SEAL_HDR] = { 0 };
+    memset(w, 0, sizeof *w);
+    w->buf = (uint8_t*)ki_alloc(KS_CHUNK);
+    if (!w->buf) return MW_ERR_MEMORY;
+    mw_err_t e = mw_seal_stream_begin(KS_LABEL, commit, w->seal, &w->gcm);
+    if (e == MW_OK) e = mw_fstore_wopen(name, &w->f);
+    if (e == MW_OK) e = mw_fstore_wput(w->f, zero, sizeof zero);   // the seal header, last
+    if (e != MW_OK) {
+        wr_abort(w);
+        return e == MW_ERR_MEMORY || e == MW_ERR_NOT_SUPPORTED ? e : MW_ERR_IO;
+    }
+    return MW_OK;
+}
+
+static mw_err_t wr_flush(ks_wr_t* w)
+{
+    if (!w->len) return MW_OK;
+    if (mw_gcm_stream_update(w->gcm, w->buf, w->len, w->buf) != MW_AES_GCM_OK) return MW_ERR_IO;
+    const mw_err_t e = mw_fstore_wput(w->f, w->buf, w->len);
+    w->len = 0;
+    return e == MW_OK ? MW_OK : MW_ERR_IO;
+}
+
+// n plaintext bytes (p NULL: zeros).
+static mw_err_t wr_put(ks_wr_t* w, const uint8_t* p, size_t n)
+{
+    while (n) {
+        size_t k = KS_CHUNK - w->len;
+        if (k > n) k = n;
+        if (p) { memcpy(w->buf + w->len, p, k); p += k; }
+        else   memset(w->buf + w->len, 0, k);
+        w->len += k;
+        w->total += k;
+        n -= k;
+        if (w->len == KS_CHUNK) {
+            const mw_err_t e = wr_flush(w);
+            if (e != MW_OK) return e;
+        }
+    }
+    return MW_OK;
+}
+
+// Finishes the file; seal_out: its seal header.
+static mw_err_t wr_commit(ks_wr_t* w, uint8_t seal_out[KS_SEAL_HDR])
+{
+    mw_err_t e = wr_flush(w);
+    if (e == MW_OK && mw_gcm_stream_finish(w->gcm, w->seal + 16) != MW_AES_GCM_OK) e = MW_ERR_IO;
+    if (e != MW_OK) { wr_abort(w); return e; }
+    memcpy(seal_out, w->seal, KS_SEAL_HDR);
+    e = mw_fstore_wcommit(w->f, w->seal, KS_SEAL_HDR);
+    w->f = NULL;                                 // freed by wcommit()
+    wr_abort(w);
+    return e == MW_OK ? MW_OK : MW_ERR_IO;
+}
+
+// Plaintext straight from a reader to a writer.
+static mw_err_t rd_copy(ks_rd_t* r, ks_wr_t* w, size_t n)
+{
+    while (n) {
+        if (r->pos == r->len) {
+            const mw_err_t e = rd_fill(r);
+            if (e != MW_OK) return e;
+        }
+        size_t k = r->len - r->pos;
+        if (k > n) k = n;
+        const mw_err_t e = wr_put(w, r->buf + r->pos, k);
+        if (e != MW_OK) return e;
+        r->pos += k;
+        n -= k;
+    }
+    return MW_OK;
+}
+
+// ---- reading a container through -----------------------------------------
+// With a loader the sections of that wallet and account go into the open
+// cache g (a container older than min_gen loads nothing: `rolled`).
+typedef struct {
+    uint32_t       id;
+    uint8_t        variant;
+    const uint8_t* account;
+    uint32_t       min_gen;
+    bool           rolled;
+} ks_load_t;
+
+static bool tx_alloc(void);
+
+static void discard_loaded(void)
+{
+    for (uint32_t b = 0; b < g.nblk; b++) mw_memzero(g.blk[b], KI_BLK_BYTES);
+    g.count = 0;
+    if (g.tx) mw_memzero(g.tx, sizeof(mw_ki_tx_t) * MW_KI_TX_MAX);
+    g.ntx = 0;
+    g.loaded_version = 0;
+}
+
+static mw_err_t load_entries(ks_rd_t* r, uint8_t kind, uint32_t count, uint8_t version,
+                             size_t el)
+{
+    uint8_t eb[KI_ENTRY5];
+    mw_err_t e = MW_OK;
+    if (kind == SEC_TX) {
+        if (!tx_alloc()) return MW_ERR_MEMORY;
+        const uint32_t skip = count > MW_KI_TX_MAX ? count - MW_KI_TX_MAX : 0;
+        e = rd_get(r, NULL, (size_t)skip * TX_ENTRY);
+        g.ntx = 0;
+        for (uint32_t i = skip; i < count && e == MW_OK; i++) {
+            e = rd_get(r, eb, TX_ENTRY);
+            if (e == MW_OK) get_tx(eb, &g.tx[g.ntx++]);
+        }
+        mw_memzero(eb, sizeof eb);
+        return e;
+    }
+    if (!grow(count)) {
+        MW_LOGE("kicache", "no memory for %lu cached key images", (unsigned long)count);
+        return MW_ERR_MEMORY;
+    }
+    g.count = 0;
+    for (uint32_t i = 0; i < count && e == MW_OK; i++) {
+        e = rd_get(r, eb, el);
+        if (e == MW_OK) get_entry_v(version, eb, E(i));
+    }
+    mw_memzero(eb, sizeof eb);
+    if (e == MW_OK) {
+        g.count = count;
+        g.loaded_version = version;
+    }
+    return e;
+}
+
+// One pass over `name`: its structure into m (reset first) and, with ld, the
+// entries into g.
+static mw_err_t scan_once(const char* name, bool legacy, ks_map_t* m, ks_load_t* ld)
+{
+    ks_rd_t r;
+    uint8_t hdr[KS_HDR], sh[KS_SEC_HDR];
+    bool bad = false;
+    map_free(m);
+    mw_err_t e = rd_open(&r, name, legacy);
+    if (e != MW_OK) return e;
+    const size_t pl = r.size - KS_SEAL_HDR;
+    e = rd_get(&r, hdr, KS_HDR);
+    const uint8_t version = hdr[4];
+    const uint32_t gen = get_u32(hdr + 8);
+    const uint32_t payload = get_u32(hdr + 12);
+    const uint32_t sections = get_u32(hdr + 16);
+    if (e == MW_OK && (memcmp(hdr, KS_MAGIC, 4) != 0 || version < 1 || version > KS_VERSION ||
+                       (size_t)payload > pl - KS_HDR))
+        bad = true;
+    if (e == MW_OK && !bad && ld && gen < ld->min_gen) ld->rolled = true;
+    const bool load = ld && !ld->rolled;
+    size_t off = KS_HDR;
+    const size_t end = KS_HDR + (size_t)payload;
+    for (uint32_t i = 0; e == MW_OK && !bad && i < sections; i++) {
+        if (off + KS_SEC_HDR > end) { m->damaged = true; break; }
+        e = rd_get(&r, sh, KS_SEC_HDR);
+        if (e != MW_OK) break;
+        const uint8_t kind = version == 1 ? SEC_KI : sh[5];
+        const size_t el = entry_len(version, kind);
+        if (!el) { m->damaged = true; break; }
+        const uint32_t count = get_u32(sh + 40);
+        if (count > (end - off - KS_SEC_HDR) / el) { m->damaged = true; break; }
+        const ks_sec_t s = { get_u32(sh), sh[4], kind, count };
+        if (!map_add(m, &s)) { e = MW_ERR_MEMORY; break; }
+        if (load && s.id == ld->id && s.variant == ld->variant &&
+            memcmp(sh + 8, ld->account, 32) == 0)
+            e = load_entries(&r, kind, count, version, el);
+        else
+            e = rd_get(&r, NULL, (size_t)count * el);
+        off += KS_SEC_HDR + (size_t)count * el;
+    }
+    if (e == MW_OK) e = rd_finish(&r);
+    if (e == MW_OK && bad) e = MW_ERR_FORMAT;
+    if (e == MW_OK) {
+        m->ok = true;
+        m->legacy = legacy;
+        snprintf(m->name, sizeof m->name, "%s", name);
+        memcpy(m->seal, r.seal, KS_SEAL_HDR);
+        m->size = r.size;
+        m->version = version;
+        m->gen = gen;
+    } else {
+        map_free(m);
+    }
+    mw_memzero(hdr, sizeof hdr);
+    mw_memzero(sh, sizeof sh);
+    rd_close(&r);
+    return e;
+}
+
+// Reads `name` through (see scan_once), under the key of the old bring-up
+// mode when the current one does not open it.
+//   MW_OK                          opened: m->ok
+//   MW_ERR_RANGE                   no such file
+//   MW_ERR_DECRYPT / MW_ERR_FORMAT does not open / parse
+//   MW_ERR_IO / MW_ERR_MEMORY / MW_ERR_NOT_SUPPORTED   faults (the file may be fine)
+// Unless MW_OK, nothing stays loaded.
+static mw_err_t ks_scan(const char* name, ks_map_t* m, ks_load_t* ld)
+{
+    mw_err_t e = scan_once(name, false, m, ld);
+    if (e == MW_ERR_DECRYPT) {
+        if (ld) { discard_loaded(); ld->rolled = false; }
+        const mw_err_t e2 = scan_once(name, true, m, ld);
+        if (e2 != MW_ERR_DECRYPT && e2 != MW_ERR_FORMAT) e = e2;
+    }
+    if (e != MW_OK && ld) discard_loaded();
+    return e;
+}
+
+static bool is_fault(mw_err_t e)
+{
+    return e == MW_ERR_IO || e == MW_ERR_MEMORY || e == MW_ERR_NOT_SUPPORTED;
+}
+
+// The structure of `name`: g_map while it still describes the file, else
+// read through (codes of ks_scan()).
+static mw_err_t ks_map_get(const char* name, ks_map_t** out)
+{
+    *out = &g_map;
+    if (g_map.ok && strcmp(g_map.name, name) == 0) {
+        size_t len = 0, size = 0;
+        mw_fstore_rd_t* f = NULL;
+        uint8_t seal[KS_SEAL_HDR];
+        bool same = false;
+        if (mw_fstore_size(name, &len) == MW_OK && len == g_map.size &&
+            mw_fstore_ropen(name, &f, &size) == MW_OK) {
+            same = size == g_map.size && mw_fstore_rget(f, seal, sizeof seal) == MW_OK &&
+                   memcmp(seal, g_map.seal, sizeof seal) == 0;
+            mw_fstore_rclose(f);
+        }
+        if (same) return MW_OK;
+    }
+    return ks_scan(name, &g_map, NULL);
+}
+
+// Bytes a section of an old container takes in the new one (0: dropped).
+static size_t sec_out_len(uint8_t version, const ks_sec_t* s, skip_t skip, bool strip)
+{
+    if (skip.active && s->id == skip.id && (skip.variant == 0xFF || skip.variant == s->variant))
+        return 0;
+    if (s->kind == SEC_TX && strip) return 0;
+    if (s->kind == SEC_KI) return KS_SEC_HDR + (size_t)s->count * KI_ENTRY5;
+    return KS_SEC_HDR + (size_t)s->count * entry_len(version, s->kind);
 }
 
 // 2026-11: the free space a growing container `self` leaves: enough to
@@ -476,85 +813,236 @@ static size_t store_reserve(const char* self)
     return r > MW_KI_STORE_RESERVE ? r : MW_KI_STORE_RESERVE;
 }
 
-// Writes a container: the sections of `old` except those `skip` names, then
-// the open cache when `add`.
-static mw_err_t store_write_x(const char* name, const store_t* old, skip_t skip, bool add,
-                              uint32_t gen, bool strip)
+// 2026-11: the largest size a container now `cur` bytes may grow to with
+// `avail` bytes free (its old file counted as used) - a multiple of
+// MW_KI_STORE_STEP, never below cur. Two rules:
+//   * the others: `reserve` stays free after this write (store_reserve());
+//   * itself: after the new file replaced the old one, the free space still
+//     holds a temporary copy of the NEW size plus MW_KI_DIR_MARGIN, so the
+//     grown container can always be saved again at its size - growing by a
+//     lot in one save (a big outputs import) must not leave a container
+//     that can never be rewritten.
+static size_t grow_limit(size_t avail, size_t cur, size_t reserve)
 {
-    copy_ctx_t m = { NULL, KS_HDR, 0, skip, true, strip };
+    size_t a = avail > reserve ? avail - reserve : 0;                 // S <= avail - reserve
+    const size_t tot = avail + cur;
+    size_t b = tot > MW_KI_DIR_MARGIN ? (tot - MW_KI_DIR_MARGIN) / 2 : 0;  // 2S + margin <= avail + cur
+    size_t lim = (a < b ? a : b) / MW_KI_STORE_STEP * MW_KI_STORE_STEP;
+    return lim < cur ? cur : lim;
+}
+
+static void sec_head(uint8_t* p, uint32_t id, uint8_t variant, uint8_t kind,
+                     const uint8_t account[32], uint32_t count)
+{
+    memset(p, 0, KS_SEC_HDR);
+    put_u32(p, id);
+    p[4] = variant;
+    p[5] = kind;
+    memcpy(p + 8, account, 32);
+    put_u32(p + 40, count);
+}
+
+// The commitment the synthetic IV takes (mw_seal_stream_begin()): binds the
+// whole plaintext - the old container by its seal (a different content has
+// a different tag), what is dropped or stripped, the generation, the size
+// and every byte of the open cache's sections.
+static void write_commit(const ks_map_t* old, skip_t skip, bool add, bool strip, uint32_t gen,
+                         size_t size, uint8_t out[32])
+{
+    mw_sha256_ctx h;
+    uint8_t b[KI_ENTRY5];
+    mw_sha256_init(&h);
+    mw_sha256_update(&h, (const uint8_t*)"mw.kic.commit", 13);
+    memset(b, 0, 48);
+    if (old) {
+        memcpy(b, old->seal, KS_SEAL_HDR);
+        b[32] = 1;
+        b[33] = old->legacy;
+    }
+    put_u32(b + 34, gen);
+    put_u32(b + 38, (uint32_t)size);
+    put_u32(b + 42, skip.active ? skip.id : 0);
+    b[46] = (uint8_t)(skip.active ? skip.variant : 0xFE);
+    b[47] = (uint8_t)((add ? 1 : 0) | (strip ? 2 : 0));
+    mw_sha256_update(&h, b, 48);
+    if (add) {
+        mw_sha256_update(&h, g.account, 32);
+        put_u32(b, g.wallet_id);
+        b[4] = g.variant;
+        put_u32(b + 5, g.count);
+        put_u32(b + 9, g.ntx);
+        mw_sha256_update(&h, b, 13);
+        for (uint32_t i = 0; i < g.count; i++) {
+            put_entry5(b, E(i));
+            mw_sha256_update(&h, b, KI_ENTRY5);
+        }
+        for (uint32_t i = 0; i < g.ntx; i++) {
+            put_tx(b, &g.tx[i]);
+            mw_sha256_update(&h, b, TX_ENTRY);
+        }
+    }
+    mw_sha256_final(&h, out);
+    mw_memzero(b, sizeof b);
+    mw_memzero(&h, sizeof h);
+}
+
+// Writes container `name`: the sections of the old container `src` (its
+// structure `old`, NULL: none; opened under `src_key` when given, the
+// installed key otherwise) except those `skip` names, then the open cache
+// when `add`. With `strip` the amounts go and transaction lists are left
+// out. *nm: the structure written. Old versions are widened to the current
+// one. Nothing replaces the old file unless everything went right.
+static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t* old,
+                              const uint8_t* src_key, skip_t skip, bool add, uint32_t gen,
+                              bool strip, ks_map_t* nm)
+{
+    memset(nm, 0, sizeof *nm);
     if (!name[0]) return MW_ERR_NOT_SUPPORTED;
-    if (!store_walk(old, copy_sec, &m)) {
+    if (old && old->damaged) {
         // A damaged payload: what follows the damage is lost, the rest kept.
         MW_LOGE("kicache", "key image cache container damaged: partly dropped");
     }
-    size_t payload = m.off - KS_HDR;
-    if (add && g.count) payload += KS_SEC_HDR + (size_t)g.count * KI_ENTRY5;
-    if (add && g.ntx) payload += KS_SEC_HDR + (size_t)g.ntx * TX_ENTRY;
+    size_t payload = 0;
+    uint32_t nsec = 0;
+    for (uint32_t i = 0; old && i < old->nsec; i++) {
+        const size_t l = sec_out_len(old->version, &old->sec[i], skip, strip);
+        if (l) { payload += l; nsec++; }
+    }
+    const bool own_ki = add && g.count, own_tx = add && g.ntx;
+    if (own_ki) { payload += KS_SEC_HDR + (size_t)g.count * KI_ENTRY5; nsec++; }
+    if (own_tx) { payload += KS_SEC_HDR + (size_t)g.ntx * TX_ENTRY; nsec++; }
+    if (payload > 0xFFFFFFFFu - KS_HDR - KS_SEAL_HDR - MW_KI_STORE_STEP) return MW_ERR_TOO_MANY;
     const size_t size = file_size_for(payload);
     const size_t pl = size - KS_SEAL_HDR;
     {
         // Growing must leave the reserve free, so that the other accounts'
         // directories and containers can always be rewritten (2026-11: at
-        // least MW_KI_STORE_RESERVE, more when another container is large).
+        // least MW_KI_STORE_RESERVE, more when another container is large),
+        // and room to rewrite this one at its new size (grow_limit()).
         size_t cur = 0, avail = 0;
         if (mw_fstore_size(name, &cur) != MW_OK) cur = 0;
         if (size > cur && mw_fstore_free_bytes(&avail) == MW_OK &&
-            avail < size + store_reserve(name)) {
+            size > grow_limit(avail, cur, store_reserve(name))) {
             MW_LOGE("kicache", "storage full: the key image cache cannot grow to %u KiB",
                     (unsigned)(size / 1024u));
             return MW_ERR_TOO_MANY;
         }
     }
-    uint8_t* plain = (uint8_t*)ki_alloc(pl);
-    uint8_t* file = (uint8_t*)ki_alloc(size);
-    if (!plain || !file) {
-        ki_free(plain, pl);
-        ki_free(file, size);
-        return MW_ERR_MEMORY;
-    }
-    memset(plain, 0, pl);
-    copy_ctx_t c = { plain, KS_HDR, 0, skip, false, strip };
-    (void)store_walk(old, copy_sec, &c);
-    if (add && g.count) {
-        uint8_t* p = plain + c.off;
-        put_u32(p, g.wallet_id);
-        p[4] = g.variant;
-        p[5] = SEC_KI;
-        memcpy(p + 8, g.account, 32);
-        put_u32(p + 40, g.count);
-        p += KS_SEC_HDR;
-        for (uint32_t i = 0; i < g.count; i++, p += KI_ENTRY5) put_entry5(p, &g.e[i]);
-        c.off += KS_SEC_HDR + (size_t)g.count * KI_ENTRY5;
-        c.sections++;
-    }
-    if (add && g.ntx) {
-        uint8_t* p = plain + c.off;
-        put_u32(p, g.wallet_id);
-        p[4] = g.variant;
-        p[5] = SEC_TX;
-        memcpy(p + 8, g.account, 32);
-        put_u32(p + 40, g.ntx);
-        p += KS_SEC_HDR;
-        for (uint32_t i = 0; i < g.ntx; i++, p += TX_ENTRY) put_tx(p, &g.tx[i]);
-        c.off += KS_SEC_HDR + (size_t)g.ntx * TX_ENTRY;
-        c.sections++;
-    }
-    memcpy(plain, KS_MAGIC, 4);
-    plain[4] = KS_VERSION;
-    put_u32(plain + 8, gen);
-    put_u32(plain + 12, (uint32_t)(c.off - KS_HDR));
-    put_u32(plain + 16, c.sections);
-    mw_err_t e = mw_seal(KS_LABEL, plain, pl, file, file + 16, file + KS_SEAL_HDR, pl);
-    if (e == MW_OK) e = mw_fstore_write(name, file, size);
-    ki_free(plain, pl);
-    ki_free(file, size);
-    return e;
-}
 
-static mw_err_t store_write(const char* name, const store_t* old, skip_t skip, bool add,
-                            uint32_t gen)
-{
-    return store_write_x(name, old, skip, add, gen, false);
+    uint8_t commit[32], hdr[KS_HDR], sh[KS_SEC_HDR], eb[KI_ENTRY5];
+    ks_rd_t r;
+    ks_wr_t w;
+    mw_err_t e = MW_OK;
+    memset(&r, 0, sizeof r);
+    memset(&w, 0, sizeof w);
+    write_commit(old, skip, add, strip, gen, size, commit);
+
+    const bool copy = old && old->nsec;
+    if (copy) {
+        uint8_t keep[32];
+        bool swapped = false;
+        if (src_key && mw_secure_user_key_copy(keep) == MW_OK) {
+            (void)mw_secure_user_key_set(src_key);
+            swapped = true;
+        }
+        e = rd_open(&r, src, old->legacy);
+        if (swapped) (void)mw_secure_user_key_set(keep);
+        mw_memzero(keep, sizeof keep);
+        if (e == MW_ERR_RANGE || e == MW_ERR_FORMAT) e = MW_ERR_IO;       // it was there
+        if (e == MW_OK && (r.size != old->size || memcmp(r.seal, old->seal, KS_SEAL_HDR) != 0))
+            e = MW_ERR_IO;                                                  // changed meanwhile
+        if (e == MW_OK) e = rd_get(&r, hdr, KS_HDR);
+    }
+    if (e == MW_OK) e = wr_open(&w, name, commit);
+    if (e == MW_OK) {
+        memset(hdr, 0, sizeof hdr);
+        memcpy(hdr, KS_MAGIC, 4);
+        hdr[4] = KS_VERSION;
+        put_u32(hdr + 8, gen);
+        put_u32(hdr + 12, (uint32_t)payload);
+        put_u32(hdr + 16, nsec);
+        e = wr_put(&w, hdr, KS_HDR);
+    }
+    for (uint32_t i = 0; copy && e == MW_OK && i < old->nsec; i++) {
+        const ks_sec_t* s = &old->sec[i];
+        const size_t el = entry_len(old->version, s->kind);
+        e = rd_get(&r, sh, KS_SEC_HDR);
+        if (e != MW_OK) break;
+        const uint8_t kind = old->version == 1 ? SEC_KI : sh[5];
+        if (get_u32(sh) != s->id || sh[4] != s->variant || kind != s->kind ||
+            get_u32(sh + 40) != s->count) { e = MW_ERR_IO; break; }
+        if (!sec_out_len(old->version, s, skip, strip)) {
+            e = rd_get(&r, NULL, (size_t)s->count * el);
+            continue;
+        }
+        const ks_sec_t o = { s->id, s->variant, s->kind, s->count };
+        if (!map_add(nm, &o)) { e = MW_ERR_MEMORY; break; }
+        if (s->kind == SEC_KI && (old->version != KS_VERSION || strip)) {
+            sh[5] = SEC_KI;
+            sh[6] = sh[7] = 0;
+            e = wr_put(&w, sh, KS_SEC_HDR);
+            for (uint32_t k = 0; e == MW_OK && k < s->count; k++) {
+                mw_ki_entry_t x;
+                e = rd_get(&r, eb, el);
+                if (e != MW_OK) break;
+                get_entry_v(old->version, eb, &x);
+                if (strip) {
+                    x.amount = 0; x.bal = 0;
+                    memset(x.spend_tx.b, 0, 32); x.spend_gidx = 0; x.spend_seq = 0;
+                }
+                put_entry5(eb, &x);
+                mw_memzero(&x, sizeof x);
+                e = wr_put(&w, eb, KI_ENTRY5);
+            }
+        } else {
+            e = wr_put(&w, sh, KS_SEC_HDR);
+            if (e == MW_OK) e = rd_copy(&r, &w, (size_t)s->count * el);
+        }
+    }
+    if (copy && e == MW_OK) {
+        // The old container must verify to the end: what was copied counts
+        // only then. It did a moment ago, so a failure is a read fault.
+        e = rd_finish(&r);
+        if (e == MW_ERR_DECRYPT || e == MW_ERR_FORMAT) {
+            MW_LOGE("kicache", "key image cache container changed while being copied");
+            map_free(&g_map);
+            e = MW_ERR_IO;
+        }
+    }
+    rd_close(&r);
+    if (own_ki && e == MW_OK) {
+        const ks_sec_t o = { g.wallet_id, g.variant, SEC_KI, g.count };
+        sec_head(sh, g.wallet_id, g.variant, SEC_KI, g.account, g.count);
+        e = map_add(nm, &o) ? wr_put(&w, sh, KS_SEC_HDR) : MW_ERR_MEMORY;
+        for (uint32_t i = 0; e == MW_OK && i < g.count; i++) {
+            put_entry5(eb, E(i));
+            e = wr_put(&w, eb, KI_ENTRY5);
+        }
+    }
+    if (own_tx && e == MW_OK) {
+        const ks_sec_t o = { g.wallet_id, g.variant, SEC_TX, g.ntx };
+        sec_head(sh, g.wallet_id, g.variant, SEC_TX, g.account, g.ntx);
+        e = map_add(nm, &o) ? wr_put(&w, sh, KS_SEC_HDR) : MW_ERR_MEMORY;
+        for (uint32_t i = 0; e == MW_OK && i < g.ntx; i++) {
+            put_tx(eb, &g.tx[i]);
+            e = wr_put(&w, eb, TX_ENTRY);
+        }
+    }
+    if (e == MW_OK && w.total != KS_HDR + payload) e = MW_ERR_FORMAT;     // never
+    if (e == MW_OK) e = wr_put(&w, NULL, pl - w.total);                   // zero padding
+    if (e == MW_OK) e = wr_commit(&w, nm->seal);
+    else            wr_abort(&w);
+    mw_memzero(eb, sizeof eb);
+    mw_memzero(sh, sizeof sh);
+    mw_memzero(hdr, sizeof hdr);
+    mw_memzero(commit, sizeof commit);
+    if (e != MW_OK) { map_free(nm); return e; }
+    nm->ok = true;
+    snprintf(nm->name, sizeof nm->name, "%s", name);
+    nm->size = size;
+    nm->version = KS_VERSION;
+    nm->gen = gen;
+    return MW_OK;
 }
 
 // Rewrites the container of the installed key with a new generation:
@@ -563,21 +1051,23 @@ static mw_err_t store_write(const char* name, const store_t* old, skip_t skip, b
 static mw_err_t store_update_x(skip_t skip, bool add, bool strip)
 {
     char name[MW_FSTORE_NAME_MAX + 1];
-    store_t s;
+    ks_map_t* m = NULL;
+    ks_map_t nm;
     mw_ki_store_file_name(name, sizeof name);
     if (!name[0]) return MW_ERR_NOT_SUPPORTED;
-    mw_err_t e = store_read(name, &s);
-    if (e == MW_ERR_MEMORY || e == MW_ERR_IO) return e;   // a fault: keep the file
+    mw_err_t e = ks_map_get(name, &m);
+    if (is_fault(e)) return e;                            // a fault: keep the file
     const uint32_t want = mw_wallet_store_ki_gen();
-    if (e != MW_OK || s.gen < want) store_free(&s);
-    uint32_t gen = (s.gen > want ? s.gen : want) + 1u;
+    const ks_map_t* old = (e == MW_OK && m->ok && m->gen >= want) ? m : NULL;
+    uint32_t gen = (old && old->gen > want ? old->gen : want) + 1u;
     if (gen == 0) gen = 0xFFFFFFFFu;
-    e = store_write_x(name, &s, skip, add, gen, strip);
-    store_free(&s);
+    e = store_write_x(name, name, old, NULL, skip, add, gen, strip, &nm);
+    if (e != MW_OK) return e;
+    map_free(&g_map);
+    g_map = nm;
     // File first, then the directory: a cut in between leaves the container
     // one generation ahead, which loads fine.
-    if (e == MW_OK) e = mw_wallet_store_ki_gen_set(gen);
-    return e;
+    return mw_wallet_store_ki_gen_set(gen);
 }
 
 static mw_err_t store_update(skip_t skip, bool add)
@@ -589,13 +1079,14 @@ mw_err_t mw_ki_store_create_gen(uint32_t gen)
 {
     char name[MW_FSTORE_NAME_MAX + 1];
     size_t len = 0;
-    store_t empty;
     skip_t none = { 0, 0, false };
+    ks_map_t nm;
     mw_ki_store_file_name(name, sizeof name);
     if (!name[0]) return MW_ERR_NOT_SUPPORTED;
     if (mw_fstore_size(name, &len) == MW_OK) return MW_OK;
-    memset(&empty, 0, sizeof empty);
-    return store_write(name, &empty, none, false, gen);
+    const mw_err_t e = store_write_x(name, name, NULL, NULL, none, false, gen, false, &nm);
+    map_free(&nm);
+    return e;
 }
 
 mw_err_t mw_ki_store_create(void)
@@ -615,26 +1106,29 @@ mw_err_t mw_ki_store_remove(void)
 mw_err_t mw_ki_store_move(const uint8_t old_key[32], const uint8_t new_key[32])
 {
     char from[MW_FSTORE_NAME_MAX + 1], to[MW_FSTORE_NAME_MAX + 1];
-    store_t s;
+    ks_map_t mo, nm;
     skip_t none = { 0, 0, false };
     size_t len = 0;
     if (!old_key || !new_key) return MW_ERR_INVALID_ARG;
     mw_ki_cache_close();
+    memset(&mo, 0, sizeof mo);
     (void)mw_secure_user_key_set(old_key);
     mw_ki_store_file_name(from, sizeof from);
-    mw_err_t e = store_read(from, &s);
+    mw_err_t e = from[0] ? ks_scan(from, &mo, NULL) : MW_ERR_RANGE;
     (void)mw_secure_user_key_set(new_key);
     mw_ki_store_file_name(to, sizeof to);
-    if (!from[0] || !to[0] || strcmp(from, to) == 0) { store_free(&s); return MW_OK; }
-    if (e == MW_ERR_MEMORY || e == MW_ERR_IO) { store_free(&s); return e; }  // retried later
-    const bool had = s.plain != NULL;
-    if (had) {
-        e = store_write(to, &s, none, false, s.gen);
-    } else if (e != MW_OK) {
+    if (!from[0] || !to[0] || strcmp(from, to) == 0) { map_free(&mo); return MW_OK; }
+    if (is_fault(e)) { map_free(&mo); return e; }        // retried later
+    if (e == MW_OK) {
+        e = store_write_x(to, from, &mo, old_key, none, false, mo.gen, false, &nm);
+        map_free(&nm);
+    } else if (e != MW_ERR_RANGE) {
         MW_LOGE("kicache", "key image caches not moved (%s): dropped", mw_err_str(e));
         e = MW_OK;
+    } else {
+        e = MW_OK;
     }
-    store_free(&s);
+    map_free(&mo);
     if (e != MW_OK) return e;                // the old one stays; retried later
     e = mw_ki_store_create_gen(0);           // an empty one when nothing was moved
     if (e == MW_OK && mw_fstore_size(from, &len) == MW_OK) e = mw_fstore_remove(from);
@@ -644,7 +1138,7 @@ mw_err_t mw_ki_store_move(const uint8_t old_key[32], const uint8_t new_key[32])
 mw_err_t mw_ki_store_room(mw_ki_room_t* out)
 {
     char name[MW_FSTORE_NAME_MAX + 1];
-    store_t s;
+    ks_map_t* m = NULL;
     size_t avail = 0;
     if (!out) return MW_ERR_INVALID_ARG;
     memset(out, 0, sizeof *out);
@@ -655,29 +1149,48 @@ mw_err_t mw_ki_store_room(mw_ki_room_t* out)
     if (e != MW_OK) return e;
     // What the next save writes: the other sections as they are, this
     // wallet's from RAM (as store_update_x() would).
-    e = store_read(name, &s);
-    if (e == MW_ERR_MEMORY || e == MW_ERR_IO) return e;
-    if (e != MW_OK || s.gen < mw_wallet_store_ki_gen()) store_free(&s);
-    copy_ctx_t m = { NULL, KS_HDR, 0, { g.wallet_id, g.variant, g.open }, true, false };
-    (void)store_walk(&s, copy_sec, &m);
-    store_free(&s);
-    size_t payload = m.off - KS_HDR;
+    e = ks_map_get(name, &m);
+    if (is_fault(e)) return e;
+    const ks_map_t* old = (e == MW_OK && m->ok && m->gen >= mw_wallet_store_ki_gen()) ? m : NULL;
+    const skip_t mine = { g.wallet_id, g.variant, g.open };
+    size_t payload = 0;
+    for (uint32_t i = 0; old && i < old->nsec; i++) {
+        payload += sec_out_len(old->version, &old->sec[i], mine, false);
+        // 2026-11-28: the key images of the account, the open wallet's from RAM.
+        if (old->sec[i].kind == SEC_KI && sec_out_len(old->version, &old->sec[i], mine, false))
+            out->stored += old->sec[i].count;
+    }
+    out->opened = old != NULL || out->container == 0;
+    out->store_free = avail;
+    if (g.open) {
+        out->stored += g.count;
+        out->stored_open = g.count;
+    }
     if (g.open && g.count) payload += KS_SEC_HDR + (size_t)g.count * KI_ENTRY5;
     if (g.open && g.ntx) payload += KS_SEC_HDR + (size_t)g.ntx * TX_ENTRY;
     out->need = KS_SEAL_HDR + KS_HDR + payload;
     out->reserve = store_reserve(name);
-    // store_write_x(): a size above the current one needs size + reserve free.
-    size_t lim = avail > out->reserve ? (avail - out->reserve) / MW_KI_STORE_STEP * MW_KI_STORE_STEP
-                                      : 0;
-    if (lim < out->container) lim = out->container;
+    // As store_write_x() decides.
+    const size_t lim = grow_limit(avail, out->container, out->reserve);
     out->limit = lim;
     out->full = file_size_for(payload) > lim;
     if (!out->full) {
         size_t left = lim - out->need;
         if (!(g.open && g.count)) left = left > KS_SEC_HDR ? left - KS_SEC_HDR : 0;
         const size_t k = left / KI_ENTRY5;
-        out->more = k > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)k;
+        out->more_flash = k > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)k;
     }
+    // 2026-11: RAM - the free slots of the blocks there are, then whole
+    // blocks out of the free RAM above the margin.
+    const size_t fr = ki_ram_free();
+    out->ram_free = fr > MW_KI_RAM_MARGIN ? fr - MW_KI_RAM_MARGIN : 0;
+    {
+        uint64_t k = (uint64_t)(out->ram_free / KI_BLK_BYTES) * KI_BLK_N;
+        if (g.open && g.cap > g.count) k += g.cap - g.count;
+        out->more_ram = k > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)k;
+    }
+    out->by_ram = out->more_ram < out->more_flash;
+    out->more = out->by_ram ? out->more_ram : out->more_flash;
     out->low = out->more < MW_KI_LOW_LEFT;
     return MW_OK;
 }
@@ -694,43 +1207,11 @@ size_t mw_ki_store_size(void)
 // ---------------------------------------------------------------------------
 // The open cache
 // ---------------------------------------------------------------------------
-typedef struct {
-    uint32_t id;
-    uint8_t  variant;
-} find_ctx_t;
-
 static bool tx_alloc(void)
 {
     if (!g.tx) g.tx = (mw_ki_tx_t*)ki_alloc(sizeof(mw_ki_tx_t) * MW_KI_TX_MAX);
     if (g.tx && g.ntx == 0) memset(g.tx, 0, sizeof(mw_ki_tx_t) * MW_KI_TX_MAX);
     return g.tx != NULL;
-}
-
-static bool load_sec(const uint8_t* sec, uint32_t id, uint8_t variant, uint8_t kind,
-                     uint32_t count, size_t len, uint8_t version, void* ctx)
-{
-    find_ctx_t* f = (find_ctx_t*)ctx;
-    (void)len;
-    if (id != f->id || variant != f->variant) return true;
-    if (memcmp(sec + 8, g.account, 32) != 0) return true;     // another account: ignored
-    const uint8_t* p = sec + KS_SEC_HDR;
-    if (kind == SEC_TX) {
-        if (!tx_alloc()) return true;
-        const uint32_t skip = count > MW_KI_TX_MAX ? count - MW_KI_TX_MAX : 0;
-        p += (size_t)skip * TX_ENTRY;
-        g.ntx = 0;
-        for (uint32_t i = skip; i < count; i++, p += TX_ENTRY) get_tx(p, &g.tx[g.ntx++]);
-        return true;
-    }
-    if (!grow(count)) {
-        MW_LOGE("kicache", "no memory for %lu cached key images", (unsigned long)count);
-        return true;
-    }
-    const size_t el = entry_len(version, SEC_KI);
-    for (uint32_t i = 0; i < count; i++, p += el) get_entry_v(version, p, &g.e[i]);
-    g.count = count;
-    g.loaded_version = version;
-    return true;
 }
 
 // 0.3.6: before the pending state an outputs export that called an input of
@@ -743,9 +1224,9 @@ static void migrate_pending(void)
     uint64_t top = 0;
     uint32_t n = 0;
     for (uint32_t i = 0; i < g.count; i++)
-        if (g.e[i].gidx > top) top = g.e[i].gidx;
+        if ((*E(i)).gidx > top) top = (*E(i)).gidx;
     for (uint32_t i = 0; i < g.count; i++) {
-        mw_ki_entry_t* x = &g.e[i];
+        mw_ki_entry_t* x = E(i);
         if ((x->flags & MW_KI_F_SPENT) && (x->bal & MW_KI_B_AMOUNT) &&
             !(x->bal & (MW_KI_B_SPENT | MW_KI_B_PENDING))) {
             x->bal |= MW_KI_B_PENDING;
@@ -760,14 +1241,25 @@ static void migrate_pending(void)
     }
 }
 
+// 2026-11: enters the fallback (mw_ki_cache_ram_only()); the UI is told
+// every time (mw_ki_cache_ram_notice_take()).
+static void enter_ram_only(mw_err_t why)
+{
+    if (!g.ram_only)
+        MW_LOGE("kicache", "key image cache not saved (%s): %u key images kept in RAM only "
+                "until the wallet closes", mw_err_str(why), (unsigned)g.count);
+    g.ram_only = true;
+    g.ram_reason = why;
+    g.ram_notice = true;
+}
+
 mw_err_t mw_ki_cache_open(uint32_t wallet_id, uint8_t variant,
                           const mw_account_keys_t* keys)
 {
     char name[MW_FSTORE_NAME_MAX + 1];
-    store_t s;
     if (keys == NULL || variant > 1) return MW_ERR_INVALID_ARG;
     mw_ki_cache_close();
-    if (!grow(256)) return MW_ERR_MEMORY;
+    if (!grow(1)) return MW_ERR_MEMORY;
     g.wallet_id = wallet_id;
     g.variant = variant;
     g.count = 0;
@@ -775,21 +1267,28 @@ mw_err_t mw_ki_cache_open(uint32_t wallet_id, uint8_t variant,
     account_hash(keys, g.account);
     g.open = true;
 
+    // Read through in chunks: the entries go straight into the blocks and
+    // count only once the container's tag verified (ks_scan()).
     mw_ki_store_file_name(name, sizeof name);
-    if (store_read(name, &s) == MW_OK && s.plain) {
-        const uint32_t want = mw_wallet_store_ki_gen();
-        if (s.gen < want) {
-            g.rolled_back = true;
-            MW_LOGE("kicache", "key image caches are an OLD copy (generation %lu, "
-                    "expected %lu): ignored, re-export the outputs",
-                    (unsigned long)s.gen, (unsigned long)want);
-        } else {
-            find_ctx_t f = { wallet_id, variant };
-            if (!store_walk(&s, load_sec, &f))
-                MW_LOGE("kicache", "key image cache container damaged");
-        }
+    ks_load_t ld = { wallet_id, variant, g.account, mw_wallet_store_ki_gen(), false };
+    const mw_err_t e = ks_scan(name, &g_map, &ld);
+    if (e == MW_OK && ld.rolled) {
+        g.rolled_back = true;
+        MW_LOGE("kicache", "key image caches are an OLD copy (generation %lu, expected "
+                "%lu): ignored, re-export the outputs",
+                (unsigned long)g_map.gen, (unsigned long)ld.min_gen);
+    } else if (e == MW_ERR_DECRYPT || e == MW_ERR_FORMAT) {
+        MW_LOGE("kicache", "key image cache container does not open (%s): starts empty",
+                mw_err_str(e));
+    } else if (e == MW_OK && g_map.damaged) {
+        MW_LOGE("kicache", "key image cache container damaged");
+    } else if (is_fault(e)) {
+        // 2026-11: the container may be fine (no RAM, a read fault): it must
+        // not be overwritten with this empty cache, so this session never
+        // saves - the fallback, and the user is told.
+        g.keep_file = true;
+        enter_ram_only(e);
     }
-    store_free(&s);
     if (g.count && g.loaded_version && g.loaded_version < 5) migrate_pending();
     return MW_OK;
 }
@@ -807,8 +1306,9 @@ static void sync_free(void)
 void mw_ki_cache_close(void)
 {
     sync_free();
-    if (g.e) ki_free(g.e, (size_t)g.cap * sizeof(mw_ki_entry_t));
+    blocks_free();
     if (g.tx) ki_free(g.tx, sizeof(mw_ki_tx_t) * MW_KI_TX_MAX);
+    map_free(&g_map);
     mw_memzero(&g, sizeof(g));
 }
 
@@ -820,7 +1320,7 @@ const mw_ki_entry_t* mw_ki_cache_find_pub(const mw_pubkey_t* out_pub)
 {
     if (!g.open || !out_pub) return NULL;
     for (uint32_t i = 0; i < g.count; i++)
-        if (memcmp(g.e[i].out_pub.b, out_pub->b, 32) == 0) return &g.e[i];
+        if (memcmp((*E(i)).out_pub.b, out_pub->b, 32) == 0) return E(i);
     return NULL;
 }
 
@@ -828,7 +1328,7 @@ const mw_ki_entry_t* mw_ki_cache_find_image(const mw_keyimage_t* image)
 {
     if (!g.open || !image) return NULL;
     for (uint32_t i = 0; i < g.count; i++)
-        if (memcmp(g.e[i].image.b, image->b, 32) == 0) return &g.e[i];
+        if (memcmp((*E(i)).image.b, image->b, 32) == 0) return E(i);
     return NULL;
 }
 
@@ -839,7 +1339,7 @@ uint32_t mw_ki_cache_known_indices(uint32_t acct, uint32_t* majors, uint32_t* mi
     uint32_t n = 0, top = 0, top_acct = 0, top_main = 0;
     if (g.open) {
         for (uint32_t i = 0; i < g.count; i++) {
-            const mw_ki_entry_t* e = &g.e[i];
+            const mw_ki_entry_t* e = E(i);
             if (e->major > top) top = e->major;
             if (e->major == acct && e->minor > top_acct) top_acct = e->minor;
             if (e->major == 0 && e->minor > top_main) top_main = e->minor;
@@ -847,7 +1347,7 @@ uint32_t mw_ki_cache_known_indices(uint32_t acct, uint32_t* majors, uint32_t* mi
         // Pass 0: outside the search window; pass 1: the rest.
         for (int pass = 0; pass < 2 && majors && minors; pass++) {
             for (uint32_t i = 0; i < g.count && n < cap; i++) {
-                const mw_ki_entry_t* e = &g.e[i];
+                const mw_ki_entry_t* e = E(i);
                 if (e->major == 0 && e->minor == 0) continue;
                 const bool in_window = e->minor == 0 || e->major == acct || e->major == 0;
                 if (in_window != (pass == 1)) continue;
@@ -873,7 +1373,7 @@ uint32_t mw_ki_cache_known_indices(uint32_t acct, uint32_t* majors, uint32_t* mi
 void mw_ki_cache_snapshot_begin(void)
 {
     if (!g.open) return;
-    for (uint32_t i = 0; i < g.count; i++) g.e[i].bal |= KI_B_UNSEEN;
+    for (uint32_t i = 0; i < g.count; i++) (*E(i)).bal |= KI_B_UNSEEN;
 }
 
 uint32_t mw_ki_cache_snapshot_end(void)
@@ -881,7 +1381,7 @@ uint32_t mw_ki_cache_snapshot_end(void)
     uint32_t n = 0;
     if (!g.open) return 0;
     for (uint32_t i = 0; i < g.count; i++) {
-        mw_ki_entry_t* x = &g.e[i];
+        mw_ki_entry_t* x = E(i);
         if (!(x->bal & KI_B_UNSEEN)) continue;
         x->bal &= (uint8_t)~KI_B_UNSEEN;
         if (!(x->bal & MW_KI_B_AMOUNT) && !(x->flags & MW_KI_F_SPENT) &&
@@ -900,9 +1400,9 @@ uint32_t mw_ki_cache_snapshot_end(void)
 static void tidx_release(uint32_t tidx1, uint32_t keep)
 {
     for (uint32_t i = 0; i < g.count; i++) {
-        if (i != keep && g.e[i].tidx1 == tidx1) {
-            g.e[i].tidx1 = 0;
-            mw_memzero(g.e[i].sig, 64);
+        if (i != keep && (*E(i)).tidx1 == tidx1) {
+            (*E(i)).tidx1 = 0;
+            mw_memzero((*E(i)).sig, 64);
         }
     }
 }
@@ -944,7 +1444,7 @@ mw_err_t mw_ki_cache_put(const mw_ki_entry_t* in)
         sync_confirm_tx(&e.tx_pub);
     }
     for (uint32_t i = 0; i < g.count; i++) {
-        mw_ki_entry_t* x = &g.e[i];
+        mw_ki_entry_t* x = E(i);
         if (memcmp(x->out_pub.b, e.out_pub.b, 32) == 0) {
             x->bal &= (uint8_t)~KI_B_UNSEEN;             // listed by a snapshot
             if (!mw_ct_is_zero(e.tx_pub.b, 32) &&
@@ -1008,7 +1508,8 @@ mw_err_t mw_ki_cache_put(const mw_ki_entry_t* in)
     if (g.count == 0xFFFFFFFFu || !grow(g.count + 1)) return MW_ERR_MEMORY;
     if (e.tidx1) tidx_release(e.tidx1, g.count);
     if (e.bal & MW_KI_B_SPENT) e.bal &= (uint8_t)~(MW_KI_B_PENDING | MW_KI_B_UNSENT);
-    g.e[g.count++] = e;
+    *E(g.count) = e;
+    g.count++;
     g.dirty = true;
     return MW_OK;
 }
@@ -1019,8 +1520,8 @@ void mw_ki_cache_sync_begin(void)
     if (!g.open) return;
     uint32_t n = 0;
     for (uint32_t i = 0; i < g.count; i++)
-        if ((g.e[i].bal & (MW_KI_B_PENDING | MW_KI_B_UNSENT)) &&
-            !mw_ct_is_zero(g.e[i].spend_tx.b, 32)) n++;
+        if (((*E(i)).bal & (MW_KI_B_PENDING | MW_KI_B_UNSENT)) &&
+            !mw_ct_is_zero((*E(i)).spend_tx.b, 32)) n++;
     if (n > 512) n = 512;                // more distinct ones: no match by R for the rest
     if (n) {
         g.sync_tx = (mw_pubkey_t*)ki_alloc((size_t)n * sizeof(mw_pubkey_t));
@@ -1032,7 +1533,7 @@ void mw_ki_cache_sync_begin(void)
             g.sync_cap = n;
             memset(g.sync_ok, 0, n);
             for (uint32_t i = 0; i < g.count && g.sync_ntx < n; i++) {
-                const mw_ki_entry_t* x = &g.e[i];
+                const mw_ki_entry_t* x = E(i);
                 if (!(x->bal & (MW_KI_B_PENDING | MW_KI_B_UNSENT)) ||
                     mw_ct_is_zero(x->spend_tx.b, 32)) continue;
                 bool dup = false;
@@ -1051,7 +1552,7 @@ void mw_ki_cache_sync_end(mw_ki_sync_t* out)
     mw_ki_sync_t r = { 0, 0, 0 };
     if (g.open && g.sync) {
         for (uint32_t i = 0; i < g.count; i++) {
-            mw_ki_entry_t* x = &g.e[i];
+            mw_ki_entry_t* x = E(i);
             const uint8_t was = x->bal;
             if (was & (MW_KI_B_PENDING | MW_KI_B_UNSENT)) {
                 if (sync_tx_confirmed(&x->spend_tx)) {
@@ -1087,7 +1588,7 @@ void mw_ki_cache_sync_end(mw_ki_sync_t* out)
 void mw_ki_cache_sync_abort(void)
 {
     if (g.open)
-        for (uint32_t i = 0; i < g.count; i++) g.e[i].bal &= (uint8_t)~KI_B_SAID_UNSPENT;
+        for (uint32_t i = 0; i < g.count; i++) (*E(i)).bal &= (uint8_t)~KI_B_SAID_UNSPENT;
     sync_free();
 }
 
@@ -1096,7 +1597,7 @@ mw_ki_txs_t mw_ki_cache_tx_state(uint32_t seq)
     bool spent = false, unsent = false;
     if (!g.open || seq == 0) return MW_KI_TXS_UNKNOWN;
     for (uint32_t i = 0; i < g.count; i++) {
-        const mw_ki_entry_t* x = &g.e[i];
+        const mw_ki_entry_t* x = E(i);
         if (x->spend_seq != seq) continue;
         if (x->bal & MW_KI_B_PENDING) return MW_KI_TXS_PENDING;
         if (x->bal & MW_KI_B_UNSENT) unsent = true;
@@ -1111,7 +1612,7 @@ void mw_ki_cache_pending(uint64_t* amount, uint32_t* outputs)
     uint32_t n = 0;
     if (g.open) {
         for (uint32_t i = 0; i < g.count; i++) {
-            const mw_ki_entry_t* x = &g.e[i];
+            const mw_ki_entry_t* x = E(i);
             if (!(x->bal & MW_KI_B_PENDING)) continue;
             if (x->bal & MW_KI_B_AMOUNT) a += x->amount;
             n++;
@@ -1126,7 +1627,7 @@ static uint32_t pending_cancel(uint32_t seq, bool forget_seq)
     uint32_t n = 0;
     if (!g.open) return 0;
     for (uint32_t i = 0; i < g.count; i++) {
-        mw_ki_entry_t* x = &g.e[i];
+        mw_ki_entry_t* x = E(i);
         if (!(x->bal & MW_KI_B_PENDING) || x->spend_seq != seq) continue;
         x->bal = (uint8_t)((x->bal & ~MW_KI_B_PENDING) | MW_KI_B_UNSENT);
         x->flags &= (uint8_t)~MW_KI_F_SPENT;
@@ -1164,15 +1665,15 @@ uint32_t mw_ki_cache_run_before(uint32_t offset, uint32_t max, uint8_t* out,
     if (!pos) return 0;
     memset(pos, 0xFF, bytes);
     for (uint32_t i = 0; i < g.count; i++) {
-        const uint32_t t = g.e[i].tidx1;
-        if (t > base && t <= offset && !mw_ct_is_zero(g.e[i].sig, 64)) pos[t - 1 - base] = i;
+        const uint32_t t = (*E(i)).tidx1;
+        if (t > base && t <= offset && !mw_ct_is_zero((*E(i)).sig, 64)) pos[t - 1 - base] = i;
     }
     uint32_t n = 0;
     while (n < w && pos[w - 1 - n] != 0xFFFFFFFFu) n++;
     const uint32_t first = offset - n;
     if (out) {
         for (uint32_t k = 0; k < n; k++) {
-            const mw_ki_entry_t* x = &g.e[pos[w - n + k]];
+            const mw_ki_entry_t* x = E(pos[w - n + k]);
             memcpy(out + (size_t)k * 96, x->image.b, 32);
             memcpy(out + (size_t)k * 96 + 32, x->sig, 64);
         }
@@ -1188,7 +1689,7 @@ mw_err_t mw_ki_cache_balance(uint64_t* total, uint32_t* outputs, uint32_t* unkno
     uint32_t n = 0, u = 0;
     if (!g.open) return MW_ERR_NOT_SUPPORTED;
     for (uint32_t i = 0; i < g.count; i++) {
-        const mw_ki_entry_t* x = &g.e[i];
+        const mw_ki_entry_t* x = E(i);
         if (!(x->bal & MW_KI_B_AMOUNT)) {
             if (!(x->flags & MW_KI_F_SPENT) &&
                 !(x->bal & (MW_KI_B_SPENT | MW_KI_B_STALE | MW_KI_B_PENDING))) u++;
@@ -1209,7 +1710,7 @@ uint32_t mw_ki_cache_tx_count(void) { return g.open ? g.ntx : 0; }
 bool mw_ki_cache_get(uint32_t i, mw_ki_entry_t* out)
 {
     if (!g.open || !out || i >= g.count) return false;
-    *out = g.e[i];
+    *out = (*E(i));
     out->bal &= MW_KI_B_STORED;
     return true;
 }
@@ -1247,8 +1748,8 @@ mw_err_t mw_ki_cache_balance_forget_all(void)
     skip_t none = { 0, 0, false };
     if (g.open) {
         for (uint32_t i = 0; i < g.count; i++) {
-            g.e[i].amount = 0; g.e[i].bal = 0;
-            memset(g.e[i].spend_tx.b, 0, 32); g.e[i].spend_gidx = 0; g.e[i].spend_seq = 0;
+            (*E(i)).amount = 0; (*E(i)).bal = 0;
+            memset((*E(i)).spend_tx.b, 0, 32); (*E(i)).spend_gidx = 0; (*E(i)).spend_seq = 0;
         }
         if (g.tx) mw_memzero(g.tx, sizeof(mw_ki_tx_t) * MW_KI_TX_MAX);
         g.ntx = 0;
@@ -1265,9 +1766,9 @@ void mw_ki_cache_mark_spent(const mw_keyimage_t* image)
 {
     if (!g.open || !image) return;
     for (uint32_t i = 0; i < g.count; i++) {
-        if (memcmp(g.e[i].image.b, image->b, 32) == 0 &&
-            !(g.e[i].flags & MW_KI_F_SPENT)) {
-            g.e[i].flags |= MW_KI_F_SPENT;
+        if (memcmp((*E(i)).image.b, image->b, 32) == 0 &&
+            !((*E(i)).flags & MW_KI_F_SPENT)) {
+            (*E(i)).flags |= MW_KI_F_SPENT;
             g.dirty = true;
         }
     }
@@ -1276,19 +1777,36 @@ void mw_ki_cache_mark_spent(const mw_keyimage_t* image)
 bool mw_ki_cache_dirty(void) { return g.open && g.dirty; }
 bool mw_ki_cache_ram_only(void) { return g.open && g.ram_only; }
 
+mw_err_t mw_ki_cache_ram_reason(void) { return g.open && g.ram_only ? g.ram_reason : MW_OK; }
+
+bool mw_ki_cache_load_failed(void) { return g.open && g.keep_file; }
+
+bool mw_ki_cache_ram_notice_take(void)
+{
+    const bool n = g.open && g.ram_notice;
+    g.ram_notice = false;
+    return n;
+}
+
 mw_err_t mw_ki_cache_save(void)
 {
     if (!g.open) return MW_ERR_NOT_SUPPORTED;
     if (!g.dirty) return MW_OK;
     skip_t mine = { g.wallet_id, g.variant, true };
-    mw_err_t e = store_update(mine, true);
-    if (e == MW_OK) { g.dirty = false; g.rolled_back = false; g.ram_only = false; }
-    else if (e == MW_ERR_TOO_MANY) {
-        // 2026-11: the fallback - everything stays in RAM for this session.
-        if (!g.ram_only)
-            MW_LOGE("kicache", "storage full: %u key images kept in RAM only until the "
-                    "wallet closes", (unsigned)g.count);
-        g.ram_only = true;
+    // 2026-11: a container that could not be read at the open is never
+    // overwritten (its entries are not in RAM).
+    mw_err_t e = g.keep_file ? (g.ram_reason != MW_OK ? g.ram_reason : MW_ERR_IO)
+                             : store_update(mine, true);
+    if (e == MW_OK) {
+        g.dirty = false;
+        g.rolled_back = false;
+        g.ram_only = false;
+        g.ram_reason = MW_OK;
+        g.ram_notice = false;
+    } else {
+        // 2026-11: the fallback, whatever went wrong (full, no RAM, a write
+        // or read fault): everything stays in RAM for this session.
+        enter_ram_only(e);
     }
     return e;
 }
@@ -1363,7 +1881,7 @@ static mw_err_t old_read(const char* name, uint32_t id, uint8_t variant)
                 } else {
                     memcpy(g.account, plain + 8, 32);
                     const uint8_t* p = plain + KI_HDR;
-                    for (uint32_t i = 0; i < n; i++, p += KI_ENTRY) get_entry(p, &g.e[i]);
+                    for (uint32_t i = 0; i < n; i++, p += KI_ENTRY) get_entry(p, E(i));
                     g.count = n;
                     ok = MW_OK;
                 }

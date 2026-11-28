@@ -25,7 +25,7 @@ set -eu
 cd "$(dirname "$0")"
 case "${1:-}" in -h|--help) sed -n '2,25p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
-cp_init build-idf-bootloader.sh "${1:-release}" "${2:-16}"
+cp_init build-idf-bootloader.sh "${1:-}" "${2:-}"
 
 cp_arduino_cli
 cp_esptool

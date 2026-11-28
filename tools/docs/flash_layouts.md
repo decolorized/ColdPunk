@@ -47,6 +47,13 @@ fits 2 MB, `8` only gives up the safe update. If the firmware outgrows 2 MB,
 ## What protects the wallets
 
 On the device:
+* A firmware built in the Arduino IDE with a smaller Tools > Flash Size
+  than its layout (8 MB under the 16 MB table) stops at the start with a
+  message naming the right setting: the image header (written by esptool
+  from that menu) limits what ESP-IDF reads of the chip, the storage and
+  app1 would be out of reach. build.bat sets it from the profile. If the
+  bootloader itself refuses such an image, nothing in the firmware can show
+  it: the serial log does.
 * A firmware built for less flash than the board has stops at the start,
   before the settings or the storage are read or written, and names the
   layout to flash (ColdPunk.ino -> mw_shell_flash_check()).
@@ -90,22 +97,69 @@ stays free: at least MW_KI_STORE_RESERVE (192 KB, 128 KB on `4ab`), and at
 least the largest container of ANOTHER slot plus 32 KB (MW_KI_DIR_MARGIN) -
 a container is written to a temporary name first, so rewriting it needs its
 whole size free. So no account can grow so far that another one could no
-longer save.
+longer save. 2026-11: a container also grows only while, after the save,
+the free space still holds a temporary copy of its NEW size (+32 KB): one
+that grew by a lot in one save (a big import) can always save itself again.
+A grown account therefore always saves at its size; what does not fit is a
+growth, refused with the emergency mode (old file intact).
 
 * Nearly full: fewer than MW_KI_LOW_LEFT (300) more key images fit
   (mw_ki_store_room). Shown once per opened wallet, after a sync or a
   signing, with the number left.
-* Full: the save fails (MW_ERR_TOO_MANY) and the cache keeps working in RAM
-  for the session (mw_ki_cache_ram_only): the key images of the outputs
-  export are there, a transaction can be signed - the way to move the funds
-  out. The wallet menu says "Key images: RAM only"; closing asks first; what
-  was not saved is gone at the close, the lock or power off, so every session
-  starts with a full export outputs again. The pending marks of what was
-  signed in such a session are lost too: do not sign one transfer twice.
-  Once there is room again (a wallet or an account deleted), the next save
-  writes everything.
-* At the wallet's open, a storage that takes no more key images is said
-  before the first sync.
+* Emergency mode (RAM only): ANY failed save - the storage is full
+  (MW_ERR_TOO_MANY), no RAM for the buffers (MW_ERR_MEMORY), a write, rename
+  or read fault (MW_ERR_IO) - leaves the old container as it was and the
+  cache keeps working in RAM for the session (mw_ki_cache_ram_only,
+  mw_ki_cache_ram_reason): the key images of the outputs export are there, a
+  transaction can be signed - the way to move the funds out. Every failed
+  save is shown on the screen with its reason (mw_ki_cache_ram_notice_take,
+  "always notify"); the wallet menu says "Key images: RAM only"; closing asks
+  first; what was not saved is gone at the close, the lock or power off (at
+  a lock the message comes at the next open), so every session starts with a
+  full export outputs again. The pending marks of what was signed in such a
+  session are lost too: do not sign one transfer twice. The next sync tries
+  the save again; once it works the mode ends.
+* A container that cannot be READ at the open (a read fault, no RAM) - not
+  one that is damaged or does not decrypt - opens the cache empty in the
+  same mode, said at once, and this session never writes the file: its key
+  images are all there after a reopen or a restart
+  (mw_ki_cache_load_failed).
+* At the wallet's open, a storage (or RAM) that takes no more key images is
+  said before the first sync.
+
+### Read and written in parts (2026-11)
+
+The container is never held in RAM whole. It is decrypted and encrypted in
+chunks of 4 KB (mw_gcm_stream_*, aes_gcm.h; the mbedTLS GCM of the device
+when its stream gives the same bytes as the portable code at the first use)
+and written to the temporary file of mw_fstore_wopen(); the seal header
+(IV || tag) goes into its first 32 bytes at the end, then the file replaces
+the old one by a rename. The format is unchanged (mw_unseal() opens it,
+mw_seal() files open in parts). A save needs the section list first (the
+header holds payload length and section count): it is kept from the open or
+the last save (only while the file has the same size and seal header) and
+read through again otherwise. The old container's tag must verify at the
+end of the copy, or nothing is replaced. Entries read at the open count
+only once the tag verified.
+
+The synthetic IV of mw_seal() hashes the plaintext, which a stream cannot
+know in advance: mw_seal_stream_begin() takes a commitment instead - SHA-256
+over the old container's seal header, what is dropped or stripped, the
+generation, the size and every byte of the open cache's sections.
+
+RAM: the entries live in blocks of 256 (64 KB) that never move. The peak is
+the open wallet's key images x 256 bytes plus about 16 KB (two chunks, the
+GCM contexts, the section list); before, a save needed the entries plus the
+old and new container twice (about 1 KB per key image). The room estimate
+(mw_ki_store_room) counts RAM too: free PSRAM above MW_KI_RAM_MARGIN (512 KB,
+for signing and the screen) in whole blocks plus the free slots of the last
+block; `more` is the smaller of storage and RAM, and "nearly full" says which.
+
+Capacity per account (one account using the whole storage, the others
+empty): about half the free storage (a save writes the whole new container
+before the old one goes; the 64 KB containers of the other slots stay), e.g.
+16 MB: ~3 MB, ~13,000 key images. In RAM that is ~3.3 MB, ~5.8 MB with the
+2 MB CryptoNight scratchpad and the margin: it fits 8 MB PSRAM.
 
 ## Passphrase remembered until the lock (2026-11)
 
@@ -133,3 +187,9 @@ too. A hint gives the passphrase wallet away: the hint warning says so.
 * The screens of the key image warnings and of the remembered passphrase
   (flows.cpp) are checked here only by a syntax pass against a stub of
   LVGL, not on a board.
+* The key image container in parts: file_store_esp32.cpp (fopen "r+b" on
+  the temporary LittleFS file for the seal header) and secure_storage.cpp
+  are not compiled here; the mbedTLS stream is checked on the host against
+  mbedTLS 2.28 only (the core's ESP-IDF has 3.x: the other #if branch). If
+  the device's stream ever disagrees with the portable code, the portable
+  code is used: correct, but slow for a large container.

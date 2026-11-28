@@ -22,6 +22,33 @@ mw_err_t mw_fstore_init(void);          // mounts (formats on first use)
 bool     mw_fstore_ready(void);
 // Replaces the file atomically: written to a temporary name, then renamed.
 mw_err_t mw_fstore_write(const char* name, const uint8_t* data, size_t len);
+// 2026-11: a file written and read in parts (the key image container, up
+// to megabytes, is never held in RAM whole). Writing goes to the temporary
+// name; mw_fstore_wcommit() first rewrites the first `head_len` bytes with
+// `head` (a header known only at the end; 0 / NULL: none), then replaces
+// the file atomically as mw_fstore_write() does. mw_fstore_wabort() removes
+// the temporary file. Both free `w`, also when they fail.
+typedef struct mw_fstore_wr mw_fstore_wr_t;
+mw_err_t mw_fstore_wopen(const char* name, mw_fstore_wr_t** out);
+mw_err_t mw_fstore_wput(mw_fstore_wr_t* w, const uint8_t* data, size_t len);
+mw_err_t mw_fstore_wcommit(mw_fstore_wr_t* w, const uint8_t* head, size_t head_len);
+void     mw_fstore_wabort(mw_fstore_wr_t* w);
+// Reading in parts: MW_ERR_IO when the file does not exist; rget() reads
+// exactly `len` bytes or fails (MW_ERR_IO).
+typedef struct mw_fstore_rd mw_fstore_rd_t;
+mw_err_t mw_fstore_ropen(const char* name, mw_fstore_rd_t** out, size_t* size);
+mw_err_t mw_fstore_rget(mw_fstore_rd_t* r, uint8_t* buf, size_t len);
+void     mw_fstore_rclose(mw_fstore_rd_t* r);
+#ifdef MW_HOST_BUILD
+// Host tests: faults of the writes and reads in parts.
+//   MW_HOST_FS_OK          none
+//   MW_HOST_FS_WRITE       wput() fails once `after` bytes went to the file
+//   MW_HOST_FS_COMMIT      wcommit() fails (the rename)
+//   MW_HOST_FS_READ        rget() fails once `after` bytes were read
+// The fault stays until it is set again.
+enum { MW_HOST_FS_OK = 0, MW_HOST_FS_WRITE, MW_HOST_FS_COMMIT, MW_HOST_FS_READ };
+void mw_host_fstore_fault(int kind, size_t after);
+#endif
 // MW_ERR_IO when the file does not exist.
 mw_err_t mw_fstore_size(const char* name, size_t* len);
 mw_err_t mw_fstore_read(const char* name, uint8_t* buf, size_t cap, size_t* len);
@@ -39,6 +66,8 @@ int      mw_fstore_list(const char* prefix, char (*names)[MW_FSTORE_NAME_MAX + 1
 uint32_t mw_fstore_seq(const char* name);
 // Free bytes of the store.
 mw_err_t mw_fstore_free_bytes(size_t* out);
+// 2026-11-28: size of the storage partition (the "Free space" page).
+mw_err_t mw_fstore_total_bytes(size_t* out);
 // Factory reset: removes every file (device: erases the whole partition).
 mw_err_t mw_fstore_wipe_all(void);
 

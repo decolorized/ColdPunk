@@ -24,6 +24,8 @@ rem             first start the bootloader turns on secure boot and flash
 rem             encryption itself (irreversible)
 rem   update\   signed and encrypted: for flash.bat / flash.sh on a device
 rem             that is already secured
+rem   sd\       (A/B layouts) coldpunk-<version>-<board>.bin: the file for an
+rem             update from the SD card, copied there by write-sd.bat / .sh
 rem
 rem The keys never go into the firmware folder. Downloads as
 rem build-idf-bootloader.bat (ESP-IDF etc., about 3 GB once).
@@ -54,24 +56,13 @@ if exist "%W%" rmdir /s /q "%W%"
 mkdir "%W%" || goto :fail
 
 rem ---- the app image, padded for the signature -------------------------------
-rem The same elf2image call as the Arduino recipe, plus --secure-pad-v2.
-rem Checked first without the padding: it must give exactly Arduino's image.
-set "IMG_ARGS=--chip esp32s3 elf2image --flash-mode dio --flash-freq 80m --flash-size %FLASH_MB%MB --elf-sha256-offset 0xb0"
-"%ESPTOOL%" %IMG_ARGS% -o "%W%\app_check.bin" "%BUILD%\ColdPunk.ino.elf" >nul || goto :fail
-fc /b "%W%\app_check.bin" "%BUILD%\ColdPunk.ino.bin" >nul || (
-    echo The app image does not match the Arduino build ^(flash options changed? see IMG_ARGS^).
-    goto :fail
-)
-"%ESPTOOL%" %IMG_ARGS% --secure-pad-v2 -o "%W%\app_padded.bin" "%BUILD%\ColdPunk.ino.elf" >nul || goto :fail
-
-rem ---- signing -------------------------------------------------------------
+rem The app image, padded and signed (tools\build\lib.bat :sign_app), and the
+rem bootloader, signed.
+call "%LIB%" :sign_app "%W%" || goto :fail
 "%ESPSECURE%" sign-data --version 2 --keyfile "%SB_KEY%" --output "%W%\bootloader.bin" "%BL_BIN%" >nul || goto :fail
-"%ESPSECURE%" sign-data --version 2 --keyfile "%SB_KEY%" --output "%W%\coldpunk.bin" "%W%\app_padded.bin" >nul || goto :fail
-for %%F in (bootloader.bin coldpunk.bin) do (
-    "%ESPSECURE%" verify-signature --version 2 --keyfile "%SB_KEY%" "%W%\%%F" >nul || (
-        echo Signature check of %%F failed.
-        goto :fail
-    )
+"%ESPSECURE%" verify-signature --version 2 --keyfile "%SB_KEY%" "%W%\bootloader.bin" >nul || (
+    echo Signature check of bootloader.bin failed.
+    goto :fail
 )
 for %%A in ("%W%\bootloader.bin") do set "BL_SIZE=%%~zA"
 if %BL_SIZE% GTR 32768 (
@@ -113,7 +104,11 @@ call "%LIB%" :sha256 "%OUT%\first\bootloader.bin" || goto :fail
 > "%OUT%\bootloader_sha256.txt" echo %SHA%
 > "%OUT%\version.txt" echo %VERSION%
 call "%LIB%" :layout_files || goto :fail
-call "%LIB%" :sums "%OUT%" layout.txt layouts.txt layout.sh layout.ps1 first/bootloader.bin first/partitions.bin first/boot_app0.bin first/coldpunk.bin update/bootloader.bin update/partitions.bin update/boot_app0.bin update/coldpunk.bin || goto :fail
+rem 2026-11-28: the file for an update from the SD card - the same signed image
+rem as first\coldpunk.bin (the device encrypts it itself as it writes it).
+set "SD_FILE="
+if "%AB%"=="1" call "%LIB%" :sd_package "%W%\coldpunk.bin" || goto :fail
+call "%LIB%" :sums "%OUT%" layout.txt layouts.txt layout.sh layout.ps1 first/bootloader.bin first/partitions.bin first/boot_app0.bin first/coldpunk.bin update/bootloader.bin update/partitions.bin update/boot_app0.bin update/coldpunk.bin %SD_FILE% || goto :fail
 
 call "%LIB%" :unmap
 echo.
@@ -121,6 +116,7 @@ echo Done: firmware\%NAME%
 echo   signed bootloader: %BL_SIZE% bytes; key digest %HEX%
 echo First time (irreversible): firmware\%NAME%\secure-first-flash.bat [COMx]
 echo Updates of a secured device: firmware\%NAME%\flash.bat [COMx]   (firmware only; "full" also writes the bootloader)
+if defined SD_FILE echo Or from the SD card: firmware\%NAME%\write-sd.bat [E:]   (%SD_FILE%)
 if defined PAUSE_AT_END pause
 exit /b 0
 

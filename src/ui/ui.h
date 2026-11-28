@@ -92,6 +92,9 @@ void mw_shell_info(char* name, size_t cap, uint8_t* variant, uint8_t* network);
 // TZ 5.2: asked at wallet creation / import, with an explicit "no
 // passphrase" confirmation and a double entry.
 mw_err_t mw_flow_passphrase(char* out, size_t out_cap);
+// 2026-11-28: the "Free space" page (account slot and the whole storage),
+// from the wallet menu and the settings.
+void mw_flow_free_space(void);
 
 // ---------------- LVGL task plumbing (lvgl_port.cpp) ------------------------
 // The LVGL task calls mw_ui_task_register() before its first tick; setup()

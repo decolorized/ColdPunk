@@ -90,6 +90,12 @@ typedef struct {
     bool     has_ota1;       // the table on the flash has the second app slot
     const mw_layout_t* table;// which known layout that table is (NULL: other)
     bool     smaller_build;  // built for less flash than the board has
+    // 2026-11-28: the flash size written in the image header - Arduino IDE
+    // Tools > Flash Size (esptool puts it there); 0: unknown. ESP-IDF uses
+    // only that much of the chip, so a 16 MB table under an 8 MB header
+    // leaves the storage and app1 out of reach.
+    uint32_t header_bytes;
+    bool     header_small;   // header_bytes below this build's MW_FLASH_MB
 } mw_flash_info_t;
 void mw_flash_info(mw_flash_info_t* out);
 

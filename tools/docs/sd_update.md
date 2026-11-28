@@ -1,0 +1,124 @@
+# Firmware update from the SD card (2026-11-28)
+
+The device updates itself from a file on the SD card: it checks the file in
+full, shows what it is, asks for the password, writes it into the second
+firmware slot, reads it back, checks it again and restarts into it. The new
+firmware stays only after the first correct password; a restart before that
+brings the old one back.
+
+Only the layouts with two firmware slots can do this: 16, 8ab, 4ab
+(flash_layouts.md). Layouts 8 and 4 say so in Settings.
+
+## Quick start
+
+    ./configure.sh            # or configure.bat: board, flash layout, plain/secure
+    ./make-keys.sh            # once: keys/ (signing key + flash encryption key)
+    ./build-update.sh         # firmware + SD file
+    # first time by cable:    firmware/<folder>/flash.sh  (secure: secure-first-flash.sh)
+    # every later update:
+    firmware/<folder>/write-sd.sh [/media/<user>/<card>]    # or write-sd.bat [E:]
+    # on the device: Settings -> Update firmware from SD
+
+## The scripts
+
+| Script | What it does |
+|---|---|
+| `configure.sh` / `configure.bat` | Asks for the board (rewrites `board_config.h`: one `#define MW_BOARD_*` uncommented, a `.bak` next to it), the flash layout and the type (`plain` or `secure`), and the build kind; saves `coldpunk.conf`. `--show` prints it, `--detect [PORT]` reads the flash size of a board on USB (`esptool flash-id`) and proposes the layout. Non-interactive: `configure.sh ES3C28P 8ab secure [release]`. |
+| `build.sh` / `build.bat` | As before; without arguments the layout and kind come from `coldpunk.conf`. With `keys/` the firmware carries the update key and the folder gets `sd/` and the write-sd scripts. |
+| `build-secure.sh` / `.bat` | As before, plus `sd/` (the same signed image as `first/coldpunk.bin`). |
+| `build-update.sh` / `.bat` | Builds per `coldpunk.conf` (plain = build, secure = build-secure); refuses without `keys/` or on a one-slot layout. |
+| `write-sd.sh` / `write-sd.bat` (in the firmware folder) | Checks `sd/*.bin` against `SHA256SUMS.txt`, copies it to `<card>/update/`, reads the copy back and compares, prints the SHA-256 in the groups the device shows. |
+
+`coldpunk.conf`, `board_config.h.bak` and `src/config/update_key.h` are in
+`.gitignore`.
+
+## The file
+
+`sd/coldpunk-<version>-<board><suffix>.bin` is the app image made by
+`esptool elf2image --secure-pad-v2` and signed by
+`espsecure sign-data --version 2` with `keys/secure_boot_signing_key.pem`:
+
+    [0, L)        the app image, L a multiple of 4096
+    [L, L+4096)   the signature sector: 1-3 Secure Boot V2 blocks of 1216 bytes, then 0xFF
+
+The block (little-endian): magic E7 02, 2 reserved, SHA-256 of [0, L) (32),
+RSA-3072 modulus (384), e (4), R^2 mod n (384), -n^-1 mod 2^32 (4),
+RSA-PSS signature (384, SHA-256, MGF1, salt 32), CRC-32 of the first 1196
+bytes, 16 zeros. The key digest is SHA-256 of the 776 key bytes (what
+Secure Boot burns into eFuse). The device's check (`src/wallet/fw_update.c`)
+is an own implementation (Montgomery multiplication with the block's R^2
+and -n^-1, e = 65537 only), tested against files signed by espsecure 5.3.1
+(`tools/test/fw_vectors.h`, made by `gen_fw_vectors.py`).
+
+Somewhere in the image is one `mw_fw_info_t` (80 bytes, magic `CPFWINFO`+8):
+info version, security epoch, flash MB and A/B of the build, version
+string, `BOARD_NAME`, end mark. The scan must find it exactly once; the code
+that looks for it keeps the magic inverted.
+
+## Which key
+
+* **Secure boot on** (build-secure, after secure-first-flash): the digests
+  in eFuse (every non-revoked SECURE_BOOT_DIGEST block) - exactly what the
+  bootloader itself checks.
+* **Secure boot off** (plain): the digest the build put into the firmware
+  (`src/config/update_key.h`, generated from `keys/` before every build).
+  A firmware built without `keys/` has no key: Settings says so, and the
+  lock of the flashing (Settings) warns that the device then cannot be
+  updated at all.
+
+## Admission
+
+In this order: an ESP32-S3 app image (0xE9, chip id 9) of whole 4 KB
+sectors that fits the other slot (the signature sector too); a signature
+block with a key of this device whose image hash matches and whose
+signature verifies; one valid info; the same `BOARD_NAME`; the same layout
+(flash MB and A/B); epoch not below this firmware's (`MW_FW_SECURITY_EPOCH`,
+app_config.h); version above this one (numbers: 0.3.10 > 0.3.9). The same
+version only after "Reinstall"; an older one never.
+
+## On the device
+
+Settings -> Update firmware from SD (boards with a card slot):
+
+1. Refusal with the reason when there is no second slot or no key.
+2. The list: `*.bin` in `/` and `/update` whose start is an app image that fits.
+3. Step 1 reads the whole file and checks it - the flash is not touched.
+   Any refusal is shown with its reason.
+4. Confirmation: version old -> new, board, key (first 4 bytes), the SHA-256
+   of the file in 4 lines of 4 groups ("compare with SHA256SUMS").
+5. Battery below 30 % without USB: refused.
+6. The account password (with the usual failed-attempt counter).
+7. Step 2: the file once more from the card into the other slot
+   (`esp_ota_*`, sequential erase; on a device with flash encryption the
+   flash API encrypts), `esp_ota_end` (ESP-IDF's own image check), the slot
+   read back and checked again; it must be exactly the file of step 1
+   (same SHA-256). Any failure: the slot's first sector is erased, the old
+   firmware is untouched.
+8. `esp_ota_set_boot_partition`, a note in NVS (`mw_fw/pend`: from, to,
+   slot), restart.
+
+## Trial start and rollback
+
+Both bootloaders have `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`. The firmware
+defines `verifyRollbackLater()` = true, so the Arduino core does not confirm
+a new image by itself. After the first correct password the shell calls
+`mw_fw_boot_confirm()` (`esp_ota_mark_app_valid_cancel_rollback`) and shows
+"Firmware updated: a -> b". A restart before that (a crash, a hang, a
+power cut, or simply no login): the bootloader marks the new slot aborted
+and starts the old firmware, which shows after the login that the new one
+was not confirmed.
+
+## Not done / not tried on hardware
+
+* Not compiled for the device here (no Arduino core in this environment):
+  `fw_update_esp32.cpp`, the settings screen and the login hook were only
+  syntax-checked against stub headers.
+* `esp_ota_end` accepting the padded, signed image on a plain build, and
+  `esp_ota_write` encrypting by itself on a device with flash encryption.
+* Two passes over the card plus one over the flash, each with two SHA-256
+  in software: an estimate of 15-30 s for 2 MB, not measured.
+* The security epoch is only compared, not burned into eFuse: a cable
+  flash can still go back to an older firmware on a plain device.
+* The PowerShell and batch scripts were written without a Windows machine
+  to run them; the sh versions were run here (configure, update key,
+  write-sd against a folder).

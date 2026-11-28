@@ -41,3 +41,13 @@ Flash size and partition table (2026-11, tools/docs/flash_layouts.md)
 
 Without the bundled esptool (e.g. a folder built on another OS), install
 esptool v5 (pip install esptool); the scripts use it from PATH.
+
+Update from the SD card (2026-11-28, tools/docs/sd_update.md)
+  A folder built with keys\ (make-keys, then build-update) also holds
+  sd\coldpunk-<version>-<board>.bin. write-sd.bat [E:] / write-sd.sh [card]
+  checks it against SHA256SUMS.txt, copies it to <card>\update\ and
+  compares the copy. On the device: Settings -> Update firmware from SD. It
+  shows version, board, key and the SHA-256 the script printed, asks for the
+  password, writes the second firmware slot and restarts; the new firmware
+  stays after the first correct password, a restart before that brings the
+  old one back. Only layouts with two slots (16, 8ab, 4ab).

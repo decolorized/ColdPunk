@@ -22,7 +22,12 @@ rem firmware\ColdPunk-<version>-<board>[-debug|-hid][-8mb-ab|...]\: the images, 
 rem and flash.bat / flash.sh, which flash the board without touching the
 rem wallets.
 rem
-rem See also build-idf-bootloader.bat and build-secure.bat.
+rem With keys\ (make-keys.bat) the folder also holds sd\coldpunk-<version>-
+rem <board>.bin, the signed file for an update from the SD card, and
+rem write-sd.bat / write-sd.sh, which copy it to a card (docs\sd_update.md).
+rem Without arguments the board, layout and build of configure.bat are used.
+rem
+rem See also build-idf-bootloader.bat, build-secure.bat and build-update.bat.
 rem Uses curl, tar and certutil, which come with Windows 10 1803 and later.
 setlocal EnableExtensions
 
@@ -53,12 +58,25 @@ copy /y "tools\flash\flash.bat"  "%OUT%\" >nul || goto :fail
 copy /y "tools\flash\flash.sh"   "%OUT%\" >nul || goto :fail
 copy /y "tools\flash\README.txt" "%OUT%\" >nul || goto :fail
 call "%LIB%" :layout_files || goto :fail
-call "%LIB%" :sums "%OUT%" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1 || goto :fail
+rem 2026-11-28: with keys\ the file for an update from the SD card as well
+rem (signed; the firmware above carries the key that checks it).
+set "SD_FILE="
+if not "%UPDATE_KEY%"=="1" goto :no_sd
+if not "%AB%"=="1" goto :no_sd
+set "W=%TD%\sd\%PROFILE%"
+if exist "%W%" rmdir /s /q "%W%"
+mkdir "%W%" || goto :fail
+call "%LIB%" :sign_app "%W%" || goto :fail
+call "%LIB%" :sd_package "%W%\coldpunk.bin" || goto :fail
+:no_sd
+call "%LIB%" :sums "%OUT%" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1 %SD_FILE% || goto :fail
 
 call "%LIB%" :unmap
 echo.
 echo Done: firmware\%NAME%
 echo Flash: firmware\%NAME%\flash.bat [COMx]   (wallets are kept)
+if defined SD_FILE echo SD update: firmware\%NAME%\write-sd.bat [E:]   (%SD_FILE%)
+if /i "%CONF_TYPE%"=="secure" echo NOTE: coldpunk.conf says "secure": build-secure.bat (or build-update.bat) builds that type.
 if defined PAUSE_AT_END pause
 exit /b 0
 
