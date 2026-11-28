@@ -1888,6 +1888,32 @@ static bool is_decoy(const char* name, uint8_t* f, bool* old_size)
     return d;
 }
 
+// Whether the slot `dir` is surely an empty decoy, decided again from the
+// files (never from the g_dc cache): its "u" file has one of the decoy sizes
+// and carries the chip's decoy mark (HMAC of the eFuse key), and its "c" file
+// is missing or exactly the MW_KI_STORE_STEP random bytes a decoy gets. An
+// unreadable file, a failed HMAC or any other size: not sure, the slot stays.
+// Only such a slot may be removed: it holds no account and no key images.
+static bool decoy_sure(const char* dir, uint8_t* f)
+{
+    char cname[MW_FSTORE_NAME_MAX + 1];
+    uint8_t tag[16];
+    size_t len = 0, got = 0;
+    bool d = false;
+    if (mw_fstore_size(dir, &len) != MW_OK) return false;
+    if (len != DIR_FILE_LEN && len != DIR3_FILE_LEN && len != DIR2_FILE_LEN &&
+        len != DIR1_FILE_LEN) return false;
+    if (mw_fstore_read(dir, f, len, &got) != MW_OK || got != len) return false;
+    if (decoy_tag(f, tag) != MW_OK) return false;
+    d = mw_ct_equal(tag, f + 16, 16) != 0;
+    mw_memzero(tag, sizeof tag);
+    if (!d) return false;
+    cache_name_of(dir, cname);
+    len = 0;
+    if (mw_fstore_size(cname, &len) == MW_OK && len != MW_KI_STORE_STEP) return false;
+    return true;
+}
+
 static void slot_remove(const char* dir)
 {
     char cname[MW_FSTORE_NAME_MAX + 1];
@@ -1913,7 +1939,8 @@ static int slots_scan(int* decoys)
         size_t len = 0;
         char cname[MW_FSTORE_NAME_MAX + 1];
         if (is_decoy(g_slot_names[i], f, &old)) {
-            if (old) {
+            // An old-size decoy is replaced only when it is surely one.
+            if (old && decoy_sure(g_slot_names[i], f)) {
                 slot_remove(g_slot_names[i]);
                 (void)decoy_write(f);
             }
@@ -2031,8 +2058,19 @@ mw_err_t mw_wallet_store_user_create(const uint8_t key[32], const char* name)
     scratch_free(s);
     // The account first, then a decoy goes: a cut in between leaves one slot
     // too many, which decoys_ensure() drops.
-    if (e == MW_OK && decoys > 0 && n >= MW_USER_FILES_MAX)
-        slot_remove(g_slot_names[random_below((uint32_t)decoys)]);
+    // Only a decoy checked again from its files goes (decoy_sure); if none
+    // is sure, the slot count stays one higher, which loses nothing.
+    if (e == MW_OK && decoys > 0 && n >= MW_USER_FILES_MAX) {
+        uint8_t* f = (uint8_t*)rnd_alloc(MW_KI_STORE_STEP);
+        if (f) {
+            const int start = (int)random_below((uint32_t)decoys);
+            for (int k = 0; k < decoys; k++) {
+                const int i = (start + k) % decoys;
+                if (decoy_sure(g_slot_names[i], f)) { slot_remove(g_slot_names[i]); break; }
+            }
+            dir_free(f, MW_KI_STORE_STEP);
+        }
+    }
     return e;
 }
 
@@ -2194,13 +2232,21 @@ mw_err_t mw_wallet_store_decoys_ensure(void)
     int n = slots_scan(&decoys);
     if (n < 0) return MW_ERR_IO;
     mw_err_t e = MW_OK;
-    if (n > MW_USER_FILES_MAX) {
-        for (int i = 0; i < decoys && n > MW_USER_FILES_MAX; i++, n--)
-            slot_remove(g_slot_names[i]);
-        return e;
-    }
     uint8_t* f = (uint8_t*)rnd_alloc(MW_KI_STORE_STEP);
     if (!f) return MW_ERR_MEMORY;
+    if (n > MW_USER_FILES_MAX) {
+        // More slots than this firmware has (one with fewer slots was
+        // installed, or an add was cut): only surely empty decoys go, each
+        // checked again from its files. An account, or a slot that cannot
+        // be checked, is never removed; the device then keeps more slots.
+        for (int i = 0; i < decoys && n > MW_USER_FILES_MAX; i++) {
+            if (!decoy_sure(g_slot_names[i], f)) continue;
+            slot_remove(g_slot_names[i]);
+            n--;
+        }
+        dir_free(f, MW_KI_STORE_STEP);
+        return e;
+    }
     const uint32_t todo = (uint32_t)(MW_USER_FILES_MAX - n);
     for (uint32_t k = 0; n < MW_USER_FILES_MAX && e == MW_OK; n++, k++) {
         ws_progress(k, todo);

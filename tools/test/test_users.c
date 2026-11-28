@@ -3,6 +3,7 @@
 #include "test_framework.h"
 
 #include "crypto/memzero.h"
+#include "crypto/random.h"
 #include "wallet/device_auth.h"
 #include "wallet/file_store.h"
 #include "wallet/ki_cache.h"
@@ -108,6 +109,76 @@ static int user_files_same_size(void)
     }
     if (mw_fstore_list("c", NULL, 0) != n) return -1;
     return n;
+}
+
+// More slots than the firmware has (one with fewer slots was installed):
+// decoys_ensure() removes only decoys it checks again from their files. A
+// decoy whose container is not a fresh one, and a slot without the chip's
+// decoy mark, stay; the account is untouched.
+static uint8_t g_cbuf[2 * MW_KI_STORE_STEP];
+static bool exists(const char* n) { size_t l = 0; return mw_fstore_size(n, &l) == MW_OK; }
+
+MW_TEST(test_extra_slots_only_sure_decoys_go)
+{
+    static char names[64][MW_FSTORE_NAME_MAX + 1];
+    static uint8_t u[MW_KI_STORE_STEP], d[MW_KI_STORE_STEP];
+    mw_seckey_t sa;
+    size_t len = 0, dlen = 0;
+    if (MW_USER_FILES_MAX < 3) return;
+    fresh();
+    CHECK_EQ_INT(mw_device_auth_set("first-password"), MW_OK);
+    make_wallet("Alpha", 0x11, &sa);
+    const int acc0 = mw_wallet_store_accounts();
+    CHECK_EQ_INT(acc0, 1);
+    // A decoy "u" file: its copy under another name is a decoy too.
+    // Every decoy of the device gets a grown container, so that a1 is the
+    // only decoy that may go: the other two extra slots must stay.
+    const int n = mw_fstore_list("u", names, 64);
+    int dec = 0;
+    mw_random_bytes(g_cbuf, sizeof g_cbuf);
+    for (int i = 0; i < n; i++) {
+        char c[MW_FSTORE_NAME_MAX + 1], t[MW_FSTORE_NAME_MAX + 1];
+        // A new name each time (a reused inode could meet a cached verdict).
+        snprintf(t, sizeof t, "u00000000000000000000b%03d", i);
+        CHECK_EQ_INT(mw_fstore_read(names[i], u, sizeof u, &len), MW_OK);
+        CHECK_EQ_INT(mw_fstore_write(t, u, len), MW_OK);
+        const bool is_dec = mw_wallet_store_accounts() == acc0;
+        (void)mw_fstore_remove(t);
+        if (!is_dec) continue;
+        dec++;
+        snprintf(c, sizeof c, "c%.30s", names[i] + 1);
+        CHECK_EQ_INT(mw_fstore_write(c, g_cbuf, sizeof g_cbuf), MW_OK);
+        memcpy(d, u, len);
+        dlen = len;
+    }
+    CHECK_EQ_INT(dec, MW_USER_FILES_MAX - 1);
+    memcpy(u, d, dlen);
+    len = dlen;
+    CHECK_EQ_INT(mw_fstore_write("u0000000000000000000000a1", u, len), MW_OK);
+    // a1: a sure decoy (fresh container).
+    CHECK_EQ_INT(mw_fstore_write("c0000000000000000000000a1", g_cbuf, MW_KI_STORE_STEP), MW_OK);
+    // a2: the decoy mark, but a grown container: not sure, stays.
+    CHECK_EQ_INT(mw_fstore_write("u0000000000000000000000a2", u, len), MW_OK);
+    CHECK_EQ_INT(mw_fstore_write("c0000000000000000000000a2", g_cbuf, sizeof g_cbuf), MW_OK);
+    // a3: no decoy mark (as an account): stays.
+    u[20] ^= 0x5a;
+    CHECK_EQ_INT(mw_fstore_write("u0000000000000000000000a3", u, len), MW_OK);
+    CHECK_EQ_INT(mw_fstore_write("c0000000000000000000000a3", g_cbuf, MW_KI_STORE_STEP), MW_OK);
+    CHECK_EQ_INT(mw_fstore_list("u", NULL, 0), MW_USER_FILES_MAX + 3);
+
+    CHECK_EQ_INT(mw_wallet_store_decoys_ensure(), MW_OK);
+    CHECK_EQ_INT(mw_fstore_list("u", NULL, 0), MW_USER_FILES_MAX + 2);   // only a1 went
+    CHECK(!exists("u0000000000000000000000a1"));
+    CHECK(exists("u0000000000000000000000a2"));
+    CHECK(exists("c0000000000000000000000a2"));
+    CHECK(exists("u0000000000000000000000a3"));
+    CHECK(exists("c0000000000000000000000a3"));
+    CHECK_EQ_INT(mw_wallet_store_accounts(), acc0 + 1);   // a3 counts as one
+
+    mw_wallet_store_close();
+    reboot();
+    CHECK_EQ_INT(login("first-password"), MW_OK);
+    expect_only("Alpha", &sa);
 }
 
 MW_TEST(test_users_are_isolated)
@@ -863,6 +934,7 @@ MW_TEST(test_dormant_v91_account_padded)
 int main(void)
 {
     RUN_TEST(test_users_are_isolated);
+    RUN_TEST(test_extra_slots_only_sure_decoys_go);
 #if MW_USERS_MIN >= 3          // three accounts (not layout 4ab: two)
     RUN_TEST(test_add_user_rules);
 #else

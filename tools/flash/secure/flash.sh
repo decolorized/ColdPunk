@@ -159,6 +159,27 @@ to start over), and it lacks the newer one's fixes. Have the seed of every
 wallet on paper."
         fi
     fi
+    # 2026-11-28: the account slots, typed from the device as well (About
+    # shows "slots N" since this version; Enter: an older one, not shown).
+    if [ "$NEW_USERS" -gt 0 ]; then
+        printf 'Account slots on the device (Settings -> About, "slots N"; Enter: not shown): '
+        read -r RUN_USERS
+        case "$RUN_USERS" in
+            '') echo "Not compared: the device decides (it keeps every slot it cannot check)." ;;
+            *[!0-9]*) die "'$RUN_USERS' is not a number" ;;
+            *)
+                if [ "$NEW_USERS" -lt "$RUN_USERS" ]; then
+                    lay_confirm_code "DANGER: FEWER ACCOUNT SLOTS THAN IN THE FIRMWARE ON THE DEVICE: the
+device's firmware has $RUN_USERS account slots, this one $NEW_USERS. After the start
+the device deletes only slots it checks again and finds surely empty (its
+own decoy mark, an unused container). An account, or a slot it cannot
+check, is never deleted: the device then keeps more than $NEW_USERS slots and
+takes no new account until there are fewer."
+                elif [ "$NEW_USERS" -gt "$RUN_USERS" ]; then
+                    echo "Account slots: $RUN_USERS -> $NEW_USERS (decoys are added at the first start)."
+                fi ;;
+        esac
+    fi
 fi
 
 # ---- confirm ---------------------------------------------------------------------

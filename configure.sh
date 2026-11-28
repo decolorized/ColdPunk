@@ -389,9 +389,42 @@ if [ "${DET_USERS:-0}" -gt 0 ] && [ "$DET_USERS" -le "$umax" ]; then
 fi
 users=$(ask "Account slots" "$udef")
 case "$users" in ''|*[!0-9]*) die "account slots '$users': a number 1..$umax" ;; esac
+[ "$users" -ge 1 ] && [ "$users" -le "$umax" ] || die "account slots $users: layout $layout holds 1..$umax"
+# 2026-11-28: fewer slots than the firmware on the board has - said plainly
+# and asked; anything but YES keeps the count of the board (or the most
+# this layout holds).
 if [ "${DET_USERS:-0}" -gt 0 ] && [ "$users" -lt "$DET_USERS" ]; then
-    echo "WARNING: fewer slots than on the board ($DET_USERS -> $users): its decoys beyond $users are"
-    echo "         deleted (accounts stay); flash.sh asks for YES."
+    keep=$DET_USERS; [ "$keep" -le "$umax" ] || keep=$umax
+    echo
+    echo "WARNING: FEWER ACCOUNT SLOTS THAN IN THE FIRMWARE ON THE BOARD"
+    echo "   The board runs a firmware with $DET_USERS account slots; this one would have $users."
+    echo "   After the flash the device deletes only slots it checks again and finds"
+    echo "   surely empty (its own decoy mark, an unused container). An account, or a"
+    echo "   slot it cannot check, is never deleted: then the device keeps more slots"
+    echo "   than $users, and no new account fits until there are fewer."
+    echo "   If the board holds more than $users accounts, the extra ones keep working."
+    [ "$users" -le 3 ] && echo "   With $users slots a flash dump can show how many accounts there are."
+    if [ "$users" = "$keep" ]; then
+        echo "   Layout $layout holds at most $umax slots; flash.sh asks again (two codes)."
+    else
+        printf '   Type YES for %s slots (anything else: %s): ' "$users" "$keep"
+        read -r a
+    fi
+    if [ "$users" = "$keep" ]; then :
+    elif [ "$a" = YES ]; then
+        echo "   $users slots: flash.sh asks again (two codes)."
+    else
+        users=$keep
+        echo "   $users slots."
+    fi
+elif [ "${DET_USERS:-0}" = 0 ] && { [ "${DET_STATE:-}" = info ] || [ "${DET_STATE:-}" = noinfo ]; } &&
+     [ -n "${DET_CUR:-}" ]; then
+    ou=$(cp_users_max "$DET_CUR")
+    if [ "$users" -lt "$ou" ]; then
+        echo "WARNING: the firmware on the board does not record its slot count (it is older);"
+        echo "         for its table that is $ou slots, this one has $users. Only surely empty"
+        echo "         slots are deleted after the flash; accounts stay."
+    fi
 fi
 
 echo

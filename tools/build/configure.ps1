@@ -349,9 +349,36 @@ if ($det -and $det.users -gt 0 -and $det.users -le $umax) {
 $users = Ask 'Account slots' "$udef"
 $un = 0
 if (-not [int]::TryParse($users, [ref]$un)) { Fail "account slots '$users': a number 1..$umax" }
+if ($un -lt 1 -or $un -gt $umax) { Fail "account slots ${un}: layout $layout holds 1..$umax" }
+# 2026-11-28: fewer slots than the firmware on the board has - said plainly
+# and asked; anything but YES keeps the count of the board (or the most
+# this layout holds).
 if ($det -and $det.users -gt 0 -and $un -lt $det.users) {
-    Write-Host "WARNING: fewer slots than on the board ($($det.users) -> $un): its decoys beyond $un are"
-    Write-Host '         deleted (accounts stay); flash.bat asks for YES.'
+    $keep = [Math]::Min($det.users, $umax)
+    Write-Host ''
+    Write-Host 'WARNING: FEWER ACCOUNT SLOTS THAN IN THE FIRMWARE ON THE BOARD'
+    Write-Host "   The board runs a firmware with $($det.users) account slots; this one would have $un."
+    Write-Host '   After the flash the device deletes only slots it checks again and finds'
+    Write-Host '   surely empty (its own decoy mark, an unused container). An account, or a'
+    Write-Host '   slot it cannot check, is never deleted: then the device keeps more slots'
+    Write-Host "   than $un, and no new account fits until there are fewer."
+    Write-Host "   If the board holds more than $un accounts, the extra ones keep working."
+    if ($un -le 3) { Write-Host "   With $un slots a flash dump can show how many accounts there are." }
+    if ($un -eq $keep) {
+        Write-Host "   Layout $layout holds at most $umax slots; flash.bat asks again (two codes)."
+    } else {
+        $a = Read-Host "   Type YES for $un slots (anything else: $keep)"
+        if ($a -ceq 'YES') { Write-Host "   $un slots: flash.bat asks again (two codes)." }
+        else { $un = $keep; Write-Host "   $un slots." }
+    }
+    $users = "$un"
+} elseif ($det -and $det.users -eq 0 -and ($det.state -eq 'info' -or $det.state -eq 'noinfo') -and $det.cur) {
+    $ou = Users-Max $det.cur
+    if ($un -lt $ou) {
+        Write-Host 'WARNING: the firmware on the board does not record its slot count (it is older);'
+        Write-Host "         for its table that is $ou slots, this one has $un. Only surely empty"
+        Write-Host '         slots are deleted after the flash; accounts stay.'
+    }
 }
 
 Write-Host ''

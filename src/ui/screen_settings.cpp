@@ -1369,10 +1369,12 @@ void mw_screen_settings_run(void) {
             // secured board) and the layout this firmware is built for.
             mw_flash_info_t fi;
             mw_flash_info(&fi);
-            char fl[64];
+            // The account slots of this firmware (flash.sh/.bat ask for
+            // them on a secured board; not how many accounts there are).
+            char fl[80];
             snprintf(fl, sizeof(fl), TX(XSTR_FLASH_LINE), (unsigned)(fi.board_bytes >> 20),
                      mw_layout_self() ? mw_layout_self()->name : "?",
-                     fi.table ? fi.table->name : "?");
+                     fi.table ? fi.table->name : "?", (unsigned)MW_USERS_SLOTS);
             snprintf(body, sizeof(body),
                      "%s %s\ncommit %s\n%s\n%ux%u%s\n%s%s\n%s",
                      TX(XSTR_APP_NAME), MW_FIRMWARE_VERSION, MW_BUILD_COMMIT,

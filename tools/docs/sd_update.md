@@ -87,10 +87,22 @@ Secure Download Mode the ROM reads nothing, so there is no backup. The dump
 holds the wallets sealed with the chip's eFuse key: useless without the
 chip, but keep it like the device. A failed dump stops the flash.
 
-Fewer account slots are safe by construction: the firmware deletes only
-slots that carry the decoy mark of this chip's eFuse key (decoys_ensure in
-wallet_store.c), never an account. The scripts cannot count the accounts:
-that is exactly what the decoys hide.
+Fewer account slots (2026-11-28): configure says so plainly and asks YES
+(anything else keeps the board's number), flash.sh/.bat ask two codes, and
+secure/flash asks for the number shown on the device (Settings -> About,
+"slots N"; older firmware does not show it, Enter skips). A board whose
+firmware has no `users` byte gets a YES warning with the default of its
+table. The scripts cannot count the accounts: that is exactly what the
+decoys hide.
+
+After the start the firmware deletes only slots that are surely empty
+(`decoy_sure` in wallet_store.c, called right before every removal, never
+from the cache): the "u" file has a decoy size and the decoy mark of this
+chip's eFuse key, and the "c" file is missing or exactly the
+`MW_KI_STORE_STEP` random bytes a decoy gets. An unreadable file, a failed
+HMAC or a grown container: the slot stays. The device may then keep more
+slots than the firmware has and takes no new account until there are fewer;
+nothing is lost. Host test: `test_extra_slots_only_sure_decoys_go`.
 
 On the device the card update needs no confirmation code: every case that
 could lose data or stop the device is refused outright (another board,
@@ -125,8 +137,8 @@ key images of each, 1 means one account and no decoys. The build writes
 it defines nothing for any other layout, and up to 3 slots every slot can
 hold an account (`MW_USERS_MIN` = slots). The firmware info carries the
 number (`users`, the former reserved byte): the flash scripts show it and
-ask YES when it goes down (the firmware then deletes decoys only, accounts
-stay), and the device refuses a card file built for another number
+ask two codes when it goes down (the firmware then deletes surely empty
+decoys only, accounts stay), and the device refuses a card file built for another number
 (`MW_FW_OTHER_USERS`): that change only by cable.
 
 ## The scripts

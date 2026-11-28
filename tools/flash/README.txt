@@ -64,3 +64,7 @@ Checks before flashing (2026-11-28, tools/docs/sd_update.md)
   one slot are shown and need YES; a table change over the wallets is
   refused (allowed with YES when the storage is empty). Nothing of the
   wallets is copied to the computer.
+  Fewer account slots than the firmware on the board has: two codes.
+  After the start the firmware deletes only slots it checks again and
+  finds surely empty (its decoy mark, an unused container); an account or
+  a slot it cannot check is never deleted.

@@ -387,13 +387,23 @@ saf_judge() {
   * SECURITY EPOCH GOES BACK ($RUN_EPOCH -> $NEW_EPOCH): this firmware lacks
     security fixes of the one on the board."
         fi
-        # 2026-11-28: the account slots (0: an image from before).
+        # 2026-11-28: the account slots (0: an image from before). Fewer
+        # than the firmware on the board: two codes.
         if [ "$RUN_USERS" -gt 0 ] && [ "$NEW_USERS" -gt 0 ] && [ "$NEW_USERS" -lt "$RUN_USERS" ]; then
+            wd="$wd
+  * FEWER ACCOUNT SLOTS THAN IN THE FIRMWARE ON THE BOARD: the board's firmware
+    has $RUN_USERS account slots, this one $NEW_USERS. After the start the device
+    deletes only slots it checks again and finds surely empty (its own decoy
+    mark, an unused container). An account, or a slot it cannot check, is
+    never deleted: the device then keeps more than $NEW_USERS slots and takes no
+    new account until there are fewer. Accounts beyond $NEW_USERS keep working.$( [ "$NEW_USERS" -le 3 ] && echo "
+    With $NEW_USERS slots a flash dump can show how many accounts there are." || true)"
+        elif [ "$RUN_USERS" = 0 ] && [ "$NEW_USERS" -gt 0 ] && [ -n "${CUR:-}" ] &&
+             [ "$NEW_USERS" -lt "$(saf_users_old "$CUR")" ]; then
             w="$w
-  * FEWER ACCOUNT SLOTS: $RUN_USERS -> $NEW_USERS. The firmware deletes the decoy slots
-    beyond $NEW_USERS (only decoys: every account and its wallets stay). If the
-    board has more accounts than that, they keep working, but no new one
-    fits. With 1 slot a flash dump shows that there is one account."
+  * FEWER ACCOUNT SLOTS (probably): the board's firmware does not record its
+    slot count (it is older); for table $CUR that is $(saf_users_old "$CUR"), this one has
+    $NEW_USERS. Only surely empty slots are deleted after the start."
         elif [ "$RUN_USERS" -gt 0 ] && [ "$NEW_USERS" -gt "$RUN_USERS" ]; then
             echo "Account slots: $RUN_USERS -> $NEW_USERS (decoys are added at the first start)."
         fi
@@ -408,6 +418,10 @@ saf_judge() {
     SAF_W=$w; SAF_WD=$wd
     return 0
 }
+
+# saf_users_old TABLE: the account slots of a firmware from before the
+# users byte (the default of app_config.h for that table).
+saf_users_old() { case "$1" in 4ab) echo 2 ;; 4) echo 12 ;; *) echo 24 ;; esac; }
 
 # saf_warn: YES for the warnings of saf_judge, two codes for the dangerous
 # ones (nothing when there are none).

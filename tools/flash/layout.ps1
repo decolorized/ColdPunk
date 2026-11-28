@@ -274,6 +274,10 @@ function Running($cur) {
 
 # This folder against the board: prints both; returns @(warnings for YES,
 # dangers for two codes).
+# The account slots of a firmware from before the users byte (the default
+# of app_config.h for that table).
+function UsersOld([string]$t) { switch ($t) { '4ab' { 2 } '4' { 12 } default { 24 } } }
+
 function Judge($nw, $run, $cur) {
   $w = ''; $wd = ''
   $newOk = ($nw.n -eq 1 -and $nw.ok)
@@ -306,8 +310,12 @@ function Judge($nw, $run, $cur) {
     if ($nw.epoch -lt $ri.epoch) {
       $w += "`n  * SECURITY EPOCH GOES BACK ($($ri.epoch) -> $($nw.epoch)): this firmware lacks`n    security fixes of the one on the board."
     }
+    # Fewer account slots than the firmware on the board: two codes.
     if ($ri.users -gt 0 -and $nw.users -gt 0 -and $nw.users -lt $ri.users) {
-      $w += "`n  * FEWER ACCOUNT SLOTS: $($ri.users) -> $($nw.users). The firmware deletes the decoy slots`n    beyond $($nw.users) (only decoys: every account and its wallets stay). If the`n    board has more accounts than that, they keep working, but no new one`n    fits. With 1 slot a flash dump shows that there is one account."
+      $wd += "`n  * FEWER ACCOUNT SLOTS THAN IN THE FIRMWARE ON THE BOARD: the board's firmware`n    has $($ri.users) account slots, this one $($nw.users). After the start the device`n    deletes only slots it checks again and finds surely empty (its own decoy`n    mark, an unused container). An account, or a slot it cannot check, is`n    never deleted: the device then keeps more than $($nw.users) slots and takes no`n    new account until there are fewer. Accounts beyond $($nw.users) keep working."
+      if ($nw.users -le 3) { $wd += "`n    With $($nw.users) slots a flash dump can show how many accounts there are." }
+    } elseif ($ri.users -eq 0 -and $nw.users -gt 0 -and $cur.cur -and $nw.users -lt (UsersOld $cur.cur)) {
+      $w += "`n  * FEWER ACCOUNT SLOTS (probably): the board's firmware does not record its`n    slot count (it is older); for table $($cur.cur) that is $(UsersOld $cur.cur), this one has`n    $($nw.users). Only surely empty slots are deleted after the start."
     } elseif ($ri.users -gt 0 -and $nw.users -gt $ri.users) {
       Write-Host ("Account slots: {0} -> {1} (decoys are added at the first start)." -f $ri.users, $nw.users)
     }
@@ -476,6 +484,19 @@ switch ($Action) {
         if ($r -eq 0) { Fail "'$rv' is not a version like 0.3.7." }
         if ((VNum $nw.ver) -lt $r) {
           ConfirmCode ("DANGER: OLDER FIRMWARE: {0} -> {1}. An older firmware may not read`nthe wallets and settings the newer one wrote (it can refuse them or offer`nto start over), and it lacks the newer one's fixes. Have the seed of every`nwallet on paper." -f $rv, $nw.ver)
+        }
+      }
+      # 2026-11-28: the account slots, typed from the device as well (About
+      # shows "slots N" since this version; Enter: an older one, not shown).
+      if ($nw.users -gt 0) {
+        $ru = Read-Host 'Account slots on the device (Settings -> About, "slots N"; Enter: not shown)'
+        $rn = 0
+        if (-not $ru) { Write-Host 'Not compared: the device decides (it keeps every slot it cannot check).' }
+        elseif (-not [int]::TryParse($ru, [ref]$rn)) { Fail "'$ru' is not a number." }
+        elseif ($nw.users -lt $rn) {
+          ConfirmCode ("DANGER: FEWER ACCOUNT SLOTS THAN IN THE FIRMWARE ON THE DEVICE: the`ndevice's firmware has {0} account slots, this one {1}. After the start`nthe device deletes only slots it checks again and finds surely empty (its`nown decoy mark, an unused container). An account, or a slot it cannot`ncheck, is never deleted: the device then keeps more than {1} slots and`ntakes no new account until there are fewer." -f $rn, $nw.users)
+        } elseif ($nw.users -gt $rn) {
+          Write-Host ("Account slots: {0} -> {1} (decoys are added at the first start)." -f $rn, $nw.users)
         }
       }
     }

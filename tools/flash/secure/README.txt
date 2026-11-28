@@ -95,6 +95,8 @@ Checks before flashing (2026-11-28, tools/docs/sd_update.md)
   Download Mode): secure boot on, flash encryption on and a signing key
   digest not revoked, otherwise the encrypted images would not start -
   refused. The version on the device is typed (Settings -> About); an
-  older one needs YES. secure-first-flash reads the not yet secured board
+  older one needs two codes. So are the account slots ("slots N" on the
+  same page; Enter when an older firmware does not show them): fewer
+  slots than on the device need two codes. secure-first-flash reads the not yet secured board
   like flash.sh of a plain build (firmware, version, board, storage) before
   it burns anything.
