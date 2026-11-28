@@ -47,6 +47,7 @@
 #include "../wallet/wallet_store.h"
 #include "../wallet/ki_cache.h"
 #include "../wallet/secure_storage.h"
+#include "../wallet/flash_layout.h"
 #include "../wallet/session.h"
 #include "../crypto/random.h"
 #include "../crypto/memzero.h"
@@ -61,7 +62,7 @@ enum {
     SET_BACK = 0, SET_KB, SET_LAYOUT, SET_BRIGHT, SET_AUTOLOCK, SET_CALIB,
     SET_FORMAT, SET_LANG, SET_NET, SET_DEBUG, SET_PASSWORD, SET_ABOUT,
     SET_EFUSE, SET_RESET, SET_TOUCH_TEST, SET_USER_ADD, SET_USER_DELETE, SET_ACCOUNT,
-    SET_BALANCE, SET_LOCK_FLASH, SET_BOOT_ONLY, SET_GAME
+    SET_BALANCE, SET_LOCK_FLASH, SET_BOOT_ONLY, SET_GAME, SET_FW_CHECK, SET_PT_UPDATE
 };
 
 // The logged-in account's name, read on the crypto task before each build.
@@ -71,6 +72,8 @@ static char s_account[MW_ACCOUNT_NAME_LEN];
 static bool s_balance_on;
 static bool s_flash_locked;
 static bool s_boot_only;
+// 2026-11: the old single-slot partition table can be updated here.
+static bool s_pt_update;
 
 typedef struct {
     mw_page_t     page;
@@ -192,6 +195,9 @@ static void settings_build(void* arg) {
         s_balance_on ? TX(XSTR_ON) : TX(XSTR_OFF), SET_BALANCE);
 
     add(LV_SYMBOL_FILE,     TX(XSTR_SETTINGS_ABOUT), NULL, SET_ABOUT);
+    add(LV_SYMBOL_OK,       TX(XSTR_FW_CHECK), NULL, SET_FW_CHECK);
+    if (s_pt_update)
+        add(LV_SYMBOL_WARNING, TX(XSTR_PT_UPDATE), NULL, SET_PT_UPDATE);
 
     if (mw_secure_key_status() != MW_OK) {
         add(LV_SYMBOL_WARNING, TX(XSTR_EFUSE_PROVISION), NULL, SET_EFUSE);
@@ -823,8 +829,128 @@ static void efuse_lock_run(const efuse_lock_t* L) {
     mw_session_wipe_input();
 }
 
+// 2026-11: before the lock, warnings about what can never be fixed after it:
+// a build without the second firmware slot, a firmware built for less flash
+// than the board has, a partition table without the second slot.
+// false: cancelled.
+static bool lock_layout_ok(void) {
+    mw_flash_info_t f;
+    mw_flash_info(&f);
+    const unsigned board_mb = (unsigned)(f.board_bytes >> 20);
+    const mw_layout_t* self = mw_layout_self();
+    char msg[400];
+    if (!f.built_ab && self) {
+        const mw_layout_t* ab = mw_layout_find(self->mb, true);
+        snprintf(msg, sizeof(msg), TX(XSTR_JTAG_W_NOAB), self->name, ab ? ab->name : "16");
+        if (!mw_ui_confirm(TX(XSTR_JTAG_LOCK), msg, T(STR_NEXT), T(STR_CANCEL))) return false;
+    }
+    if (f.smaller_build) {
+        snprintf(msg, sizeof(msg), TX(XSTR_JTAG_W_SMALLFW), (unsigned)f.built_mb, board_mb,
+                 board_mb);
+        if (!mw_ui_confirm(TX(XSTR_JTAG_LOCK), msg, T(STR_NEXT), T(STR_CANCEL))) return false;
+    }
+    if (f.built_ab && !f.has_ota1)
+        return mw_ui_confirm(TX(XSTR_JTAG_LOCK), TX(XSTR_JTAG_W_PT), T(STR_NEXT), T(STR_CANCEL));
+    return true;
+}
+
+// 2026-11: Settings -> Firmware check: the image of every app slot against
+// its checksum and hash, and the ELF SHA-256 to compare with elf_sha256.txt
+// of the firmware folder.
+static void firmware_check(void) {
+    mw_ui_progress(TX(XSTR_FW_CHECK), 0, TX(XSTR_FW_CHECKING));
+    mw_fw_check_t c;
+    const mw_err_t e = mw_fw_check(&c);
+    mw_flash_info_t f;
+    mw_flash_info(&f);
+    mw_ui_progress_close();
+    if (e != MW_OK) {
+        mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e));
+        return;
+    }
+    char other[64];
+    if (c.other_state == MW_FW_SLOT_NONE)
+        snprintf(other, sizeof(other), "%s", TX(XSTR_FW_NOSLOT));
+    else
+        snprintf(other, sizeof(other), TX(XSTR_FW_OTHER), c.other,
+                 TX(c.other_state == MW_FW_SLOT_OK ? XSTR_FW_OK : XSTR_FW_EMPTY));
+    char body[480];
+    snprintf(body, sizeof(body), TX(XSTR_FW_CHECK_BODY), c.running,
+             TX(c.running_ok ? XSTR_FW_OK : XSTR_FW_BAD), other,
+             (unsigned)(f.board_bytes >> 20), mw_layout_self() ? mw_layout_self()->name : "?",
+             f.table ? f.table->name : "?", c.elf_sha, c.elf_sha + 16, c.elf_sha + 32,
+             c.elf_sha + 48);
+    mw_ui_message(TX(XSTR_FW_CHECK), body);
+}
+
+// 2026-11: the table on the flash (a known layout, typically 0.3.x = "8")
+// -> this build's own, on the device (flash_layout.h).
+// The warning depends on whether firmware updates are locked: unlocked, an
+// interrupted write is repaired with flash full by cable; locked, never.
+static void pt_update(void) {
+    const bool locked = mw_secure_flashing_locked();
+    if (lockout_note()) return;
+    {
+        mw_flash_info_t f;
+        mw_flash_info(&f);
+        char w1[320];
+        snprintf(w1, sizeof(w1), TX(XSTR_PT_W1), f.table ? f.table->name : "?",
+                 mw_layout_self() ? mw_layout_self()->name : "?");
+        if (!mw_ui_confirm(TX(XSTR_PT_UPDATE), w1, T(STR_NEXT), T(STR_CANCEL))) return;
+    }
+    if (!mw_ui_confirm(TX(XSTR_PT_UPDATE), TX(locked ? XSTR_PT_W_LOCKED : XSTR_PT_W_UNLOCKED),
+                       T(STR_NEXT), T(STR_CANCEL)))
+        return;
+    if (locked && !MW_PT_UPDATE_ON_LOCKED) {
+        mw_ui_message(TX(XSTR_PT_UPDATE), TX(XSTR_PT_LOCKED_OFF));
+        return;
+    }
+    const int batt = mw_battery_percent();
+    if (batt >= 0 && batt < 50 && !mw_usb_connected()) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), TX(XSTR_PT_LOW_BATT), batt);
+        mw_ui_message(TX(XSTR_PT_UPDATE), msg);
+        return;
+    }
+    if (!mw_ui_confirm(TX(XSTR_PT_UPDATE), TX(XSTR_PT_W_POWER), T(STR_NEXT), T(STR_CANCEL)))
+        return;
+    if (!mw_ui_confirm_code(TX(XSTR_PT_UPDATE),
+                            TX(locked ? XSTR_PT_W_LOCKED : XSTR_PT_W_UNLOCKED)))
+        return;
+    char pw[MW_DEVICE_PW_MAX + 1];
+    memset(pw, 0, sizeof(pw));
+    mw_err_t e = ask_password(TX(XSTR_PW_ENTER), pw, sizeof(pw));
+    if (e == MW_OK) {
+        mw_ui_progress(TX(XSTR_PT_UPDATE), 0, TX(XSTR_PW_STAGE_CHECK));
+        mw_flow_auth_progress_on(TX(XSTR_PT_UPDATE));
+        e = mw_device_auth_check(pw);
+        mw_flow_auth_progress_off();
+        mw_ui_progress_close();
+        if (e != MW_OK) show_auth_error(e);
+    }
+    mw_memzero(pw, sizeof(pw));
+    mw_session_wipe_input();
+    if (e != MW_OK) return;
+
+    mw_ui_progress(TX(XSTR_PT_UPDATE), 0, TX(XSTR_PT_WRITING));
+    MW_LOGE("settings", "partition table update (%s)", locked ? "locked device" : "unlocked");
+    e = mw_pt_update();
+    mw_ui_progress_close();
+    switch (e) {
+    case MW_OK:
+        mw_ui_message(T(STR_SUCCESS), TX(XSTR_PT_DONE));
+        mw_reboot();
+        break;
+    case MW_ERR_IO:       mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PT_TEST_FAIL)); break;
+    case MW_ERR_CHECKSUM: mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PT_RESTORED)); break;
+    case MW_ERR_FORMAT:   mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PT_BROKEN)); break;
+    default:              mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e)); break;
+    }
+}
+
 // Burning the eFuses that lock JTAG and the download modes (v0.3).
 static void lock_flashing(void) {
+    if (!mw_secure_flashing_locked() && !lock_layout_ok()) return;
     static const mw_xstr_id_t warn[] = { XSTR_JTAG_W1, XSTR_JTAG_W2, XSTR_JTAG_W3 };
     static const efuse_lock_t L = { XSTR_JTAG_LOCK, XSTR_JTAG_DONE, XSTR_JTAG_LOCKED,
                                     warn, 3, mw_secure_flashing_locked,
@@ -854,6 +980,7 @@ void mw_screen_settings_run(void) {
         s_balance_on = !(mw_wallet_store_opts() & MW_ACC_OPT_NO_BALANCE);
         s_flash_locked = mw_secure_flashing_locked();
         s_boot_only = s_flash_locked || mw_secure_boot_only_locked();
+        s_pt_update = mw_pt_update_available();
         const int32_t action = mw_ui_modal_call(settings_build, &s_set);
         bool dirty = false;
 
@@ -1041,7 +1168,7 @@ void mw_screen_settings_run(void) {
             break;
 
         case SET_ABOUT: {
-            char body[320];
+            char body[400];
             const mw_hal_caps_t* c = mw_hal_caps();
             // Secure boot: the signing key digest, to compare with
             // secure_boot_key_digest.txt before an update (flash.sh/.bat of
@@ -1049,17 +1176,33 @@ void mw_screen_settings_run(void) {
             char dg[65], sb[48] = "";
             if (mw_secure_boot_digest(dg))
                 snprintf(sb, sizeof(sb), "\nSB key %.8s...%.8s", dg, dg + 56);
+            // 2026-11: the real flash size (flash.bat asks for it on a
+            // secured board) and the layout this firmware is built for.
+            mw_flash_info_t fi;
+            mw_flash_info(&fi);
+            char fl[64];
+            snprintf(fl, sizeof(fl), TX(XSTR_FLASH_LINE), (unsigned)(fi.board_bytes >> 20),
+                     mw_layout_self() ? mw_layout_self()->name : "?",
+                     fi.table ? fi.table->name : "?");
             snprintf(body, sizeof(body),
-                     "%s %s\ncommit %s\n%s\n%ux%u%s%s\n%s",
+                     "%s %s\ncommit %s\n%s\n%ux%u%s\n%s%s\n%s",
                      TX(XSTR_APP_NAME), MW_FIRMWARE_VERSION, MW_BUILD_COMMIT,
                      c->board_name ? c->board_name : "",
                      (unsigned)c->width, (unsigned)c->height,
-                     c->monochrome ? " mono" : "", sb,
+                     c->monochrome ? " mono" : "", fl, sb,
                      (mw_secure_key_status() == MW_OK) ? ""
                                                        : TX(XSTR_EFUSE_MISSING));
             mw_ui_message(TX(XSTR_SETTINGS_ABOUT), body);
             break;
         }
+
+        case SET_FW_CHECK:
+            firmware_check();
+            break;
+
+        case SET_PT_UPDATE:
+            pt_update();
+            break;
 
         case SET_EFUSE:
             if (mw_secure_key_status() == MW_OK) {

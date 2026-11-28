@@ -6,7 +6,15 @@
 # which uses one too. Nothing is burned into eFuse; flashing it is as
 # reversible as a normal build.
 #
-#   ./build-idf-bootloader.sh [release|debug|hid]
+#   ./build-idf-bootloader.sh [release|debug|hid] [16|8ab|8|4ab|4]
+#
+# The flash layout (2026-11, docs/flash_layouts.md) is the last argument:
+#   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
+#   8             8 MB, one slot                 4ab  4 MB, two slots
+#   4             4 MB, one slot
+# e.g. "./build-idf-bootloader.sh release 8ab" or "./build-idf-bootloader.sh 8ab". The build checks that the
+# firmware fits the layout; the flash scripts of the result refuse a board
+# with another flash size and any table that would overwrite the wallets.
 #
 # Besides what build.sh downloads, this one fetches ESP-IDF 5.5.5 (2 GB),
 # a portable Python, the ESP-IDF compiler, cmake and ninja into toolchain/
@@ -15,9 +23,9 @@
 # flash.sh / flash.bat.
 set -eu
 cd "$(dirname "$0")"
-case "${1:-}" in -h|--help) sed -n '2,16p' "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,25p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
-cp_init build-idf-bootloader.sh "${1:-release}"
+cp_init build-idf-bootloader.sh "${1:-release}" "${2:-16}"
 
 cp_arduino_cli
 cp_esptool
@@ -36,8 +44,9 @@ cp "$BUILD/ColdPunk.ino.bin"            "$OUT/coldpunk.bin"
 cp "$ESPTOOL"                           "$OUT/esptool"
 cp "$ET_DIR/LICENSE"                    "$OUT/esptool-LICENSE.txt"
 cp tools/flash/flash.sh tools/flash/flash.bat tools/flash/README.txt "$OUT/"
+cp_layout_files
 chmod +x "$OUT/flash.sh" "$OUT/esptool"
-cp_sums "$OUT" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin
+cp_sums "$OUT" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1
 
 echo
 echo "Done: firmware/$NAME (bootloader: ESP-IDF $IDF_VERSION, no secure boot)"

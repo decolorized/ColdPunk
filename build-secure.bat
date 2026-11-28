@@ -2,7 +2,15 @@
 rem ColdPunk: firmware for a device with Secure Boot V2 and flash encryption
 rem (release mode). Needs the keys from make-keys.bat.
 rem
-rem   build-secure.bat [release|debug|hid]
+rem   build-secure.bat [release|debug|hid] [16|8ab|8|4ab|4]
+rem
+rem The flash layout (2026-11, docs\flash_layouts.md) is the last argument:
+rem   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
+rem   8             8 MB, one slot                 4ab  4 MB, two slots
+rem   4             4 MB, one slot
+rem e.g. "build-secure.bat release 8ab" or "build-secure.bat 8ab". The build checks that the
+rem firmware fits the layout; the flash scripts of the result refuse a board
+rem with another flash size and any table that would overwrite the wallets.
 rem
 rem Builds the firmware as build.bat does and a bootloader with ESP-IDF 5.5.5
 rem (secure boot + flash encryption, tools\bootloader\sdkconfig.secure), signs
@@ -27,7 +35,7 @@ echo %CMDCMDLINE% | findstr /i /c:" /c " >nul && set "PAUSE_AT_END=1"
 cd /d "%~dp0"
 set "ROOT=%CD%"
 set "LIB=%ROOT%\tools\build\lib.bat"
-call "%LIB%" :init build-secure.bat %1 || goto :fail
+call "%LIB%" :init build-secure.bat %1 %2 || goto :fail
 call "%LIB%" :keys_dir
 if not exist "%SB_KEY%" goto :nokeys
 if not exist "%FE_KEY%" goto :nokeys
@@ -37,7 +45,7 @@ call "%LIB%" :esptool || goto :fail
 call "%LIB%" :commit
 call "%LIB%" :board_version || goto :fail
 set "NAME=ColdPunk-%VERSION%-%BOARD%%SUFFIX%-secure"
-echo Building %NAME% (profile %PROFILE%)
+echo Building %NAME% (profile %PROFILE%, flash layout %LAYOUT%)
 call "%LIB%" :arduino_build || goto :fail
 call "%LIB%" :idf_bootloader secure || goto :fail
 
@@ -48,7 +56,7 @@ mkdir "%W%" || goto :fail
 rem ---- the app image, padded for the signature -------------------------------
 rem The same elf2image call as the Arduino recipe, plus --secure-pad-v2.
 rem Checked first without the padding: it must give exactly Arduino's image.
-set "IMG_ARGS=--chip esp32s3 elf2image --flash-mode dio --flash-freq 80m --flash-size 16MB --elf-sha256-offset 0xb0"
+set "IMG_ARGS=--chip esp32s3 elf2image --flash-mode dio --flash-freq 80m --flash-size %FLASH_MB%MB --elf-sha256-offset 0xb0"
 "%ESPTOOL%" %IMG_ARGS% -o "%W%\app_check.bin" "%BUILD%\ColdPunk.ino.elf" >nul || goto :fail
 fc /b "%W%\app_check.bin" "%BUILD%\ColdPunk.ino.bin" >nul || (
     echo The app image does not match the Arduino build ^(flash options changed? see IMG_ARGS^).
@@ -104,7 +112,8 @@ rem secure-first-flash records them in keys\devices.txt, flash.bat compares.
 call "%LIB%" :sha256 "%OUT%\first\bootloader.bin" || goto :fail
 > "%OUT%\bootloader_sha256.txt" echo %SHA%
 > "%OUT%\version.txt" echo %VERSION%
-call "%LIB%" :sums "%OUT%" first/bootloader.bin first/partitions.bin first/boot_app0.bin first/coldpunk.bin update/bootloader.bin update/partitions.bin update/boot_app0.bin update/coldpunk.bin || goto :fail
+call "%LIB%" :layout_files || goto :fail
+call "%LIB%" :sums "%OUT%" layout.txt layouts.txt layout.sh layout.ps1 first/bootloader.bin first/partitions.bin first/boot_app0.bin first/coldpunk.bin update/bootloader.bin update/partitions.bin update/boot_app0.bin update/coldpunk.bin || goto :fail
 
 call "%LIB%" :unmap
 echo.

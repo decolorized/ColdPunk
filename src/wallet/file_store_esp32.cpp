@@ -31,6 +31,20 @@
 // (mw_fstore_migration_lost()). The partition table is not touched beyond
 // its subtype (the partition is found by its label).
 //
+// 2026-11 (flash_layout.h, five layouts): the storage is mounted with
+// grow_on_mount, so a LittleFS of a smaller storage at the same address
+// (0.3.x on a 16 MB board after the partition table update) takes the
+// bigger partition. When the storage does not mount at all, the storage
+// areas of the other layouts are searched for the wallets (mounted read
+// only by hand, not through the partition table): a firmware for a smaller
+// flash ran here before. Found and movable: NVS "fsadopt" = that address,
+// this storage formatted, every file copied and read back against its CRC,
+// "fsadopted" = the address (that area is never taken again), the source
+// erased where no partition in use covers it, "fsadopt" removed. A cut
+// anywhere in between starts it over at the next start: the source is only
+// read until the copy is complete. Found but not movable (the areas
+// overlap, or more accounts than this build has): nothing is formatted.
+//
 // Flash writes disable the cache, so every caller runs on a task whose stack
 // is in internal RAM (the crypto task is created that way).
 #if defined(ARDUINO) && !defined(MW_HOST_BUILD)
@@ -40,6 +54,8 @@
 
 extern "C" {
 #include <esp_partition.h>
+#include <esp_flash.h>
+#include <esp_ota_ops.h>
 #include <esp_littlefs.h>
 #include <esp_rom_crc.h>
 #include <esp_vfs_fat.h>
@@ -50,6 +66,8 @@ extern "C" {
 }
 
 #include "file_store.h"
+#include "flash_layout.h"
+#include "../config/app_config.h"
 #include "../crypto/memzero.h"
 #include "../hal/log.h"
 
@@ -73,7 +91,12 @@ constexpr const char* kPartition = "storage";
 constexpr const char* kLfsBase   = "/lfs";
 constexpr const char* kFatBase   = "/ffat";
 constexpr const char* kMigKey    = "fsmig";
+constexpr const char* kAdoptKey  = "fsadopt";    // copy from that address running
+constexpr const char* kAdoptedKey = "fsadopted"; // copied from there (done)
+constexpr const char* kSrcBase   = "/lfsx";
 bool g_mig_lost;
+bool g_adopted;
+const char* g_foreign;
 
 enum backend_t { BK_NONE, BK_LFS, BK_FAT };
 backend_t g_bk = BK_NONE;
@@ -318,6 +341,11 @@ bool lfs_mount(void) {
     conf.base_path = kLfsBase;
     conf.partition = p;
     conf.format_if_mount_failed = 0;
+    // A smaller LittleFS at this address (the table grew the storage) takes
+    // the whole partition. ASSUMPTION: the core's esp_littlefs has
+    // grow_on_mount (littlefs >= 2.9); without it such a store does not
+    // mount and is not formatted (see mw_fstore_init).
+    conf.grow_on_mount = 1;
     return esp_vfs_littlefs_register(&conf) == ESP_OK;
 }
 
@@ -347,6 +375,234 @@ bool lfs_fresh(void) {
     g_bk = BK_LFS;
     idx_clear();
     return true;
+}
+
+// ---- the wallets of another layout (2026-11) -------------------------------
+// A storage area of another layout as a partition of its own, read only
+// (not in the partition table: esp_littlefs only reads through it).
+esp_partition_t g_src;
+
+bool src_mount(uint32_t off, uint32_t size) {
+    const esp_partition_t* own = part();
+    memset(&g_src, 0, sizeof g_src);
+    g_src.flash_chip = own->flash_chip;
+    g_src.type = ESP_PARTITION_TYPE_DATA;
+    g_src.subtype = own->subtype;
+    g_src.address = off;
+    g_src.size = size;
+    g_src.erase_size = own->erase_size;
+    snprintf(g_src.label, sizeof g_src.label, "oldstore");
+    g_src.encrypted = own->encrypted;
+    g_src.readonly = true;
+    esp_vfs_littlefs_conf_t conf;
+    memset(&conf, 0, sizeof conf);
+    conf.base_path = kSrcBase;
+    conf.partition = &g_src;
+    conf.format_if_mount_failed = 0;
+    conf.read_only = 1;
+    return esp_vfs_littlefs_register(&conf) == ESP_OK;
+}
+
+void src_unmount(void) {
+    if (esp_littlefs_partition_mounted(&g_src)) (void)esp_vfs_littlefs_unregister_partition(&g_src);
+}
+
+bool is_hex(const char* s, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        const char c = s[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+// The mounted source: how many account slot files ("u" + 24 hex), files,
+// bytes.
+bool src_scan(int* slots, int* files, uint64_t* bytes) {
+    *slots = 0; *files = 0; *bytes = 0;
+    DIR* d = opendir(kSrcBase);
+    if (!d) return false;
+    struct dirent* de;
+    while ((de = readdir(d)) != nullptr) {
+        const char* nm = de->d_name;
+        if (!nm || nm[0] == '.') continue;
+        char p[80];
+        snprintf(p, sizeof p, "%s/%s", kSrcBase, nm);
+        const long sz = fsize(p);
+        if (sz < 0) { closedir(d); return false; }
+        if (strlen(nm) == 25 && nm[0] == 'u' && is_hex(nm + 1, 24)) (*slots)++;
+        (*files)++;
+        *bytes += (uint64_t)sz;
+    }
+    closedir(d);
+    return true;
+}
+
+uint32_t file_crc(const char* path, long* len) {
+    FILE* f = fopen(path, "rb");
+    if (!f) { *len = -1; return 0; }
+    static uint8_t buf[4096];
+    uint32_t crc = 0;
+    long n = 0;
+    size_t r;
+    while ((r = fread(buf, 1, sizeof buf, f)) > 0) { crc = esp_rom_crc32_le(crc, buf, r); n += (long)r; }
+    const bool err = ferror(f) != 0;
+    fclose(f);
+    *len = err ? -1 : n;
+    return crc;
+}
+
+// Copies every file of the source into the (fresh, mounted) own store and
+// reads each back.
+bool src_copy(void) {
+    DIR* d = opendir(kSrcBase);
+    if (!d) return false;
+    static uint8_t buf[4096];
+    struct dirent* de;
+    bool ok = true;
+    while (ok && (de = readdir(d)) != nullptr) {
+        const char* nm = de->d_name;
+        if (!nm || nm[0] == '.' || strlen(nm) > MW_FSTORE_NAME_MAX + 4) continue;
+        char sp[80], dp[80];
+        snprintf(sp, sizeof sp, "%s/%s", kSrcBase, nm);
+        snprintf(dp, sizeof dp, "%s/%s", kLfsBase, nm);
+        FILE* in = fopen(sp, "rb");
+        FILE* out = in ? fopen(dp, "wb") : nullptr;
+        if (!in || !out) { if (in) fclose(in); ok = false; break; }
+        size_t r;
+        while (ok && (r = fread(buf, 1, sizeof buf, in)) > 0) ok = fwrite(buf, 1, r, out) == r;
+        if (ferror(in)) ok = false;
+        fclose(in);
+        if (fclose(out) != 0) ok = false;
+        long a = 0, b = 0;
+        if (ok) ok = file_crc(sp, &a) == file_crc(dp, &b) && a >= 0 && a == b;
+        if (!ok) MW_LOGE("fstore", "copy of '%s' failed", nm);
+    }
+    closedir(d);
+    mw_memzero(buf, sizeof buf);
+    return ok;
+}
+
+constexpr mw_err_t kNothing = MW_ERR_RANGE;       // adopt_search(): none found
+
+struct region_t { uint32_t off, size; const char* layout; };
+
+// The storage areas of the other layouts that lie within the chip and
+// above the running firmware's image, largest first.
+int src_regions(region_t* out, int max) {
+    const esp_partition_t* own = part();
+    uint32_t chip = 0;
+    if (esp_flash_get_physical_size(esp_flash_default_chip, &chip) != ESP_OK || chip == 0)
+        chip = esp_flash_default_chip->size;
+    const uint32_t fw_end = mw_fw_running_end();
+    int n = 0;
+    for (size_t i = 0; i < mw_layouts_n; i++) {
+        const mw_pt_part_t* s = mw_layout_part(&mw_layouts[i], "storage");
+        if (!s || s->offset == own->address) continue;    // own: grow_on_mount
+        if (s->offset + s->size > chip || s->offset < fw_end || fw_end == 0) continue;
+        bool dup = false;
+        for (int k = 0; k < n; k++) dup |= out[k].off == s->offset && out[k].size == s->size;
+        if (dup || n >= max) continue;
+        out[n++] = { s->offset, s->size, mw_layouts[i].name };
+    }
+    for (int a = 0; a < n; a++)                           // largest first
+        for (int b = a + 1; b < n; b++)
+            if (out[b].size > out[a].size) { region_t t = out[a]; out[a] = out[b]; out[b] = t; }
+    return n;
+}
+
+bool overlaps_own(uint32_t off, uint32_t size) {
+    const esp_partition_t* own = part();
+    return off < own->address + own->size && own->address < off + size;
+}
+
+// After the copy: the source erased (sealed wallets should not stay twice
+// on the flash) where no partition of the table covers it - inside the
+// running app partition IDF refuses the erase; that copy goes with the next
+// firmware written there.
+void src_erase(uint32_t off, uint32_t size) {
+    esp_partition_iterator_t it = esp_partition_find(ESP_PARTITION_TYPE_ANY,
+                                                     ESP_PARTITION_SUBTYPE_ANY, NULL);
+    for (; it; it = esp_partition_next(it)) {
+        const esp_partition_t* p = esp_partition_get(it);
+        if (p->type == ESP_PARTITION_TYPE_APP && p != esp_ota_get_running_partition()) continue;
+        if (off < p->address + p->size && p->address < off + size) {
+            esp_partition_iterator_release(it);
+            MW_LOGI("fstore", "old storage at 0x%x left in place (partition '%s')",
+                    (unsigned)off, p->label);
+            return;
+        }
+    }
+    const size_t step = 64u * 1024u;
+    for (uint32_t a = 0; a < size; a += step) {
+        const uint32_t n = size - a < step ? size - a : step;
+        if (esp_flash_erase_region(esp_flash_default_chip, off + a, n) != ESP_OK) return;
+        delay(1);
+    }
+    MW_LOGI("fstore", "old storage at 0x%x erased", (unsigned)off);
+}
+
+// Moves the wallets of the area at off. MW_OK: moved (own store mounted).
+mw_err_t adopt_from(const region_t& r) {
+    uint32_t off = r.off;
+    if (mw_store_blob_write(kAdoptKey, &off, sizeof off) != MW_OK) return MW_ERR_IO;
+    MW_LOGE("fstore", "moving the wallets of layout %s (0x%x) here", r.layout, (unsigned)r.off);
+    if (!lfs_fresh()) return MW_ERR_IO;
+    if (!src_copy()) return MW_ERR_IO;
+    lfs_unmount();                                         // all on the flash
+    g_bk = BK_NONE;
+    if (!lfs_mount()) return MW_ERR_IO;
+    g_bk = BK_LFS;
+    if (!idx_build()) return MW_ERR_IO;
+    src_unmount();
+    if (mw_store_blob_write(kAdoptedKey, &off, sizeof off) != MW_OK) return MW_ERR_IO;
+    src_erase(r.off, r.size);
+    (void)mw_store_blob_erase(kAdoptKey);
+    g_adopted = true;
+    MW_LOGI("fstore", "wallets moved: %u files", (unsigned)g_idx_n);
+    return MW_OK;
+}
+
+bool region_by_off(uint32_t off, region_t* out) {
+    region_t rs[MW_PT_MAX * 2];
+    const int n = src_regions(rs, (int)(sizeof rs / sizeof rs[0]));
+    for (int i = 0; i < n; i++) if (rs[i].off == off) { *out = rs[i]; return true; }
+    return false;
+}
+
+bool adopted_from(uint32_t off) {
+    uint32_t v = 0;
+    size_t len = 0;
+    return mw_store_blob_read(kAdoptedKey, &v, sizeof v, &len) == MW_OK && len == sizeof v &&
+           v == off;
+}
+
+// The storage did not mount: MW_OK moved; kNothing: nothing found;
+// MW_ERR_NOT_SUPPORTED found, not movable (g_foreign); MW_ERR_IO.
+mw_err_t adopt_search(void) {
+    region_t rs[MW_PT_MAX * 2];
+    const int n = src_regions(rs, (int)(sizeof rs / sizeof rs[0]));
+    for (int i = 0; i < n; i++) {
+        if (adopted_from(rs[i].off)) continue;              // moved once already
+        if (!src_mount(rs[i].off, rs[i].size)) continue;
+        int slots = 0, files = 0;
+        uint64_t bytes = 0;
+        const bool ok = src_scan(&slots, &files, &bytes);
+        if (!ok || slots == 0) { src_unmount(); continue; }  // not wallets
+        MW_LOGE("fstore", "wallets of layout %s found at 0x%x: %d slots, %d files, %u KiB",
+                rs[i].layout, (unsigned)rs[i].off, slots, files, (unsigned)(bytes / 1024u));
+        // Room: the files plus a 64 KiB margin a file plus LittleFS metadata.
+        const uint64_t room = (uint64_t)part()->size * 3u / 4u;
+        if (overlaps_own(rs[i].off, rs[i].size) || slots > MW_USERS_SLOTS || bytes > room) {
+            MW_LOGE("fstore", "they cannot be moved into this layout: nothing formatted");
+            src_unmount();
+            g_foreign = rs[i].layout;
+            return MW_ERR_NOT_SUPPORTED;
+        }
+        const mw_err_t e = adopt_from(rs[i]);
+        src_unmount();
+        return e;
+    }
+    return kNothing;
 }
 
 // ---- conversion through PSRAM -------------------------------------------
@@ -389,6 +645,8 @@ bool read_all(const char* name, uint8_t* dst, uint32_t size) {
 
 extern "C" void mw_fstore_set_progress(mw_fstore_progress_fn fn) { g_prog = fn; }
 extern "C" bool mw_fstore_migration_lost(void) { return g_mig_lost; }
+extern "C" bool mw_fstore_adopted(void) { return g_adopted; }
+extern "C" const char* mw_fstore_foreign(void) { return g_foreign; }
 
 extern "C" mw_err_t mw_fstore_init(void) {
     if (g_bk != BK_NONE) return MW_OK;
@@ -406,6 +664,34 @@ extern "C" mw_err_t mw_fstore_init(void) {
         (void)mw_store_blob_erase(kMigKey);
         return MW_OK;
     }
+    {
+        // A move of the wallets of another layout was cut: start it over
+        // (the source is untouched until the copy is complete), or only
+        // finish the erase of the source.
+        uint32_t off = 0;
+        size_t len = 0;
+        if (mw_store_blob_read(kAdoptKey, &off, sizeof off, &len) == MW_OK && len == sizeof off) {
+            region_t r;
+            if (!region_by_off(off, &r)) {
+                MW_LOGE("fstore", "interrupted move from 0x%x: area unknown", (unsigned)off);
+                return MW_ERR_IO;
+            }
+            if (adopted_from(off)) {
+                src_erase(r.off, r.size);
+                (void)mw_store_blob_erase(kAdoptKey);
+            } else {
+                if (!src_mount(r.off, r.size)) {
+                    MW_LOGE("fstore", "interrupted move: the source does not mount");
+                    return MW_ERR_IO;
+                }
+                const mw_err_t e = adopt_from(r);
+                src_unmount();
+                if (e != MW_OK) return e;
+                MW_LOGI("fstore", "LittleFS mounted");
+                return MW_OK;
+            }
+        }
+    }
     if (lfs_mount()) {
         g_bk = BK_LFS;
         if (!idx_build()) {
@@ -422,10 +708,22 @@ extern "C" mw_err_t mw_fstore_init(void) {
         // record the partition holds the users' wallets - never format it
         // behind their back (a factory reset does that).
         // Only a definite "no record" counts as a fresh board.
+        // 2026-11: first the storage areas of the other layouts (a firmware
+        // for a smaller flash ran on this board before).
+        const mw_err_t a = adopt_search();
+        if (a == MW_OK) {
+            MW_LOGI("fstore", "LittleFS mounted");
+            return MW_OK;
+        }
         const bool has_record = mw_store_blob_exists("devauth") != 0;
-        if (has_record || !lfs_fresh()) {
+        // Wallets elsewhere that cannot be moved, or an area that did not
+        // read: never format. A firmware for a smaller flash than the board
+        // does not get here (ColdPunk.ino stops before).
+        const bool foreign = a != kNothing;
+        if (has_record || foreign || !lfs_fresh()) {
             MW_LOGE("fstore", "storage mount failed (partition '%s')%s", kPartition,
-                    has_record ? "; not formatted: it holds the wallets" : "");
+                    has_record ? "; not formatted: it holds the wallets"
+                    : foreign  ? "; not formatted: wallets of another layout" : "");
             return MW_ERR_IO;
         }
     }

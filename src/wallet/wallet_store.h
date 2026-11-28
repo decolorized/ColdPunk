@@ -126,6 +126,17 @@ uint8_t  mw_wallet_pp_state(uint32_t id);
 #define MW_PP_KDF_HW_STEPS 8
 mw_err_t mw_wallet_open_pp(uint32_t id, const char* passphrase,
                            mw_account_keys_t* keys_out);
+// 2026-11: an opened passphrase wallet is remembered until the device locks:
+// its private spend key in RAM only (a few wallets; nothing is written).
+// Opening the wallet again goes straight to the passphrase wallet; "Close
+// Wallet" of the passphrase session forgets it (back to the wallet without a
+// passphrase). Wiped by mw_wallet_store_close() - every lock, logout, user
+// switch - and by mw_wallet_delete().
+#define MW_PP_RAM_SLOTS 4
+mw_err_t mw_wallet_pp_ram_set(uint32_t id, const mw_account_keys_t* pp_keys);
+bool     mw_wallet_pp_ram_get(uint32_t id, mw_account_keys_t* keys_out);
+void     mw_wallet_pp_ram_forget(uint32_t id);       // 0: all
+
 // Progress of mw_wallet_open_pp() (permille), NULL to stop.
 typedef void (*mw_wallet_pp_progress_fn)(int permille, void* ctx);
 void     mw_wallet_pp_set_progress(mw_wallet_pp_progress_fn fn, void* ctx);

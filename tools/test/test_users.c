@@ -690,6 +690,131 @@ MW_TEST(test_cache_growth_keeps_reserve)
     mw_memzero(&k, sizeof k);
 }
 
+// 2026-11: the room estimate, "nearly full" and the RAM fallback: a save the
+// storage cannot take leaves the cache working in RAM.
+MW_TEST(test_cache_room_and_ram_fallback)
+{
+    mw_account_keys_t k;
+    mw_ki_entry_t e;
+    mw_ki_room_t r;
+    fresh();
+    CHECK_EQ_INT(mw_device_auth_set("first-password"), MW_OK);
+    const uint32_t id = make_wallet("Alpha", 0x11, NULL);
+    CHECK_EQ_INT(mw_wallet_load_keys(id, "", &k), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
+    memset(&e, 0, sizeof e);
+    for (uint32_t i = 0; i < 100; i++) {
+        e.out_pub.b[0] = (uint8_t)i; e.out_pub.b[1] = (uint8_t)(i >> 8);
+        CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    }
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    CHECK(!mw_ki_cache_ram_only());
+    CHECK_EQ_INT(mw_ki_store_room(&r), MW_OK);
+    CHECK_EQ_INT((int)r.container, (int)MW_KI_STORE_STEP);
+    CHECK(!r.full && !r.low);
+    CHECK(r.more > 10000u);                               // 64 MiB "free" on the host
+    CHECK_EQ_INT((int)r.reserve, (int)MW_KI_STORE_RESERVE);
+
+    // Room for one more 64 KiB step only (a container of two steps).
+    mw_host_fstore_set_free(MW_KI_STORE_RESERVE + 2 * MW_KI_STORE_STEP);
+    CHECK_EQ_INT(mw_ki_store_room(&r), MW_OK);
+    CHECK_EQ_INT((int)r.limit, (int)(2 * MW_KI_STORE_STEP));
+    const uint32_t more = r.more;
+    CHECK(more > MW_KI_LOW_LEFT + 20u && more < 600u);
+    if (more <= MW_KI_LOW_LEFT + 20u || more >= 600u) { mw_ki_cache_close(); return; }
+    CHECK(!r.low);
+    // Filled up to fewer than MW_KI_LOW_LEFT: "nearly full".
+    uint32_t n = 100;
+    for (; n < 100 + more - MW_KI_LOW_LEFT + 10u; n++) {
+        e.out_pub.b[0] = (uint8_t)n; e.out_pub.b[1] = (uint8_t)(n >> 8);
+        CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    }
+    CHECK_EQ_INT(mw_ki_store_room(&r), MW_OK);
+    CHECK(r.low && !r.full);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    CHECK(mw_ki_store_size() <= 2 * MW_KI_STORE_STEP);
+    // Over the limit: the save fails, the cache keeps working in RAM.
+    for (; n < 100 + more + 50u; n++) {
+        e.out_pub.b[0] = (uint8_t)n; e.out_pub.b[1] = (uint8_t)(n >> 8);
+        CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    }
+    CHECK_EQ_INT(mw_ki_store_room(&r), MW_OK);
+    CHECK(r.full && r.low);
+    CHECK_EQ_INT((int)r.more, 0);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_ERR_TOO_MANY);
+    CHECK(mw_ki_cache_ram_only());
+    CHECK(mw_ki_cache_dirty());
+    {
+        mw_pubkey_t last;
+        memset(&last, 0, sizeof last);
+        last.b[0] = (uint8_t)(n - 1); last.b[1] = (uint8_t)((n - 1) >> 8);
+        CHECK(mw_ki_cache_find_pub(&last) != NULL);       // usable for signing now
+    }
+    CHECK_EQ_INT((int)mw_ki_cache_count(), (int)n);
+    // Space again (another wallet deleted, say): the next save writes it all.
+    mw_host_fstore_set_free((size_t)64 * 1024 * 1024);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    CHECK(!mw_ki_cache_ram_only());
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
+    CHECK_EQ_INT((int)mw_ki_cache_count(), (int)n);
+    CHECK(!mw_ki_cache_ram_only());
+    // What a full storage kept in RAM only is gone after the close.
+    mw_host_fstore_set_free(MW_KI_STORE_RESERVE);
+    e.out_pub.b[0] = 0xEE; e.out_pub.b[1] = 0xEE; e.out_pub.b[2] = 0xEE;
+    CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    for (uint32_t i = 0; i < 400; i++) {                  // past the current step
+        e.out_pub.b[3] = (uint8_t)i; e.out_pub.b[4] = (uint8_t)(i >> 8);
+        CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    }
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_ERR_TOO_MANY);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
+    CHECK_EQ_INT((int)mw_ki_cache_count(), (int)n);
+    CHECK(!mw_ki_cache_rolled_back());
+    mw_ki_cache_close();
+    mw_host_fstore_set_free((size_t)64 * 1024 * 1024);
+    mw_memzero(&k, sizeof k);
+}
+
+// 2026-11: the reserve follows the largest container of another slot, so a
+// growing account never leaves another one unable to rewrite its container.
+MW_TEST(test_cache_reserve_follows_other_containers)
+{
+    static uint8_t big[320 * 1024];
+    mw_account_keys_t k;
+    mw_ki_entry_t e;
+    mw_ki_room_t r;
+    fresh();
+    CHECK_EQ_INT(mw_device_auth_set("first-password"), MW_OK);
+    const uint32_t id = make_wallet("Alpha", 0x11, NULL);
+    CHECK_EQ_INT(mw_wallet_load_keys(id, "", &k), MW_OK);
+    // Another slot's container of 320 KiB (as if another account grew).
+    const char* other = "c0123456789abcdef01234567";
+    memset(big, 0x5A, sizeof big);
+    CHECK_EQ_INT(mw_fstore_write(other, big, sizeof big), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
+    CHECK_EQ_INT(mw_ki_store_room(&r), MW_OK);
+    CHECK_EQ_INT((int)r.reserve, (int)(sizeof big + MW_KI_DIR_MARGIN));
+    // With the fixed reserve this would grow; with the other container's
+    // size kept free it must not.
+    mw_host_fstore_set_free(MW_KI_STORE_RESERVE + 2 * MW_KI_STORE_STEP);
+    memset(&e, 0, sizeof e);
+    for (uint32_t i = 0; i < 400; i++) {
+        e.out_pub.b[0] = (uint8_t)i; e.out_pub.b[1] = (uint8_t)(i >> 8);
+        CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    }
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_ERR_TOO_MANY);
+    CHECK(mw_ki_cache_ram_only());
+    // The other container gone: the same save goes through.
+    CHECK_EQ_INT(mw_fstore_remove(other), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    CHECK_EQ_INT((int)mw_ki_store_size(), (int)(2 * MW_KI_STORE_STEP));
+    mw_ki_cache_close();
+    mw_host_fstore_set_free((size_t)64 * 1024 * 1024);
+    mw_memzero(&k, sizeof k);
+}
+
 // Review v9.2 3a: an account still in the v9.1 format that does not log in
 // after the update looks like every other slot once anyone has logged in,
 // and converts fine when it does log in.
@@ -727,7 +852,11 @@ MW_TEST(test_dormant_v91_account_padded)
 int main(void)
 {
     RUN_TEST(test_users_are_isolated);
+#if MW_USERS_MIN >= 3          // three accounts (not layout 4ab: two)
     RUN_TEST(test_add_user_rules);
+#else
+    printf("  skip test_add_user_rules (MW_USERS_MIN %d)\n", MW_USERS_MIN);
+#endif
     RUN_TEST(test_account_fields_survive_rekey);
     RUN_TEST(test_user_limit);
     RUN_TEST(test_delete_other_user);
@@ -741,12 +870,18 @@ int main(void)
     RUN_TEST(test_directory_bak_recovered);
     RUN_TEST(test_first_user_change_leftover);
     RUN_TEST(test_guessing_between_logins_slows_down);
+#if MW_USERS_MIN >= 3          // three accounts (not layout 4ab: two)
     RUN_TEST(test_account_names);
+#else
+    printf("  skip test_account_names (MW_USERS_MIN %d)\n", MW_USERS_MIN);
+#endif
     RUN_TEST(test_v91_format_converted);
     RUN_TEST(test_passphrase_hint);
     RUN_TEST(test_add_account_keeps_session_state);
     RUN_TEST(test_cache_growth_keeps_reserve);
     RUN_TEST(test_dormant_v91_account_padded);
+    RUN_TEST(test_cache_room_and_ram_fallback);
+    RUN_TEST(test_cache_reserve_follows_other_containers);
     mw_host_store_reset();
     return mw_test_summary();
 }

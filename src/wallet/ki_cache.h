@@ -35,7 +35,29 @@ extern "C" {
 #define MW_KI_STORE_STEP  (64u * 1024u)
 // Free space a growing container leaves on the storage partition, so that
 // every account's directory and container can still be rewritten.
+// 2026-11: layout 4ab (448 KB storage, two accounts) keeps 128 KB: still more
+// than one 64 KB container and a directory being rewritten.
+#ifndef MW_KI_STORE_RESERVE
+#if defined(MW_FLASH_MB) && MW_FLASH_MB == 4 && defined(MW_FLASH_AB) && MW_FLASH_AB
+#define MW_KI_STORE_RESERVE (128u * 1024u)
+#else
 #define MW_KI_STORE_RESERVE (192u * 1024u)
+#endif
+#endif
+
+// 2026-11: on top of the largest container of ANOTHER account: room for
+// rewriting a directory and the file system's own blocks. The free space is
+// shared, so one account may grow far beyond the others (asymmetric), but
+// never so far that another account's container could not be rewritten:
+// the reserve kept is max(MW_KI_STORE_RESERVE, largest other + this).
+#ifndef MW_KI_DIR_MARGIN
+#define MW_KI_DIR_MARGIN  (32u * 1024u)
+#endif
+// 2026-11: "storage nearly full" once fewer key images than this still fit
+// (~70 KB; on 4ab, ~1000 key images in all, that is about 70 % used).
+#ifndef MW_KI_LOW_LEFT
+#define MW_KI_LOW_LEFT    300u
+#endif
 
 #define MW_KI_F_EXPORTED  0x01   // produced by a key image export
 #define MW_KI_F_SPENT     0x02   // an input of a transaction this device signed
@@ -243,6 +265,25 @@ mw_err_t mw_ki_store_remove(void);
 mw_err_t mw_ki_store_move(const uint8_t old_key[32], const uint8_t new_key[32]);
 // Size of the container file (0: none).
 size_t   mw_ki_store_size(void);
+
+// 2026-11: room for key images in the account's container, with the open
+// cache as the next save would write it.
+typedef struct {
+    size_t   container;   // size of the file now (0: none)
+    size_t   need;        // bytes the next save writes (before the 64 KiB steps)
+    size_t   limit;       // largest size the container may have now
+    size_t   reserve;     // free space kept for the other accounts
+    uint32_t more;        // key images that still fit (estimate)
+    bool     full;        // the next save cannot be written (MW_ERR_TOO_MANY)
+    bool     low;         // more < MW_KI_LOW_LEFT
+} mw_ki_room_t;
+mw_err_t mw_ki_store_room(mw_ki_room_t* out);
+// 2026-11, the fallback when the storage is full: the last save of the open
+// cache failed with MW_ERR_TOO_MANY. The cache keeps working in RAM (lookups,
+// signing), but what was added since the last good save is gone when the
+// wallet closes, the device locks or the power goes: the next session needs
+// the outputs export again. Cleared by a save that succeeds.
+bool     mw_ki_cache_ram_only(void);
 
 // Imports the per-wallet cache files of older firmware for `wallet_id` into
 // the container and removes them (and their NVS generations).

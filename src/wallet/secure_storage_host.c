@@ -644,6 +644,8 @@ mw_err_t mw_fstore_migrate_prepare(mw_fstore_mig_info_t* info)
 mw_err_t mw_fstore_migrate_commit(void) { return MW_ERR_NOT_SUPPORTED; }
 void     mw_fstore_migrate_abort(void) {}
 bool     mw_fstore_migration_lost(void) { return false; }
+bool     mw_fstore_adopted(void) { return false; }
+const char* mw_fstore_foreign(void) { return NULL; }
 void     mw_fstore_set_progress(mw_fstore_progress_fn fn) { (void)fn; }
 
 // A value that changes with the file: inode, size and modification time

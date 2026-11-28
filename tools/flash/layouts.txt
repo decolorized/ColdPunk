@@ -1,0 +1,9 @@
+# The five ColdPunk flash layouts (src/wallet/flash_layouts.c; the host test
+# tools/test/test_flash_layouts.c checks that this file agrees with it).
+# Read by layout.sh / layout.ps1 of the flash scripts.
+# name  flash_mb  ab  app0_off  app0_size  app1_off  app1_size  storage_off  storage_size
+16      16        1   0x10000   0x400000   0xC00000  0x400000   0x410000     0x7F0000
+8ab     8         1   0x10000   0x200000   0x210000  0x200000   0x410000     0x3E0000
+8       8         0   0x10000   0x400000   -         -          0x410000     0x3E0000
+4ab     4         1   0x10000   0x1C0000   0x1D0000  0x1C0000   0x390000     0x070000
+4       4         0   0x10000   0x200000   -         -          0x210000     0x1F0000

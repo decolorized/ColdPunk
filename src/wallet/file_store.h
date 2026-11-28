@@ -57,6 +57,17 @@ mw_err_t mw_fstore_migrate_prepare(mw_fstore_mig_info_t* info);
 mw_err_t mw_fstore_migrate_commit(void);
 void     mw_fstore_migrate_abort(void);
 bool     mw_fstore_migration_lost(void);
+
+// 2026-11, another flash layout (flash_layout.h). When the storage does not
+// mount, the storage areas of the other layouts are searched (read only) for
+// the wallets: a firmware for a smaller flash was used on this board before.
+// Found, and they fit here: copied into this storage (NVS "fsadopt" while it
+// runs; an interrupted copy starts over at the next start, the source stays
+// untouched) - mw_fstore_adopted(). Found but they cannot be moved (the two
+// areas overlap, or too many accounts for this build): nothing is formatted,
+// the store stays unavailable - mw_fstore_foreign() names that layout.
+bool        mw_fstore_adopted(void);
+const char* mw_fstore_foreign(void);     // NULL: none
 // Progress of prepare() (0..400) and commit() (450..1000).
 typedef void (*mw_fstore_progress_fn)(int permille);
 void     mw_fstore_set_progress(mw_fstore_progress_fn fn);

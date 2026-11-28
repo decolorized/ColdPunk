@@ -22,17 +22,33 @@ IDF_NINJA=1.12.1
 
 die() { echo "$SCRIPT: $*" >&2; exit 1; }
 
-# cp_init SCRIPT [release|debug|hid]: ROOT, TC, PROFILE, SUFFIX, host packages.
+# cp_init SCRIPT [release|debug|hid] [16|8ab|8|4ab|4]: ROOT, TC, PROFILE,
+# SUFFIX, the flash layout (LAYOUT, FLASH_MB, AB, PT_CSV; 2026-11,
+# docs/flash_layouts.md), host packages. The kind may be left out:
+# "build.sh 8ab" is "build.sh release 8ab".
 cp_init() {
     SCRIPT=$1
     ROOT=$(pwd)
     TC="$ROOT/toolchain"
-    case "${2:-release}" in
+    kind=${2:-release}; LAYOUT=${3:-16}
+    case "$kind" in 16|8ab|8|4ab|4) LAYOUT=$kind; kind=release ;; esac
+    case "$kind" in
         release) PROFILE=coldpunk;       SUFFIX="" ;;
         debug)   PROFILE=coldpunk-debug; SUFFIX="-debug" ;;
         hid)     PROFILE=coldpunk-hid;   SUFFIX="-hid" ;;
-        *) die "unknown build '$2' (release, debug or hid)" ;;
+        *) die "unknown build '$kind' (release, debug or hid)" ;;
     esac
+    # The layout: profile suffix, partition table, flash size, A/B.
+    case "$LAYOUT" in
+        16)  VSUF="";        PT_CSV=partitions.csv;        FLASH_MB=16; AB=1 ;;
+        8ab) VSUF="-8mb-ab"; PT_CSV=partitions-8mb-ab.csv; FLASH_MB=8;  AB=1 ;;
+        8)   VSUF="-8mb";    PT_CSV=partitions-8mb.csv;    FLASH_MB=8;  AB=0 ;;
+        4ab) VSUF="-4mb-ab"; PT_CSV=partitions-4mb-ab.csv; FLASH_MB=4;  AB=1 ;;
+        4)   VSUF="-4mb";    PT_CSV=partitions-4mb.csv;    FLASH_MB=4;  AB=0 ;;
+        *) die "unknown flash layout '$LAYOUT' (16, 8ab, 8, 4ab or 4)" ;;
+    esac
+    PROFILE="$PROFILE$VSUF"; SUFFIX="$SUFFIX$VSUF"
+    [ "$AB" = 1 ] || echo "NOTE: layout $LAYOUT has ONE firmware slot: no safe update (SD card), and once locked never a safe update by cable either. ${FLASH_MB}ab is the A/B layout for $FLASH_MB MB."
     # arduino-cli wants the sketch folder named after the .ino file.
     [ "$(basename "$ROOT")" = "ColdPunk" ] ||
         die "the project folder must be named ColdPunk (it is $(basename "$ROOT"))"
@@ -134,10 +150,29 @@ cp_board_version() {
 }
 
 # Builds the sketch; BUILD: the folder with ColdPunk.ino.{bin,elf,...}.
+# Then checks that the build took the layout's partition table and that the
+# firmware fits its app0 (and app1).
 cp_arduino_build() {
     BUILD="$TC/build/$PROFILE"
     "$CLI" --config-file "$CFG" compile --profile "$PROFILE" \
         --build-path "$BUILD" --warnings default "$ROOT"
+    cmp -s "$BUILD/partitions.csv" "$ROOT/$PT_CSV" ||
+        die "the build did not take $PT_CSV as its partition table (sketch.yaml profile $PROFILE)"
+    a0=$(awk -F, '$1 ~ /^app0/ { gsub(/[ \t]/, "", $5); print $5 }' "$ROOT/$PT_CSV")
+    [ -n "$a0" ] || die "no app0 in $PT_CSV"
+    fw=$(wc -c < "$BUILD/ColdPunk.ino.bin" | tr -d ' ')
+    [ "$fw" -le $((a0)) ] ||
+        die "the firmware ($fw bytes) does not fit app0 of layout $LAYOUT ($((a0)) bytes)"
+    echo "Layout $LAYOUT: the firmware takes $fw of $((a0)) bytes of app0 ($((fw * 100 / a0))%)."
+}
+
+# cp_layout_files: layout.txt (this folder's layout), elf_sha256.txt (what
+# Settings -> Firmware check shows) and the layout checks of the flash
+# scripts into OUT.
+cp_layout_files() {
+    printf 'LAYOUT=%s\nFLASH_MB=%s\nAB=%s\n' "$LAYOUT" "$FLASH_MB" "$AB" > "$OUT/layout.txt"
+    sha256 "$BUILD/ColdPunk.ino.elf" > "$OUT/elf_sha256.txt"
+    cp tools/flash/layouts.txt tools/flash/layout.sh tools/flash/layout.ps1 "$OUT/"
 }
 
 # ---- ESP-IDF, only for its bootloader ------------------------------------------
@@ -203,7 +238,13 @@ cp_idf_bootloader() {
     rm -rf "$proj"; mkdir -p "$TC/bootloader"; cp -R "$ROOT/tools/bootloader" "$proj"
     defaults="$proj/sdkconfig.defaults"
     [ "$1" = secure ] && defaults="$defaults;$proj/sdkconfig.secure"
-    out="$TC/bootloader/$1"
+    # The flash size in the bootloader's header: the layout's (2026-11).
+    if [ "$FLASH_MB" != 16 ]; then
+        printf '# CONFIG_ESPTOOLPY_FLASHSIZE_16MB is not set\nCONFIG_ESPTOOLPY_FLASHSIZE_%sMB=y\n' \
+            "$FLASH_MB" > "$proj/sdkconfig.flash"
+        defaults="$defaults;$proj/sdkconfig.flash"
+    fi
+    out="$TC/bootloader/$1-${FLASH_MB}mb"
     rm -rf "$out"
     echo "Building the ESP-IDF $IDF_VERSION bootloader ($1)"
     PATH="$IDF_PATHS:$IDF_PYTHON_ENV_PATH/bin:$PATH" \

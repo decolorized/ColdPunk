@@ -201,6 +201,9 @@ void setup() {
     }
 
     // ---- 4. persistent state --------------------------------------------
+    // Firmware for less flash than the board has: stops here, before the
+    // settings, the storage or anything else is read or written.
+    mw_shell_flash_check();
     if (mw_settings_load(&g_settings) != MW_OK) {
         g_settings.keyboard      = mw_settings_default_keyboard();
         g_settings.kb_layout     = KB_LAYOUT_QWERTY;

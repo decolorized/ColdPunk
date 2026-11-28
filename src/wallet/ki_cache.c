@@ -96,6 +96,7 @@ static struct {
     uint32_t       count;
     uint32_t       cap;          // entries allocated in e
     bool           dirty;
+    bool           ram_only;     // 2026-11: the last save found the storage full
     mw_ki_entry_t* e;
     mw_ki_tx_t*    tx;           // MW_KI_TX_MAX when allocated
     uint32_t       ntx;
@@ -457,6 +458,24 @@ static bool copy_sec(const uint8_t* sec, uint32_t id, uint8_t variant, uint8_t k
     return true;
 }
 
+// 2026-11: the free space a growing container `self` leaves: enough to
+// rewrite the largest container of another slot (written to a temporary
+// name first, so it needs its whole size) plus a directory.
+#define KS_LIST_MAX (MW_USER_FILES_MAX + 16)
+static size_t store_reserve(const char* self)
+{
+    static char names[KS_LIST_MAX][MW_FSTORE_NAME_MAX + 1];   // off the stack
+    size_t big = 0;
+    const int n = mw_fstore_list("c", names, KS_LIST_MAX);
+    for (int i = 0; i < n && i < KS_LIST_MAX; i++) {
+        size_t len = 0;
+        if (strlen(names[i]) != 1u + MW_SLOT_HEX || strcmp(names[i], self) == 0) continue;
+        if (mw_fstore_size(names[i], &len) == MW_OK && len > big) big = len;
+    }
+    const size_t r = big + MW_KI_DIR_MARGIN;
+    return r > MW_KI_STORE_RESERVE ? r : MW_KI_STORE_RESERVE;
+}
+
 // Writes a container: the sections of `old` except those `skip` names, then
 // the open cache when `add`.
 static mw_err_t store_write_x(const char* name, const store_t* old, skip_t skip, bool add,
@@ -474,12 +493,13 @@ static mw_err_t store_write_x(const char* name, const store_t* old, skip_t skip,
     const size_t size = file_size_for(payload);
     const size_t pl = size - KS_SEAL_HDR;
     {
-        // Growing must leave MW_KI_STORE_RESERVE free, so that the other
-        // accounts' directories and containers can always be rewritten.
+        // Growing must leave the reserve free, so that the other accounts'
+        // directories and containers can always be rewritten (2026-11: at
+        // least MW_KI_STORE_RESERVE, more when another container is large).
         size_t cur = 0, avail = 0;
         if (mw_fstore_size(name, &cur) != MW_OK) cur = 0;
         if (size > cur && mw_fstore_free_bytes(&avail) == MW_OK &&
-            avail < size + MW_KI_STORE_RESERVE) {
+            avail < size + store_reserve(name)) {
             MW_LOGE("kicache", "storage full: the key image cache cannot grow to %u KiB",
                     (unsigned)(size / 1024u));
             return MW_ERR_TOO_MANY;
@@ -619,6 +639,47 @@ mw_err_t mw_ki_store_move(const uint8_t old_key[32], const uint8_t new_key[32])
     e = mw_ki_store_create_gen(0);           // an empty one when nothing was moved
     if (e == MW_OK && mw_fstore_size(from, &len) == MW_OK) e = mw_fstore_remove(from);
     return e;
+}
+
+mw_err_t mw_ki_store_room(mw_ki_room_t* out)
+{
+    char name[MW_FSTORE_NAME_MAX + 1];
+    store_t s;
+    size_t avail = 0;
+    if (!out) return MW_ERR_INVALID_ARG;
+    memset(out, 0, sizeof *out);
+    mw_ki_store_file_name(name, sizeof name);
+    if (!name[0]) return MW_ERR_NOT_SUPPORTED;
+    if (mw_fstore_size(name, &out->container) != MW_OK) out->container = 0;
+    mw_err_t e = mw_fstore_free_bytes(&avail);
+    if (e != MW_OK) return e;
+    // What the next save writes: the other sections as they are, this
+    // wallet's from RAM (as store_update_x() would).
+    e = store_read(name, &s);
+    if (e == MW_ERR_MEMORY || e == MW_ERR_IO) return e;
+    if (e != MW_OK || s.gen < mw_wallet_store_ki_gen()) store_free(&s);
+    copy_ctx_t m = { NULL, KS_HDR, 0, { g.wallet_id, g.variant, g.open }, true, false };
+    (void)store_walk(&s, copy_sec, &m);
+    store_free(&s);
+    size_t payload = m.off - KS_HDR;
+    if (g.open && g.count) payload += KS_SEC_HDR + (size_t)g.count * KI_ENTRY5;
+    if (g.open && g.ntx) payload += KS_SEC_HDR + (size_t)g.ntx * TX_ENTRY;
+    out->need = KS_SEAL_HDR + KS_HDR + payload;
+    out->reserve = store_reserve(name);
+    // store_write_x(): a size above the current one needs size + reserve free.
+    size_t lim = avail > out->reserve ? (avail - out->reserve) / MW_KI_STORE_STEP * MW_KI_STORE_STEP
+                                      : 0;
+    if (lim < out->container) lim = out->container;
+    out->limit = lim;
+    out->full = file_size_for(payload) > lim;
+    if (!out->full) {
+        size_t left = lim - out->need;
+        if (!(g.open && g.count)) left = left > KS_SEC_HDR ? left - KS_SEC_HDR : 0;
+        const size_t k = left / KI_ENTRY5;
+        out->more = k > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)k;
+    }
+    out->low = out->more < MW_KI_LOW_LEFT;
+    return MW_OK;
 }
 
 size_t mw_ki_store_size(void)
@@ -1213,6 +1274,7 @@ void mw_ki_cache_mark_spent(const mw_keyimage_t* image)
 }
 
 bool mw_ki_cache_dirty(void) { return g.open && g.dirty; }
+bool mw_ki_cache_ram_only(void) { return g.open && g.ram_only; }
 
 mw_err_t mw_ki_cache_save(void)
 {
@@ -1220,7 +1282,14 @@ mw_err_t mw_ki_cache_save(void)
     if (!g.dirty) return MW_OK;
     skip_t mine = { g.wallet_id, g.variant, true };
     mw_err_t e = store_update(mine, true);
-    if (e == MW_OK) { g.dirty = false; g.rolled_back = false; }
+    if (e == MW_OK) { g.dirty = false; g.rolled_back = false; g.ram_only = false; }
+    else if (e == MW_ERR_TOO_MANY) {
+        // 2026-11: the fallback - everything stays in RAM for this session.
+        if (!g.ram_only)
+            MW_LOGE("kicache", "storage full: %u key images kept in RAM only until the "
+                    "wallet closes", (unsigned)g.count);
+        g.ram_only = true;
+    }
     return e;
 }
 

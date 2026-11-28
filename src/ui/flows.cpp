@@ -61,7 +61,9 @@
 #include "../hal/display_drivers.h"
 #include "../wallet/device_auth.h"
 #include "../wallet/file_store.h"
+#include "../wallet/flash_layout.h"
 #include "../wallet/ki_cache.h"
+#include "../wallet/secure_storage.h"
 #include "../wallet/session.h"
 #include "../wallet/wallet_ops.h"
 #include "../wallet/wallet_store.h"
@@ -1110,11 +1112,37 @@ static void ki_growth_warning(void) {
     (void)mw_wallet_store_set_ki_warned(steps);
 }
 
+// 2026-11: "nearly full", once per open wallet; at the open also "full"
+// (the next sync will only be kept in RAM).
+static bool s_ki_low_warned;
+static void ki_low_warning(bool at_open) {
+    mw_ki_room_t r;
+    if (s_ki_low_warned || mw_ki_store_room(&r) != MW_OK) return;
+    MW_LOGI("kicache", "storage: container %u KiB, may grow to %u KiB, ~%u more key images",
+            (unsigned)(r.container / 1024u), (unsigned)(r.limit / 1024u), (unsigned)r.more);
+    if (!r.low) return;
+    s_ki_low_warned = true;
+    if (at_open && r.more == 0) {
+        mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_FULL_OPEN));
+        return;
+    }
+    char msg[400];
+    snprintf(msg, sizeof(msg), TX(XSTR_KI_LOW), (unsigned)r.more);
+    mw_ui_message(TX(XSTR_KI_LOW_TITLE), msg);
+}
+
 static void cache_full_warning(void) {
     ki_growth_warning();
-    if (mw_ops_cache_save_error() != MW_OK) {
+    if (mw_ki_cache_ram_only()) {
+        // 2026-11, the fallback: the storage is full, the cache lives on in
+        // RAM for this session (signing works, nothing survives the close).
+        s_ki_low_warned = true;
+        mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_RAM_MODE));
+    } else if (mw_ops_cache_save_error() != MW_OK) {
         mw_ui_message(T(STR_ERR_GENERIC), TX(mw_ops_cache_save_error() == MW_ERR_TOO_MANY
                                                  ? XSTR_KI_STORAGE_FULL : XSTR_KI_SAVE_FAIL));
+    } else {
+        ki_low_warning(false);
     }
     const uint32_t lost = mw_ops_cache_overflow();
     if (!lost) return;
@@ -2227,11 +2255,14 @@ static void edit_pp_hint(uint32_t id) {
 
 static bool open_wallet_pp(uint32_t id, mw_account_keys_t* keys);
 
-// The open wallet. Returns true when the user opened its passphrase wallet
+// The open wallet. Returns WH_PP when the user opened its passphrase wallet
 // ("Open passphrase"): `keys` then holds that wallet and the caller opens it
-// as variant 1; false when the wallet was closed.
-static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
-    bool reopen_pp = false;
+// as variant 1; WH_BASE (2026-11) after "Close Wallet" of a passphrase
+// session: the caller opens the wallet without a passphrase; WH_CLOSED when
+// the wallet was closed.
+enum { WH_CLOSED = 0, WH_PP, WH_BASE };
+static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
+    bool reopen_pp = false, reopen_base = false;
     const wallet_entry_t* w = mw_wallet_get(id);
     memset(&s_open, 0, sizeof(s_open));
     s_open.open = true;
@@ -2251,6 +2282,8 @@ static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
     } else if (mw_ki_cache_rolled_back()) {
         mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_KI_ROLLBACK));
     }
+    s_ki_low_warned = false;
+    if (ke == MW_OK) ki_low_warning(true);
     // Leftovers from before the wallet was open are not for this wallet.
     for (int k = 0; k < MW_FILE_KIND_COUNT; ++k) mw_link_inbox_clear((mw_file_kind_id_t)k);
     (void)mw_link_request_take();
@@ -2259,7 +2292,8 @@ static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             s_open.name, (unsigned)mw_ki_cache_count());
 
     enum { WA_ADDR = 0, WA_ADDR_QR, WA_BALANCE, WA_VK, WA_VK_QR, WA_QR, WA_SD, WA_SD_VK,
-           WA_OPEN_PP, WA_RENAME, WA_PP_HINT, WA_NETWORK, WA_CHECK_SEED, WA_DELETE, WA_COUNT };
+           WA_OPEN_PP, WA_PP_CLOSE, WA_RENAME, WA_PP_HINT, WA_NETWORK,
+           WA_CHECK_SEED, WA_DELETE, WA_COUNT };
     // SD card files only on boards with a card slot.
     const bool with_sd = mw_hal_caps()->has_sd;
     int focus = 0;
@@ -2274,12 +2308,13 @@ static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         const char* all_items[WA_COUNT] = {
             TX(XSTR_WL_ADDR_TEXT), TX(XSTR_WL_ADDR_QR), TX(XSTR_WL_BALANCE), TX(XSTR_WL_VK_TEXT),
             TX(XSTR_WL_VK_QR), TX(XSTR_WL_QR), TX(XSTR_WL_SD), TX(XSTR_WL_SD_VK), TX(XSTR_WL_OPEN_PP),
-            TX(XSTR_WL_RENAME), TX(XSTR_PP_HINT), net_item, TX(XSTR_CHECK_SEED),
+            TX(XSTR_WL_PP_CLOSE), TX(XSTR_WL_RENAME), TX(XSTR_PP_HINT), net_item, TX(XSTR_CHECK_SEED),
             T(STR_WALLET_DELETE)
         };
         const char* all_icons[WA_COUNT] = {
             LV_SYMBOL_HOME, LV_SYMBOL_IMAGE, LV_SYMBOL_LIST, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_IMAGE,
-            LV_SYMBOL_IMAGE, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD, LV_SYMBOL_EDIT,
+            LV_SYMBOL_IMAGE, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD,
+            LV_SYMBOL_CLOSE, LV_SYMBOL_EDIT,
             LV_SYMBOL_KEYBOARD, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_TRASH
         };
         const wallet_entry_t* we = mw_wallet_get(id);
@@ -2303,6 +2338,8 @@ static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             // one exists), only from the session without a passphrase; the
             // hint can be set on every wallet too.
             if (a == WA_OPEN_PP && variant != 0) continue;
+            // 2026-11: "Close Wallet" only in a passphrase session.
+            if (a == WA_PP_CLOSE && variant == 0) continue;
             if (a == WA_CHECK_SEED && !has_seed) continue;
             if (a == WA_BALANCE && !balance_on) continue;
             items[shown]  = all_items[a];
@@ -2312,12 +2349,14 @@ static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             shown++;
         }
         // The passphrase mark only inside a passphrase session.
-        char sub[96];
-        snprintf(sub, sizeof(sub), "%s%s%s%s",
+        char sub[192];
+        snprintf(sub, sizeof(sub), "%s%s%s%s%s%s",
                  variant ? TX(XSTR_WL_VARIANT_PP) : "",
                  keys->view_only ? (variant ? " / view-only" : "view-only") : "",
                  (variant || keys->view_only) ? "\n" : "",
-                 mw_link_is_up() ? TX(XSTR_WL_READY) : TX(XSTR_WL_NO_LINK));
+                 mw_link_is_up() ? TX(XSTR_WL_READY) : TX(XSTR_WL_NO_LINK),
+                 mw_ki_cache_ram_only() ? "\n" : "",
+                 mw_ki_cache_ram_only() ? TX(XSTR_WL_RAM_MODE) : "");
 
         mw_menu_t m;
         memset(&m, 0, sizeof(m));
@@ -2329,13 +2368,22 @@ static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         m.count = shown;
         m.initial = focus;
         m.back = true;
-        m.back_label = TX(XSTR_WL_CLOSE);
+        // 2026-11: a passphrase session stays remembered until the device
+        // locks: Back only goes to the list, "Close Wallet" forgets it.
+        m.back_label = variant ? T(STR_BACK) : TX(XSTR_WL_CLOSE);
         m.wake = true;
         m.wake_seq = seq;
         m.with_status = true;
         const int r = mw_ui_menu_run(&m);
         if (r == MW_MENU_WAKE) continue;
-        if (r == MW_MENU_BACK) break;
+        if (r == MW_MENU_BACK) {
+            // 2026-11: key images that only RAM holds go with the close.
+            if (mw_ki_cache_ram_only() && mw_ki_cache_dirty() && !lock_requested() &&
+                !mw_ui_confirm(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_RAM_CLOSE_ASK),
+                               TX(XSTR_WL_CLOSE), T(STR_CANCEL)))
+                continue;
+            break;
+        }
         focus = r;
         switch ((r >= 0 && r < shown) ? action[r] : -1) {
         case WA_ADDR:    show_address_text(keys); break;
@@ -2355,6 +2403,12 @@ static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             mw_memzero(&pk, sizeof(pk));
             break;
         }
+        case WA_PP_CLOSE:
+            // Forgets the passphrase; the wallet without it opens.
+            mw_wallet_pp_ram_forget(id);
+            MW_LOGI("wallet", "passphrase session closed: back to the wallet without it");
+            reopen_base = true;
+            break;
         case WA_RENAME:  rename_wallet(id); break;
         case WA_PP_HINT: edit_pp_hint(id); break;
         case WA_BALANCE: wallet_balance(id); break;
@@ -2365,19 +2419,23 @@ static bool wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             break;
         default: break;
         }
-        if (reopen_pp) break;
+        if (reopen_pp || reopen_base) break;
     }
     if (mw_ki_cache_dirty()) {
         mw_ui_progress(s_open.name, 1000, TX(XSTR_SAVING));
-        (void)mw_ki_cache_save();
+        const mw_err_t se = mw_ki_cache_save();
         mw_ui_progress_close();
+        // 2026-11: the RAM-only key images are gone now.
+        if (se == MW_ERR_TOO_MANY && !lock_requested())
+            mw_ui_message(TX(XSTR_KI_RAM_TITLE), TX(XSTR_KI_RAM_CLOSE));
     }
 closed:
     mw_ki_cache_close();
     memset(&s_open, 0, sizeof(s_open));
     link_state(lock_requested() ? MW_LINK_STATE_LOCKED : MW_LINK_STATE_MENU);
     MW_LOGI("wallet", "wallet closed");
-    return reopen_pp && !lock_requested();
+    if (lock_requested()) return WH_CLOSED;
+    return reopen_pp ? WH_PP : reopen_base ? WH_BASE : WH_CLOSED;
 }
 
 // Opens a wallet: always the wallet without a passphrase (0.3.5) - nothing
@@ -2390,6 +2448,14 @@ static bool open_wallet(uint32_t id, mw_account_keys_t* keys, uint8_t* variant) 
         return false;
     }
     *variant = 0;
+    // 2026-11: a passphrase wallet opened since the last lock opens again.
+    mw_account_keys_t pk;
+    if (mw_wallet_pp_ram_get(id, &pk)) {
+        *keys = pk;
+        *variant = 1;
+        MW_LOGI("wallet", "passphrase wallet remembered until the lock: opened");
+    }
+    mw_memzero(&pk, sizeof(pk));
     return true;
 }
 
@@ -2397,6 +2463,11 @@ static bool open_wallet(uint32_t id, mw_account_keys_t* keys, uint8_t* variant) 
 // MW_PP_KDF_ROUNDS) and the same "wrong passphrase" for every wallet; only
 // the right passphrase of a wallet that has one opens its passphrase wallet.
 static bool open_wallet_pp(uint32_t id, mw_account_keys_t* keys) {
+    // 2026-11: remembered until the device locks: no question.
+    if (mw_wallet_pp_ram_get(id, keys)) {
+        MW_LOGI("wallet", "passphrase wallet opened from RAM (remembered until the lock)");
+        return true;
+    }
     const wallet_entry_t* w = mw_wallet_get(id);
     char name[WALLET_NAME_LEN];
     char pass[MW_PASSPHRASE_MAX];
@@ -2431,6 +2502,8 @@ static bool open_wallet_pp(uint32_t id, mw_account_keys_t* keys) {
         ui_err(e);
         return false;
     }
+    // 2026-11: remembered until the device locks ("Close Wallet" forgets it).
+    (void)mw_wallet_pp_ram_set(id, keys);
     return true;
 }
 
@@ -2490,7 +2563,16 @@ static void wallets_menu(void) {
                 mw_wallet_set_active(ids[r]);
                 // "Open passphrase" closes the session and opens the
                 // passphrase wallet of the same record.
-                while (wallet_home(ids[r], &keys, variant)) variant = 1;
+                for (;;) {
+                    const int wh = wallet_home(ids[r], &keys, variant);
+                    if (wh == WH_PP) { variant = 1; continue; }
+                    if (wh != WH_BASE) break;
+                    // 2026-11: "Close Wallet" of a passphrase session.
+                    bool verified = false;
+                    const mw_err_t oe = mw_wallet_open(ids[r], "", &keys, &verified);
+                    if (oe != MW_OK) { ui_err(oe); break; }
+                    variant = 0;
+                }
                 // 0.3.6: back on the wallet just closed (the menu clamps
                 // the row when it was deleted).
             }
@@ -2672,6 +2754,28 @@ static void convert_storage(void) {
     }
 }
 
+// Layout names as the build scripts take them ("16", "8ab", ...) and the
+// board's size: "build.bat release 8ab".
+extern "C" void mw_shell_flash_check(void) {
+#ifndef MW_FLASH_ALLOW_SMALLER
+#define MW_FLASH_ALLOW_SMALLER 0
+#endif
+    mw_flash_info_t fi;
+    mw_flash_info(&fi);
+    if (!fi.smaller_build || MW_FLASH_ALLOW_SMALLER) return;
+    const unsigned board_mb = (unsigned)(fi.board_bytes >> 20);
+    MW_LOGE("boot", "firmware for %u MB on a %u MB board: stopped, nothing touched",
+            (unsigned)fi.built_mb, board_mb);
+    char msg[400];
+    snprintf(msg, sizeof(msg), TX(XSTR_FLASH_SMALLER), (unsigned)fi.built_mb, board_mb,
+             board_mb >= 16 ? "16" : board_mb >= 8 ? "8ab" : "4ab");
+    mw_ui_message(TX(XSTR_FLASH_SMALLER_TITLE), msg);
+    for (;;) {                               // until the right firmware is flashed
+        mw_ui_tick();
+        mw_delay_ms(50);
+    }
+}
+
 extern "C" void mw_shell_run(void) {
     const mw_ops_alloc_t a = { ops_alloc, ops_free };
     mw_ops_set_allocator(&a);
@@ -2684,6 +2788,12 @@ extern "C" void mw_shell_run(void) {
     mw_device_auth_set_wipe_hook(mw_shell_wipe_device);
     mw_device_auth_wipe_check();
     if (mw_fstore_migration_lost()) mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_FS_LOST));
+    if (mw_fstore_adopted()) mw_ui_message(TX(XSTR_FS_ADOPT_TITLE), TX(XSTR_FS_ADOPTED));
+    if (mw_fstore_foreign()) {
+        char msg[400];
+        snprintf(msg, sizeof(msg), TX(XSTR_FS_FOREIGN), mw_fstore_foreign(), mw_fstore_foreign());
+        mw_ui_message(TX(XSTR_FS_ADOPT_TITLE), msg);
+    }
     if (mw_fstore_on_fat()) convert_storage();
     mw_fstore_set_progress(NULL);
 

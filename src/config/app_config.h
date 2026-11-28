@@ -11,8 +11,25 @@
 // only sees its own wallets; nothing shows how many exist (security.md §4a).
 // The device holds MW_USERS_SLOTS slots; how many accounts it takes is
 // MW_USERS_MIN..MW_USERS_SLOTS, fixed per chip by its eFuse key.
-#define MW_USERS_MIN             16
-#define MW_USERS_SLOTS           24
+// 2026-11: per flash layout (flash_layout.h; the build profile sets
+// MW_FLASH_MB / MW_FLASH_AB): a slot takes about 84 KB of the storage
+// (docs/flash_layouts.md), the 4 MB storages hold fewer of them
+// (4ab: two accounts, each with up to MAX_WALLETS seeds).
+#ifndef MW_USERS_SLOTS
+#  if defined(MW_FLASH_MB) && MW_FLASH_MB == 4 && (!defined(MW_FLASH_AB) || MW_FLASH_AB)
+#    define MW_USERS_MIN         2
+#    define MW_USERS_SLOTS       2
+#  elif defined(MW_FLASH_MB) && MW_FLASH_MB == 4
+#    define MW_USERS_MIN         8
+#    define MW_USERS_SLOTS       12
+#  else
+#    define MW_USERS_MIN         16
+#    define MW_USERS_SLOTS       24
+#  endif
+#endif
+#ifndef MW_USERS_MIN
+#define MW_USERS_MIN             (MW_USERS_SLOTS * 2 / 3)
+#endif
 #define MW_USERS_MAX             MW_USERS_SLOTS
 #define WALLET_NAME_LEN          32
 

@@ -6,7 +6,10 @@ Files
   partitions.bin   0x8000    partition table (partitions.csv)
   boot_app0.bin    0xe000    selects the app partition
   coldpunk.bin     0x10000   the wallet firmware
-  SHA256SUMS.txt   checksums of the four images (checked before flashing)
+  SHA256SUMS.txt   checksums of the images and layout files (checked before flashing)
+  layout.txt       the flash layout of this folder (16, 8ab, 8, 4ab or 4)
+  layouts.txt      the five layouts; layout.sh / layout.ps1 check the board
+  elf_sha256.txt   what Settings -> Firmware check shows after flashing
   esptool(.exe)    Espressif's flashing tool, for the OS the build ran on
   flash.bat        flashing on Windows
   flash.sh         flashing on Linux / macOS
@@ -27,6 +30,14 @@ The wallets are kept
   settings, password record) and the storage partition are not touched,
   exactly as with an upload from the Arduino IDE. Do not flash a "merged"
   16 MB image or run "erase-flash": that wipes the wallets.
+
+Flash size and partition table (2026-11, tools/docs/flash_layouts.md)
+  Before writing, the scripts read the board's flash size and the partition
+  table on it. A firmware for another flash size is refused (a bigger one
+  would not start; a smaller one would stop at the start), and so is a
+  table that would put the storage or the firmware over the wallets. Any
+  other change of the table is shown and needs YES. Build the layout that
+  fits the board: build.bat release 8ab (or 16, 8, 4ab, 4).
 
 Without the bundled esptool (e.g. a folder built on another OS), install
 esptool v5 (pip install esptool); the scripts use it from PATH.

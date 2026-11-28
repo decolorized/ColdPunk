@@ -589,6 +589,7 @@ mw_err_t mw_wallet_store_init(void)
 
 void mw_wallet_store_close(void)
 {
+    mw_wallet_pp_ram_forget(0);          // 2026-11: remembered until the lock
     mw_memzero(&g_store, sizeof g_store);
     mw_memzero(g_dir_other, sizeof g_dir_other);
     g_dir_flags = 0;
@@ -863,6 +864,49 @@ static mw_err_t pp_rec_open(uint32_t id, const char* passphrase,
     mw_memzero(key, sizeof key);
     if (e != MW_OK) mw_memzero(keys_out, sizeof *keys_out);
     return e;
+}
+
+// ---- 2026-11: the passphrase wallet remembered until the lock (RAM) --------
+static struct {
+    uint32_t id;                 // 0: free
+    uint8_t  spend[32];
+} g_pp_ram[MW_PP_RAM_SLOTS];
+
+mw_err_t mw_wallet_pp_ram_set(uint32_t id, const mw_account_keys_t* pp_keys)
+{
+    if (!id || !pp_keys || pp_keys->view_only) return MW_ERR_INVALID_ARG;
+    int slot = -1;
+    for (int i = 0; i < MW_PP_RAM_SLOTS; i++)
+        if (g_pp_ram[i].id == id) slot = i;
+    for (int i = 0; i < MW_PP_RAM_SLOTS && slot < 0; i++)
+        if (g_pp_ram[i].id == 0) slot = i;
+    if (slot < 0) {                                    // full: the oldest goes
+        memmove(&g_pp_ram[0], &g_pp_ram[1], sizeof g_pp_ram[0] * (MW_PP_RAM_SLOTS - 1));
+        slot = MW_PP_RAM_SLOTS - 1;
+    }
+    g_pp_ram[slot].id = id;
+    memcpy(g_pp_ram[slot].spend, pp_keys->sec.spend.b, 32);
+    return MW_OK;
+}
+
+bool mw_wallet_pp_ram_get(uint32_t id, mw_account_keys_t* keys_out)
+{
+    if (!id || !keys_out) return false;
+    for (int i = 0; i < MW_PP_RAM_SLOTS; i++) {
+        if (g_pp_ram[i].id != id) continue;
+        // As pp_rec_open(): the view key follows from the spend key.
+        mw_keys_from_legacy_seed(g_pp_ram[i].spend, keys_out);
+        if (mw_keys_derive_public(keys_out) == MW_OK) return true;
+        mw_memzero(keys_out, sizeof *keys_out);
+        return false;
+    }
+    return false;
+}
+
+void mw_wallet_pp_ram_forget(uint32_t id)
+{
+    for (int i = 0; i < MW_PP_RAM_SLOTS; i++)
+        if (id == 0 || g_pp_ram[i].id == id) mw_memzero(&g_pp_ram[i], sizeof g_pp_ram[i]);
 }
 
 // `pp_pass` and `pp_keys`: the passphrase and its wallet (both or neither).
@@ -1301,6 +1345,7 @@ mw_err_t mw_wallet_delete(uint32_t id)
     idx = find_index(id);
     if (idx < 0) return MW_ERR_INVALID_ARG;
     w = &g_store.wallets[idx];
+    mw_wallet_pp_ram_forget(id);
 
     // Pass 1 and 2: random. Pass 3: zeros. Each one is committed to storage.
     // Fields are scrubbed individually rather than with one memset over the

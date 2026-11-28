@@ -9,24 +9,32 @@
 #   ./build.sh debug      core log at Info level ("coldpunk-debug")
 #   ./build.sh hid        HID only, no serial transport ("coldpunk-hid")
 #
+# The flash layout (2026-11, docs/flash_layouts.md) is the last argument:
+#   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
+#   8             8 MB, one slot                 4ab  4 MB, two slots
+#   4             4 MB, one slot
+# e.g. "./build.sh release 8ab" or "./build.sh 8ab". The build checks that the
+# firmware fits the layout; the flash scripts of the result refuse a board
+# with another flash size and any table that would overwrite the wallets.
+#
 # The board is the one selected in board_config.h. The result goes to
-# firmware/ColdPunk-<version>-<board>[-debug|-hid]/: the images, esptool and
+# firmware/ColdPunk-<version>-<board>[-debug|-hid][-8mb-ab|...]/: the images, esptool and
 # flash.sh / flash.bat, which flash the board without touching the wallets.
 #
 # See also build-idf-bootloader.sh and build-secure.sh.
 # Needs: curl (or wget), tar, sha256sum (or shasum).
 set -eu
 cd "$(dirname "$0")"
-case "${1:-}" in -h|--help) sed -n '2,17p' "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,27p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
-cp_init build.sh "${1:-release}"
+cp_init build.sh "${1:-release}" "${2:-16}"
 
 cp_arduino_cli
 cp_esptool
 cp_commit
 cp_board_version
 NAME="ColdPunk-$VERSION-$BOARD$SUFFIX"
-echo "Building $NAME (profile $PROFILE)"
+echo "Building $NAME (profile $PROFILE, flash layout $LAYOUT)"
 cp_arduino_build
 
 cp_out "$NAME"
@@ -37,8 +45,9 @@ cp "$BUILD/ColdPunk.ino.bin"            "$OUT/coldpunk.bin"
 cp "$ESPTOOL"                           "$OUT/esptool"
 cp "$ET_DIR/LICENSE"                    "$OUT/esptool-LICENSE.txt"
 cp tools/flash/flash.sh tools/flash/flash.bat tools/flash/README.txt "$OUT/"
+cp_layout_files
 chmod +x "$OUT/flash.sh" "$OUT/esptool"
-cp_sums "$OUT" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin
+cp_sums "$OUT" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1
 
 echo
 echo "Done: firmware/$NAME"

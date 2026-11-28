@@ -626,7 +626,7 @@ MW_TEST(test_change_interrupted_before_rekey)
         CHECK_EQ_INT(mw_device_auth_set("old-pass"), MW_OK);
         const uint32_t id = make_wallet(&spend);
         files_snapshot();
-        CHECK(g_snap_n >= 4);
+        CHECK(g_snap_n >= (MW_USER_FILES_MAX < 4 ? MW_USER_FILES_MAX : 4));
 
         mw_host_store_fail_writes_after("devauth", 3, 1);   // final write lost
         CHECK_EQ_INT(mw_device_auth_change("old-pass", "new-pass"), MW_OK);

@@ -13,8 +13,11 @@
 @call %*
 @exit /b %errorlevel%
 
-rem ---- :init SCRIPT KIND ---------------------------------------------------
-rem ROOT (the caller's folder), TC, TD (short drive letter), PROFILE, SUFFIX.
+rem ---- :init SCRIPT KIND [LAYOUT] ------------------------------------------
+rem ROOT (the caller's folder), TC, TD (short drive letter), PROFILE, SUFFIX,
+rem the flash layout (LAYOUT, FLASH_MB, AB, PT_CSV; 2026-11,
+rem docs\flash_layouts.md). The kind may be left out: "build.bat 8ab" is
+rem "build.bat release 8ab".
 :init
 set "SCRIPT=%~1"
 set "CLI_VERSION=1.5.1"
@@ -33,6 +36,9 @@ set "TC=%ROOT%\toolchain"
 
 set "KIND=%~2"
 if "%KIND%"=="" set "KIND=release"
+set "LAYOUT=%~3"
+if "%LAYOUT%"=="" set "LAYOUT=16"
+for %%V in (16 8ab 8 4ab 4) do if /i "%KIND%"=="%%V" (set "LAYOUT=%%V" & set "KIND=release")
 set "PROFILE="
 set "SUFFIX="
 if /i "%KIND%"=="release" (set "PROFILE=coldpunk")
@@ -42,6 +48,20 @@ if not defined PROFILE (
     echo Unknown build "%KIND%": use release, debug or hid.
     exit /b 1
 )
+set "VSUF="
+set "PT_CSV="
+if /i "%LAYOUT%"=="16"  (set "VSUF="        & set "PT_CSV=partitions.csv"        & set "FLASH_MB=16" & set "AB=1")
+if /i "%LAYOUT%"=="8ab" (set "VSUF=-8mb-ab" & set "PT_CSV=partitions-8mb-ab.csv" & set "FLASH_MB=8"  & set "AB=1")
+if /i "%LAYOUT%"=="8"   (set "VSUF=-8mb"    & set "PT_CSV=partitions-8mb.csv"    & set "FLASH_MB=8"  & set "AB=0")
+if /i "%LAYOUT%"=="4ab" (set "VSUF=-4mb-ab" & set "PT_CSV=partitions-4mb-ab.csv" & set "FLASH_MB=4"  & set "AB=1")
+if /i "%LAYOUT%"=="4"   (set "VSUF=-4mb"    & set "PT_CSV=partitions-4mb.csv"    & set "FLASH_MB=4"  & set "AB=0")
+if not defined PT_CSV (
+    echo Unknown flash layout "%LAYOUT%": use 16, 8ab, 8, 4ab or 4.
+    exit /b 1
+)
+set "PROFILE=%PROFILE%%VSUF%"
+set "SUFFIX=%SUFFIX%%VSUF%"
+if "%AB%"=="0" echo NOTE: layout %LAYOUT% has ONE firmware slot: no safe update ^(SD card^), and once locked never a safe update by cable either. %FLASH_MB%ab is the A/B layout for %FLASH_MB% MB.
 
 rem arduino-cli wants the sketch folder named after the .ino file.
 for %%I in ("%ROOT%") do set "DIRNAME=%%~nxI"
@@ -174,6 +194,23 @@ rem ---- :arduino_build: BUILD (ColdPunk.ino.bin, .elf, ...) ------------------
 :arduino_build
 set "BUILD=%TD%\build\%PROFILE%"
 "%CLI%" --config-file "%CFG%" compile --profile %PROFILE% --build-path "%BUILD%" --warnings default "%ROOT%" || exit /b 1
+rem The build took the layout's partition table, and the firmware fits it.
+fc /b "%BUILD%\partitions.csv" "%ROOT%\%PT_CSV%" >nul 2>nul || (
+    echo The build did not take %PT_CSV% as its partition table ^(sketch.yaml profile %PROFILE%^).
+    exit /b 1
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\check_app.ps1" -Csv "%ROOT%\%PT_CSV%" -Bin "%BUILD%\ColdPunk.ino.bin" -Layout %LAYOUT% || exit /b 1
+exit /b 0
+
+rem ---- :layout_files: layout.txt, elf_sha256.txt and the layout checks of the
+rem flash scripts into OUT (2026-11) ----------------------------------------
+:layout_files
+> "%OUT%\layout.txt" echo LAYOUT=%LAYOUT%
+>> "%OUT%\layout.txt" echo FLASH_MB=%FLASH_MB%
+>> "%OUT%\layout.txt" echo AB=%AB%
+call :sha256 "%BUILD%\ColdPunk.ino.elf" || exit /b 1
+> "%OUT%\elf_sha256.txt" echo %SHA%
+for %%F in (layouts.txt layout.sh layout.ps1) do copy /y "%ROOT%\tools\flash\%%F" "%OUT%\" >nul || exit /b 1
 exit /b 0
 
 rem ---- :idf: ESP-IDF 5.5.5 with a portable Python, only for its bootloader --
@@ -244,7 +281,13 @@ mkdir "%BL_PROJ%"
 xcopy /e /i /q /y "%ROOT%\tools\bootloader" "%BL_PROJ%" >nul || exit /b 1
 set "BL_DEFAULTS=%BL_PROJ%\sdkconfig.defaults"
 if /i "%~1"=="secure" set "BL_DEFAULTS=%BL_DEFAULTS%;%BL_PROJ%\sdkconfig.secure"
-set "BL_OUT=%TD%\bootloader\%~1"
+rem The flash size in the bootloader's header: the layout's (2026-11).
+if "%FLASH_MB%"=="16" goto :idf_bl_size_done
+> "%BL_PROJ%\sdkconfig.flash" echo # CONFIG_ESPTOOLPY_FLASHSIZE_16MB is not set
+>> "%BL_PROJ%\sdkconfig.flash" echo CONFIG_ESPTOOLPY_FLASHSIZE_%FLASH_MB%MB=y
+set "BL_DEFAULTS=%BL_DEFAULTS%;%BL_PROJ%\sdkconfig.flash"
+:idf_bl_size_done
+set "BL_OUT=%TD%\bootloader\%~1-%FLASH_MB%mb"
 if exist "%BL_OUT%" rmdir /s /q "%BL_OUT%"
 echo Building the ESP-IDF %IDF_VERSION% bootloader (%~1)
 set "SAVED_PATH=%PATH%"

@@ -11,9 +11,22 @@
 # program are written: the wallets (NVS) and the storage partition are kept,
 # exactly as with an upload from the Arduino IDE.
 #
+# 2026-11, before anything is written (layout.sh, docs/flash_layouts.md): the
+# board's real flash size (esptool flash-id) and the partition table on it
+# are read and compared with the layout of this folder (layout.txt). A build
+# for more or for less flash than the board has is refused; so is a table
+# that would put the storage or the firmware over the wallets on the board.
+# Any other change of the table is shown and must be confirmed. esptool
+# checks every image after writing (MD5 of the flash against the file) and
+# fails when one differs; after the restart Settings -> Firmware check
+# shows the ELF SHA-256 to compare with elf_sha256.txt.
+#
 # Uses ./esptool from this folder, or esptool (v5) from PATH.
 set -eu
 cd "$(dirname "$0")"
+SCRIPT=flash.sh
+. ./layout.sh
+lay_load
 
 if [ -x ./esptool ] && ./esptool version >/dev/null 2>&1; then
     ESPTOOL=./esptool
@@ -53,6 +66,10 @@ if ! "$ESPTOOL" --chip esp32s3 $PORT_ARGS --no-stub --connect-attempts 2 --befor
     echo "Not in the download mode yet: esptool resets the board (or hold BOOT and press RESET, then run this again)."
 fi
 
+# The board and its partition table against this folder's layout.
+lay_probe
+lay_decide full "$BOARD_MB" coldpunk.bin
+
 # shellcheck disable=SC2086
 "$ESPTOOL" --chip esp32s3 $PORT_ARGS --baud "$BAUD" \
     --before "$BEFORE" --after hard-reset \
@@ -62,4 +79,6 @@ fi
     0xe000 boot_app0.bin \
     0x10000 coldpunk.bin
 
-echo "Done. The board restarts with the new firmware."
+echo "Written and verified (esptool compared every image with the flash)."
+echo "Done. The board restarts with the new firmware; Settings -> Firmware check"
+echo "shows the ELF SHA-256 to compare with elf_sha256.txt."

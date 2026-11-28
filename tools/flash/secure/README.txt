@@ -64,3 +64,15 @@ What changes on the device
     are already burned or locked by the bootloader then.
   * The bootloader prints nothing (log level none): a device that does not
     start shows nothing on the serial port.
+
+Flash layout (2026-11, tools/docs/flash_layouts.md)
+  A secured chip cannot report its flash size or its partition table, so
+  flash.sh / flash.bat ask for both: type them from Settings -> About on the
+  device ("flash N MB, build X, table Y"; 0.3.6 and older: 16 and 8). A
+  firmware for another flash size, one that does not fit the board's app0,
+  and with "full" a table over the wallets are refused. The firmware-only
+  update also writes otadata, so the device starts the new firmware even if
+  it ran the second slot. esptool cannot verify in Secure Download Mode:
+  check Settings -> Firmware check against elf_sha256.txt afterwards.
+  secure-first-flash (chip not secured yet) reads both itself and records
+  them in keys/devices.txt.

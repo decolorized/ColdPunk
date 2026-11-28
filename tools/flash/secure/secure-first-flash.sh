@@ -22,12 +22,18 @@
 # otadata and firmware in place and locks the chip down (JTAG off, Secure
 # Download Mode). This takes up to a minute with a dark screen: do not cut
 # the power. The wallets (NVS, storage) are kept.
+# 2026-11: before the key is burned, the board's flash size and partition
+# table are checked against this folder's layout as flash.sh of a normal
+# build does (layout.sh); the device's record gets both.
 # The device is then recorded in keys/devices.txt (date, name, key digest,
 # bootloader hash, version); flash.sh of later build-secure folders checks it.
 set -eu
 cd "$(dirname "$0")"
 here=$(pwd)
 die() { echo "secure-first-flash.sh: $*" >&2; exit 1; }
+SCRIPT=secure-first-flash.sh
+. ./layout.sh
+lay_load
 
 [ -x ./esptool ] && ./esptool version >/dev/null 2>&1 || die "./esptool is missing or does not run on this system"
 [ -x ./espefuse ] && ./espefuse --help >/dev/null 2>&1 || die "./espefuse is missing or does not run on this system"
@@ -67,6 +73,11 @@ if ! ./esptool --chip esp32s3 $PORT_ARGS --no-stub --connect-attempts 2 --before
     BEFORE=default-reset
     echo "Not in the download mode yet: esptool resets the board (or hold BOOT and press RESET, then run this again)."
 fi
+
+# ---- the board and its partition table (the chip is not secured yet) -------------
+ESPTOOL=./esptool
+lay_probe
+lay_decide full "$BOARD_MB" first/coldpunk.bin
 
 # ---- the chip's state ----------------------------------------------------------
 state=$(mktemp)
@@ -157,9 +168,9 @@ fi
     die "writing failed. Run this script again (the key is kept), or flash a normal build to undo."
 
 REG="$KEYS/devices.txt"
-[ -f "$REG" ] || printf '# date\tname\tsecure boot key digest\tbootloader sha256\tversion\n' > "$REG"
-printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%d)" "$DEVNAME" "$DIGEST" \
-    "$(tr -d ' \r\n' < bootloader_sha256.txt)" "$(tr -d ' \r\n' < version.txt)" >> "$REG"
+[ -f "$REG" ] || printf '# date\tname\tsecure boot key digest\tbootloader sha256\tversion\tflash MB\tlayout\n' > "$REG"
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%d)" "$DEVNAME" "$DIGEST" \
+    "$(tr -d ' \r\n' < bootloader_sha256.txt)" "$(tr -d ' \r\n' < version.txt)" "$BOARD_MB" "$LAYOUT" >> "$REG"
 
 cat <<EOF
 

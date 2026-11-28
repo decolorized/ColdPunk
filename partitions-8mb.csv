@@ -1,0 +1,10 @@
+# ColdPunk partition table, 8 MB, one firmware slot (more wallet space).
+# Exactly the table of 0.3.x.
+# nvs and otadata are at the same place in every layout. Generated from the
+# layout table in src/wallet/flash_layouts.c: change both together
+# (tools/test/test_flash_layouts.c compares them).
+# Name,   Type, SubType, Offset,   Size,     Flags
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xE000,   0x2000,
+app0,     app,  ota_0,   0x10000,  0x400000,
+storage,  data, spiffs,  0x410000, 0x3E0000,

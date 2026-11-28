@@ -76,6 +76,10 @@ mw_err_t mw_kb_run(const mw_kb_ctx_t* ctx, char* out, size_t out_cap);
 // (Wallets / Settings / Lock) -> wallet menu, and back to the game on lock or
 // autolock. Never returns.
 void mw_shell_run(void);
+// 2026-11: stops the device when this firmware is built for less flash than
+// the board has (flash_layout.h): called in setup() before the settings or
+// the storage are touched. Returns when the build fits the board.
+void mw_shell_flash_check(void);
 // Installs the USB link hooks (file classifier, wake on PC events).
 void mw_shell_link_install(void);
 // Shows the progress of the device-password KDF on the open progress page

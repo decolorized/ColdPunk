@@ -81,6 +81,14 @@ set "BEFORE=no-reset"
 "esptool.exe" --chip esp32s3 %PORT_ARGS% --no-stub --connect-attempts 2 --before no-reset --after no-reset get-security-info >nul 2>nul || set "BEFORE=default-reset"
 if "%BEFORE%"=="default-reset" echo Not in the download mode yet: esptool resets the board ^(or hold BOOT and press RESET, then run this again^).
 
+rem 2026-11: the board and its partition table (the chip is not secured
+rem yet) against this folder's layout, as flash.bat of a normal build does.
+set "PSPORT="
+if not "%PORT%"=="" set "PSPORT=-Port %PORT%"
+powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action probe -Esptool esptool.exe %PSPORT% -Before %BEFORE% -App first\coldpunk.bin
+if errorlevel 1 goto :fail
+set "BEFORE=no-reset"
+
 rem ---- the chip's state --------------------------------------------------------
 set "STATE=%TEMP%\coldpunk-efuse-%RANDOM%.json"
 espefuse.exe --chip esp32s3 %PORT_ARGS% --before %BEFORE% --after no-reset summary --format json --file "%STATE%" >nul
@@ -161,7 +169,12 @@ if errorlevel 1 (
 
 set /p BLSHA=<bootloader_sha256.txt
 set /p FWVER=<version.txt
-powershell -NoProfile -ExecutionPolicy Bypass -File devices.ps1 add "%KEYS%\devices.txt" "%DEVNAME%" %DIGEST% %BLSHA: =% %FWVER: =%
+set "LAYOUT="
+for /f "tokens=2 delims==" %%L in ('findstr /b "LAYOUT=" layout.txt') do set "LAYOUT=%%L"
+set "LMB=16"
+if "%LAYOUT:~0,1%"=="8" set "LMB=8"
+if "%LAYOUT:~0,1%"=="4" set "LMB=4"
+powershell -NoProfile -ExecutionPolicy Bypass -File devices.ps1 add "%KEYS%\devices.txt" "%DEVNAME%" %DIGEST% %BLSHA: =% %FWVER: =% %LMB% %LAYOUT%
 
 echo.
 echo Written. The board restarts and the bootloader now turns on secure boot and

@@ -2,7 +2,8 @@
 rem Updates a SECURED ColdPunk device (secure boot + flash encryption already
 rem on) with the signed and encrypted images in update\ (Windows).
 rem
-rem   flash.bat                   the firmware only; asks for the port
+rem   flash.bat                   the firmware only (and otadata, so that the
+rem                               device starts it); asks for the port
 rem   flash.bat COM5              this port
 rem   flash.bat COM5 460800       a lower speed, if 921600 fails
 rem   flash.bat full [COM5] [baud]   also the bootloader, partition table and
@@ -22,6 +23,16 @@ rem The chip is in Secure Download Mode: esptool runs without its stub, cannot
 rem read the flash and cannot tell an encrypted image from a plain one, so it
 rem refuses to write unless forced; the checks above are why --force is safe
 rem here. The wallets (NVS) and the storage partition are never touched.
+rem
+rem 2026-11, the flash layout (layout.ps1, docs\flash_layouts.md): a secured
+rem chip cannot tell its flash size or show its partition table, so you type
+rem both from Settings -> About on the device ("flash N MB ... table X";
+rem 0.3.6 and older show neither: 16 MB, table 8). A build for more or less
+rem flash than the board, a firmware that does not fit the board's app0, and
+rem with "full" a table over the wallets are refused; any other table change
+rem is shown and must be confirmed. esptool cannot check what it wrote here:
+rem after the restart Settings -> Firmware check shows the ELF SHA-256 to
+rem compare with elf_sha256.txt.
 setlocal EnableExtensions
 cd /d "%~dp0"
 
@@ -96,6 +107,12 @@ if "%FULL%"=="0" if defined KNOWN if /i not "%KNOWN%"=="%BLSHA%" (
     echo       Run with "full" only if the new bootloader is needed.
 )
 
+rem ---- the board's flash size and partition table -----------------------------
+set "LMODE=app"
+if "%FULL%"=="1" set "LMODE=full"
+powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action ask -Mode %LMODE% -App first\coldpunk.bin
+if errorlevel 1 goto :fail
+
 rem ---- confirm ---------------------------------------------------------------
 echo.
 echo   Signing key digest: %DIGEST:~0,8%...%DIGEST:~56,8%
@@ -103,7 +120,7 @@ echo   On the device: Settings -^> About -^> "SB key" must show the same.
 if "%FULL%"=="1" (
     echo   Writing: bootloader, partition table, otadata and firmware.
 ) else (
-    echo   Writing: firmware only.
+    echo   Writing: firmware and otadata ^(the device starts the new firmware^).
 )
 set "ANSWER="
 set /p "ANSWER=Same digest on the device? Type y to write: "
@@ -132,7 +149,9 @@ if "%BEFORE%"=="default-reset" echo Not in the download mode yet: esptool resets
 if "%FULL%"=="1" (
     set "IMAGES=0x0 update\bootloader.bin 0x8000 update\partitions.bin 0xe000 update\boot_app0.bin 0x10000 update\coldpunk.bin"
 ) else (
-    set "IMAGES=0x10000 update\coldpunk.bin"
+    rem otadata too: after an update from the SD card the device may run
+    rem app1, and would go on starting that one.
+    set "IMAGES=0xe000 update\boot_app0.bin 0x10000 update\coldpunk.bin"
 )
 "%ESPTOOL%" --chip esp32s3 %PORT_ARGS% --baud %BAUD% --no-stub --before %BEFORE% --after hard-reset write-flash --force -z --flash-mode keep --flash-freq keep --flash-size keep %IMAGES%
 if errorlevel 1 goto :fail
@@ -140,7 +159,10 @@ if errorlevel 1 goto :fail
 if "%FULL%"=="1" if exist "%REG%" powershell -NoProfile -ExecutionPolicy Bypass -File devices.ps1 set "%REG%" %DIGEST% %BLSHA%
 
 echo.
-echo Done. The board restarts with the new firmware.
+set "ELFSHA="
+if exist elf_sha256.txt set /p ELFSHA=<elf_sha256.txt
+echo Done. The board restarts with the new firmware. Check it there:
+echo Settings -^> Firmware check, ELF SHA-256 = %ELFSHA:~0,16%... ^(elf_sha256.txt^).
 pause
 exit /b 0
 

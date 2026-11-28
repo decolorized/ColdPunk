@@ -2,7 +2,8 @@
 # Updates a SECURED ColdPunk device (secure boot + flash encryption already on)
 # with the signed and encrypted images in update/ (Linux / macOS).
 #
-#   ./flash.sh                    the firmware only (0x10000), port found by esptool
+#   ./flash.sh                    the firmware only (0x10000, and otadata so that
+#                                 the device starts it), port found by esptool
 #   ./flash.sh /dev/ttyUSB0       this port
 #   ./flash.sh /dev/ttyUSB0 460800    a lower speed, if 921600 fails
 #   ./flash.sh full [port] [baud] also the bootloader, partition table and
@@ -23,10 +24,23 @@
 # read the flash and cannot tell an encrypted image from a plain one, so it
 # refuses to write unless forced; the checks above are why --force is safe
 # here. The wallets (NVS) and the storage partition are never touched.
+#
+# 2026-11, the flash layout (layout.sh, docs/flash_layouts.md): a secured
+# chip cannot tell its flash size or show its partition table, so you type
+# both from Settings -> About on the device ("flash N MB ... table X";
+# 0.3.6 and older show neither: 16 MB, table 8). A build for more or less
+# flash than the board, a firmware that does not fit the board's app0, and
+# with 'full' a table over the wallets are refused; any other table change
+# is shown and must be confirmed. esptool cannot check what it wrote here:
+# after the restart Settings -> Firmware check shows the ELF SHA-256 to
+# compare with elf_sha256.txt.
 set -eu
 cd "$(dirname "$0")"
 here=$(pwd)
 die() { echo "flash.sh: $*" >&2; exit 1; }
+SCRIPT=flash.sh
+. ./layout.sh
+lay_load
 
 FULL=0; PORT=""; BAUD=921600; n=0
 for a in "$@"; do
@@ -77,6 +91,16 @@ if [ "$FULL" = 0 ] && [ -n "$known_bl" ] && [ "$known_bl" != "$BL_SHA" ]; then
     echo "      Run with 'full' only if the new bootloader is needed."
 fi
 
+# ---- the board's flash size and partition table -----------------------------------
+lay_board_ask
+printf 'Partition table on the device (Settings -> About: "table ..."; Enter: 8, as 0.3.6 and older): '
+read -r CUR
+CUR=${CUR:-8}
+[ -n "$(lay_row "$CUR")" ] || die "unknown table '$CUR' (16, 8ab, 8, 4ab or 4)"
+CUR_ST_OFF=$(lay_col "$CUR" 8); CUR_ST_SIZE=$(lay_col "$CUR" 9)
+if [ "$FULL" = 1 ]; then lay_decide full "$BOARD_MB" first/coldpunk.bin
+else lay_decide app "$BOARD_MB" first/coldpunk.bin; fi
+
 # ---- confirm ---------------------------------------------------------------------
 echo
 echo "  Signing key digest: $(printf %s "$DIGEST" | cut -c1-8)...$(printf %s "$DIGEST" | cut -c57-64)"
@@ -84,7 +108,7 @@ echo "  On the device: Settings -> About -> \"SB key\" must show the same."
 if [ "$FULL" = 1 ]; then
     echo "  Writing: bootloader, partition table, otadata and firmware."
 else
-    echo "  Writing: firmware only."
+    echo "  Writing: firmware and otadata (the device starts the new firmware)."
 fi
 printf 'Same digest on the device? Type y to write: '
 read -r answer
@@ -110,7 +134,9 @@ if [ "$FULL" = 1 ]; then
     set -- 0x0 update/bootloader.bin 0x8000 update/partitions.bin \
            0xe000 update/boot_app0.bin 0x10000 update/coldpunk.bin
 else
-    set -- 0x10000 update/coldpunk.bin
+    # otadata too: after an update from the SD card the device may run app1,
+    # and would go on starting that one.
+    set -- 0xe000 update/boot_app0.bin 0x10000 update/coldpunk.bin
 fi
 # shellcheck disable=SC2086
 "$ESPTOOL" --chip esp32s3 $PORT_ARGS --baud "$BAUD" --no-stub \
@@ -122,4 +148,5 @@ if [ "$FULL" = 1 ] && [ -f "$REG" ]; then
     awk -F '\t' -v d="$DIGEST" -v b="$BL_SHA" 'BEGIN { OFS = "\t" } $1 !~ /^#/ && $3 == d { $4 = b } { print }' \
         "$REG" > "$REG.new" && mv "$REG.new" "$REG"
 fi
-echo "Done. The board restarts with the new firmware."
+echo "Done. The board restarts with the new firmware. Check it there:"
+echo "Settings -> Firmware check, ELF SHA-256 = $(cut -c1-16 elf_sha256.txt 2>/dev/null)... (elf_sha256.txt)."
