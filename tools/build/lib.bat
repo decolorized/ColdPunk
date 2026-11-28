@@ -66,7 +66,7 @@ if not defined PT_CSV (
 )
 set "PROFILE=%PROFILE%%VSUF%"
 set "SUFFIX=%SUFFIX%%VSUF%"
-if "%AB%"=="0" echo NOTE: layout %LAYOUT% has ONE firmware slot: no safe update ^(SD card^), and once locked never a safe update by cable either. %FLASH_MB%ab is the A/B layout for %FLASH_MB% MB.
+if "%AB%"=="0" echo WARNING: layout %LAYOUT% has ONE firmware slot - DANGEROUS: no safe update ^(SD card^), and once locked never a safe update by cable either. %FLASH_MB%ab is the A/B layout for %FLASH_MB% MB.
 
 rem arduino-cli wants the sketch folder named after the .ino file.
 for %%I in ("%ROOT%") do set "DIRNAME=%%~nxI"
@@ -112,12 +112,14 @@ set "CONF_BOARD="
 set "CONF_LAYOUT="
 set "CONF_TYPE="
 set "CONF_KIND="
+set "CONF_USERS="
 if not exist "%ROOT%\coldpunk.conf" exit /b 0
 for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
     if /i "%%A"=="BOARD"  if not defined CONF_BOARD  set "CONF_BOARD=%%B"
     if /i "%%A"=="LAYOUT" if not defined CONF_LAYOUT for %%V in (16 8ab 8 4ab 4) do if /i "%%B"=="%%V" set "CONF_LAYOUT=%%V"
     if /i "%%A"=="TYPE"   if not defined CONF_TYPE   for %%V in (plain secure) do if /i "%%B"=="%%V" set "CONF_TYPE=%%V"
     if /i "%%A"=="KIND"   if not defined CONF_KIND   for %%V in (release debug hid) do if /i "%%B"=="%%V" set "CONF_KIND=%%V"
+    if /i "%%A"=="USERS"  if not defined CONF_USERS  set "CONF_USERS=%%B"
 )
 exit /b 0
 
@@ -215,6 +217,9 @@ rem ---- :arduino_build: BUILD (ColdPunk.ino.bin, .elf, ...) ------------------
 :arduino_build
 set "BUILD=%TD%\build\%PROFILE%"
 call :update_key || exit /b 1
+rem 2026-11-28: src\config\users_config.h, the account slots of this build
+rem (USERS= of coldpunk.conf, for the layout configure chose).
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\users_config.ps1" -Users "%CONF_USERS%" -ConfLayout "%CONF_LAYOUT%" -Layout %LAYOUT% -Mb %FLASH_MB% -Ab %AB% -Out "%ROOT%\src\config\users_config.h" || exit /b 1
 "%CLI%" --config-file "%CFG%" compile --profile %PROFILE% --build-path "%BUILD%" --warnings default "%ROOT%" || exit /b 1
 rem The build took the layout's partition table, and the firmware fits it.
 fc /b "%BUILD%\partitions.csv" "%ROOT%\%PT_CSV%" >nul 2>nul || (

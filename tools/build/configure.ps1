@@ -3,9 +3,15 @@
 #   configure.ps1                                  asks
 #   configure.ps1 -Board B -Layout L -Type T [-Kind K]
 #   configure.ps1 -Show
-#   configure.ps1 -Detect [-Port COM5] -Esptool <esptool.exe>
-param([string]$Board = '', [string]$Layout = '', [string]$Type = '', [string]$Kind = '',
-      [switch]$Show, [switch]$Detect, [string]$Port = '', [string]$Esptool = '')
+#   configure.ps1 [-Port COM5] -Esptool <esptool.exe> [-NoDetect]
+# 2026-11-28: when asking, the board is looked for on every COM port (or
+# -Port) by tools\flash\layout.ps1 -Action detect (read only; each board
+# found restarts): its flash, partition table, the ColdPunk it runs and
+# whether its storage holds wallets. The defaults follow it: that board and
+# the TWO-SLOT layout for its flash, unless that would cover the wallets of
+# a one-slot table on the board.
+param([string]$Board = '', [string]$Layout = '', [string]$Type = '', [string]$Kind = '', [string]$Users = '',
+      [switch]$Show, [switch]$NoDetect, [string]$Port = '', [string]$Esptool = '')
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Conf = Join-Path $Root 'coldpunk.conf'
@@ -14,11 +20,25 @@ $DefRe = '^\s*(//)?\s*#define\s+MW_BOARD_([A-Za-z0-9_]+)(.*)$'
 
 function Fail([string]$m) { Write-Host "configure: $m"; exit 1 }
 
+# The names configure shows (two slots are the plain sizes) <-> the layout
+# names of the build scripts (sketch.yaml, layouts.txt, firmware folders).
+function Layout-In([string]$v) {
+    switch ($v) {
+        '16' { '16' } '8' { '8ab' } '8ab' { '8ab' } '4' { '4ab' } '4ab' { '4ab' }
+        '8-1slot' { '8' } '8-1' { '8' } '4-1slot' { '4' } '4-1' { '4' } default { '' }
+    }
+}
+# The account slots a layout holds (app_config.h), 2026-11-28.
+function Users-Max([string]$l) { switch ($l) { '4ab' { 2 } '4' { 12 } default { 24 } } }
+function Layout-Out([string]$v) {
+    switch ($v) { '8ab' { '8' } '4ab' { '4' } '8' { '8-1slot' } '4' { '4-1slot' } default { $v } }
+}
+
 function Read-Conf {
-    $c = @{ BOARD = ''; LAYOUT = ''; TYPE = ''; KIND = '' }
+    $c = @{ BOARD = ''; LAYOUT = ''; TYPE = ''; KIND = ''; USERS = '' }
     if (Test-Path -LiteralPath $Conf) {
         foreach ($l in (Get-Content -LiteralPath $Conf)) {
-            if ($l -match '^(BOARD|LAYOUT|TYPE|KIND)=(.*)$' -and -not $c[$Matches[1]]) {
+            if ($l -match '^(BOARD|LAYOUT|TYPE|KIND|USERS)=(.*)$' -and -not $c[$Matches[1]]) {
                 $c[$Matches[1]] = $Matches[2].Trim()
             }
         }
@@ -87,20 +107,31 @@ function Set-Board([string]$name) {
     [IO.File]::WriteAllText($Bc, $new, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k) {
+function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u = '') {
     $boards = Get-Boards
     if (-not ($boards | Where-Object { $_.Name -eq $b })) { Fail "unknown board '$b' (configure.bat --show)" }
-    if ($l -notin @('16', '8ab', '8', '4ab', '4')) { Fail "unknown layout '$l' (16, 8ab, 8, 4ab, 4)" }
+    $shown = $l
+    $l = Layout-In $l
+    if (-not $l) { Fail "unknown layout '$shown' (16, 8, 4, 8-1slot, 4-1slot)" }
     if ($t -notin @('plain', 'secure')) { Fail "unknown type '$t' (plain or secure)" }
     if ($k -notin @('release', 'debug', 'hid')) { Fail "unknown build '$k' (release, debug, hid)" }
+    $umax = Users-Max $l
+    if (-not $u) { $u = "$umax" }
+    $un = 0
+    if (-not [int]::TryParse($u, [ref]$un) -or $un -lt 1 -or $un -gt $umax) { Fail "layout $shown holds 1 to $umax account slots, not '$u'" }
     Set-Board $b
     $lines = @('# Written by configure.sh / configure.bat. The board itself is the',
                '# uncommented #define of board_config.h; BOARD here is for reference.',
-               "BOARD=$b", "LAYOUT=$l", "TYPE=$t", "KIND=$k")
+               "BOARD=$b", "LAYOUT=$l", "TYPE=$t", "KIND=$k", "USERS=$un")
     [IO.File]::WriteAllText($Conf, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host ''
-    Write-Host "Saved: board $b, layout $l, type $t, build $k (coldpunk.conf, board_config.h)."
-    if ($l -in @('8', '4')) { Write-Host "NOTE: layout $l has one firmware slot: no update from the SD card." }
+    Write-Host "Saved: board $b, layout $(Layout-Out $l) (build scripts: $l), type $t, build $k."
+    if ($l -in @('8', '4')) {
+        Write-Host "WARNING: ONE firmware slot ($(Layout-Out $l)): no update from the SD card - there it would"
+        Write-Host '         overwrite the running firmware, and a power cut would leave nothing'
+        Write-Host '         that starts. Every update by cable; once locked (secure), a failed'
+        Write-Host "         update leaves the device dark until flashed again. Two slots: $(Layout-Out ($l + 'ab'))."
+    }
     Write-Host ''
     Write-Host 'Next:'
     if (-not (Test-Path -LiteralPath (Join-Path $Root 'keys\secure_boot_signing_key.pem')) -and -not $env:COLDPUNK_KEYS) {
@@ -125,15 +156,15 @@ function Ask([string]$prompt, [string]$def) {
 $c = Read-Conf
 if ($Show) {
     Write-Host "Board:  $(Get-CurrentBoard) (board_config.h)"
-    Write-Host ("Layout: " + $(if ($c.LAYOUT) { $c.LAYOUT } else { '16 (default)' }))
+    Write-Host ("Layout: " + $(if ($c.LAYOUT) { "$(Layout-Out $c.LAYOUT) (build scripts: $($c.LAYOUT))" } else { '16 (default)' }))
     Write-Host ("Type:   " + $(if ($c.TYPE) { $c.TYPE } else { 'plain (default)' }))
     Write-Host ("Build:  " + $(if ($c.KIND) { $c.KIND } else { 'release (default)' }))
+    Write-Host ("Slots:  " + $(if ($c.USERS) { $c.USERS } else { 'the layout maximum (default)' }))
     Write-Host ''
     Write-Host 'Boards in board_config.h:'
     foreach ($b in (Get-Boards)) {
         $d = if ($b.Desc) { $b.Desc } else { $b.File }
-        $x = if ($b.Comment) { "  ($($b.Comment))" } else { '' }
-        Write-Host ("  {0,-22} {1}{2}" -f $b.Name, $d, $x)
+        Write-Host ("  {0,-18} {1}" -f $b.Name, $d)
     }
     exit 0
 }
@@ -141,41 +172,141 @@ if ($Show) {
 if ($Board -or $Layout -or $Type) {
     if (-not ($Board -and $Layout -and $Type)) { Fail 'give -Board, -Layout and -Type (and -Kind), or nothing to be asked' }
     if (-not $Kind) { $Kind = 'release' }
-    Write-Conf $Board $Layout $Type $Kind
+    Write-Conf $Board $Layout $Type $Kind $Users
     exit 0
 }
 
-$detected = 0
-if ($Detect) {
-    if (-not $Esptool -or -not (Test-Path -LiteralPath $Esptool)) { Fail 'no esptool' }
-    Write-Host 'Reading the flash chip (hold BOOT and press RESET if it does not connect)...'
-    $args2 = @('--chip', 'esp32s3')
-    if ($Port) { $args2 += @('--port', $Port) }
-    $args2 += 'flash-id'
-    # stderr of a native program is an error record in Windows PowerShell 5.1:
-    # with 'Stop' the first line would end the script.
-    $ErrorActionPreference = 'Continue'
-    $out = (& $Esptool @args2 2>&1 | Out-String)
-    $ErrorActionPreference = 'Stop'
-    if ($out -match '[Ff]lash size:\s*(\d+)MB') {
-        $detected = [int]$Matches[1]
-        Write-Host "The board has $detected MB of flash."
-    } else {
-        Write-Host 'Could not read the flash size:'
-        Write-Host (($out -split "`r?`n" | Select-Object -Last 5) -join "`n")
-    }
+# ---- 2026-11-28: the board on USB --------------------------------------------------
+# layouts.txt: storage and app0 of each layout (Change-Safe).
+$Lay = @{}
+foreach ($l in Get-Content -LiteralPath (Join-Path $Root 'tools\flash\layouts.txt')) {
+    if ($l.StartsWith('#') -or $l.Trim() -eq '') { continue }
+    $f = $l -split '\s+'
+    if ($f.Count -lt 9) { continue }
+    $Lay[$f[0]] = @{ a0o = [Convert]::ToInt64($f[3].Substring(2), 16); a0s = [Convert]::ToInt64($f[4].Substring(2), 16);
+                     so = [Convert]::ToInt64($f[7].Substring(2), 16); ss = [Convert]::ToInt64($f[8].Substring(2), 16) }
 }
+function Overlap($a, $an, $b, $bn) { return ($a -lt $b + $bn) -and ($b -lt $a + $an) }
+# Does the table $new (build script names) keep the wallets of the table $cur?
+# The rule of flash.bat (layout.ps1 Decide), with all of app0.
+function Change-Safe([string]$cur, [string]$new) {
+    if ($cur -eq $new) { return $true }
+    $C = $Lay[$cur]; $N = $Lay[$new]
+    if (-not $C -or -not $N) { return $true }
+    if ($C.so -eq $N.so) { return ($N.ss -ge $C.ss) }
+    if (Overlap $C.so $C.ss $N.so $N.ss) { return $false }
+    if (Overlap $C.so $C.ss $N.a0o $N.a0s) { return $false }
+    return $true
+}
+
+function Table-Name([string]$t) {
+    switch ($t) { '16' { '16 (two slots)' } '8ab' { '8 (two slots)' } '4ab' { '4 (two slots)' }
+                  '8' { '8-1slot' } '4' { '4-1slot' } 'blank' { 'erased' } 'unknown' { 'not ColdPunk' } default { $t } }
+}
+
+# Every COM port (or -Port) through layout.ps1 -Action detect; the board taken
+# (asked when there are several) or $null.
+function Detect-All {
+    if (-not $Esptool -or -not (Test-Path -LiteralPath $Esptool)) {
+        Write-Host '(no esptool: the board is not looked for)'
+        return $null
+    }
+    $lp = Join-Path $Root 'tools\flash\layout.ps1'
+    $a = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $lp, '-Action', 'detect', '-Esptool', $Esptool)
+    if ($Port) { $a += @('-Port', $Port) }
+    Write-Host 'Looking for the board on the COM ports (read only, nothing is written;'
+    Write-Host 'each board found restarts)...'
+    $found = @()
+    $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & powershell.exe @a 2>&1 | ForEach-Object {
+        $line = "$_"
+        if ($line.StartsWith('BOARD|')) {
+            $p = $line.Split('|')
+            $d = @{ port = $p[1]; secure = ($p[2] -eq '1'); mb = 0; cur = ''; state = $p[5]; ver = $p[6]; board = $p[7]; stEmpty = ($p[9] -eq '1'); users = 0 }
+            $un2 = 0; if ($p.Count -gt 10 -and [int]::TryParse($p[10], [ref]$un2)) { $d.users = $un2 }
+            $n = 0; if ([int]::TryParse($p[3], [ref]$n)) { $d.mb = $n }
+            if ($Lay.ContainsKey($p[4])) { $d.cur = $p[4] }
+            if ($d.secure) {
+                Write-Host ("  {0}: ESP32-S3, SECURED (secure boot / flash encryption): flash and firmware not readable" -f $d.port)
+            } else {
+                $r = switch ($d.state) { 'info' { "ColdPunk $($d.ver) for $($d.board)" } 'noinfo' { 'firmware without version info (ColdPunk 0.3.6 or older?)' } 'blank' { 'nothing' } default { '-' } }
+                $s = if ($d.stEmpty) { 'empty' } else { 'wallets' }
+                if (-not $d.cur) { $s = '-' }
+                Write-Host ("  {0}: ESP32-S3, {1} MB flash, table {2}, runs {3}, storage {4}" -f $d.port, $p[3], (Table-Name $p[4]), $r, $s)
+            }
+            $found += $d
+        } elseif ($line.Trim()) { Write-Host $line }
+    }
+    $ErrorActionPreference = $old
+    if ($found.Count -eq 0) {
+        Write-Host 'No ESP32-S3 answered (not plugged in? busy port? Without a USB-UART bridge:'
+        Write-Host 'hold BOOT, plug it in, release BOOT; then configure.bat again).'
+        Write-Host ''
+        return $null
+    }
+    $pick = 1
+    if ($found.Count -gt 1) {
+        for ($i = 0; $i -lt $found.Count; $i++) { Write-Host ("   {0}  {1}" -f ($i + 1), $found[$i].port) }
+        $x = Ask 'Which board' '1'
+        if (-not [int]::TryParse($x, [ref]$pick) -or $pick -lt 1 -or $pick -gt $found.Count) { $pick = 1 }
+    }
+    # 2026-11-28: a full backup of that board before anything is chosen
+    # (layout.ps1 -Action dump; asked, Enter = yes), into backups\.
+    $sel = $found[$pick - 1]
+    # Start-Process: the child talks to this console itself (its prompt), and
+    # nothing of it lands in this function's output.
+    $al = ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action dump -Esptool "{1}" -Port {2} -Backups "{3}"' -f
+           $lp, $Esptool, $sel.port, (Join-Path $Root 'backups'))
+    Start-Process -FilePath 'powershell.exe' -ArgumentList $al -NoNewWindow -Wait
+    Write-Host ''
+    return $sel
+}
+
+# The default layout: TWO slots for the flash of the board (or of
+# coldpunk.conf), unless that would cover the wallets on the board.
+function Layout-Default($c, $det) {
+    $def = if ($c.LAYOUT) { Layout-Out $c.LAYOUT } else { '16' }
+    if ($def -eq '8-1slot') { $def = '8' } elseif ($def -eq '4-1slot') { $def = '4' }
+    if ($det -and $det.mb) { switch ($det.mb) { 16 { $def = '16' } 8 { $def = '8' } 4 { $def = '4' } } }
+    if ($det -and $det.cur) {
+        $cn = Layout-Out $det.cur
+        if (-not (Change-Safe $det.cur (Layout-In $def))) {
+            if ($det.stEmpty) {
+                Write-Host "   The board has table $cn with an EMPTY storage: layout $def can replace it."
+            } else {
+                Write-Host "   WARNING: the board has the one-slot table $cn WITH WALLETS. The two-slot"
+                Write-Host "   layout $def would put its storage over them (flash.bat refuses it), so the"
+                Write-Host "   default stays $cn. For two slots: seeds on paper, erase the board"
+                Write-Host "   (esptool erase-flash), then flash $def and restore the wallets from the seeds."
+                $def = $cn
+            }
+        } elseif ((Layout-In $def) -ne $det.cur) {
+            Write-Host "   The board has table $cn; layout $def keeps its wallets."
+        }
+    }
+    if (-not ($det -and $det.mb)) { Write-Host '   (no board read: the size of its flash chip decides; flash.bat checks it again)' }
+    return $def
+}
+
+$det = $null
+if (-not $NoDetect) { $det = Detect-All }
 
 # ---- interactive -----------------------------------------------------------------
 $cur = Get-CurrentBoard
 $boards = @(Get-Boards)
+if ($det -and $det.board -ne '-') {
+    $hit = $boards | Where-Object { $_.Desc -eq $det.board } | Select-Object -First 1
+    if ($hit) {
+        if ($hit.Name -ne $cur) { Write-Host "The board runs the firmware for $($det.board): proposed $($hit.Name)." }
+        $cur = $hit.Name
+    } else { Write-Host "The board runs the firmware for $($det.board) - no such board in board_config.h." }
+}
 Write-Host '1. Board'
 for ($i = 0; $i -lt $boards.Count; $i++) {
     $b = $boards[$i]
     $mark = if ($b.Name -eq $cur) { '*' } else { ' ' }
     $d = if ($b.Desc) { $b.Desc } else { $b.File }
-    $x = if ($b.Comment) { "  ($($b.Comment))" } else { '' }
-    Write-Host (" {0} {1,2}  {2,-22} {3}{4}" -f $mark, ($i + 1), $b.Name, $d, $x)
+    Write-Host (" {0} {1,2}  {2,-18} {3}" -f $mark, ($i + 1), $b.Name, $d)
 }
 $a = Ask 'Number or name' $cur
 $n = 0
@@ -186,28 +317,62 @@ if ([int]::TryParse($a, [ref]$n)) {
 
 Write-Host ''
 Write-Host '2. Flash layout (the size of the flash chip; two slots = SD update)'
-Write-Host '   16   16 MB, two firmware slots      8ab  8 MB, two slots'
-Write-Host '   8     8 MB, one slot                4ab  4 MB, two slots'
-Write-Host '   4     4 MB, one slot'
-$def = if ($c.LAYOUT) { $c.LAYOUT } else { '16' }
-switch ($detected) { 16 { $def = '16' } 8 { $def = '8ab' } 4 { $def = '4ab' } }
-if (-not $detected) { Write-Host '   (configure.bat --detect [COMx] reads the size from a board on USB)' }
+Write-Host '   16         16 MB, two firmware slots (SD update)'
+Write-Host '   8           8 MB, two firmware slots (SD update)'
+Write-Host '   4           4 MB, two firmware slots (SD update)'
+Write-Host '   8-1slot     8 MB, one slot - DANGEROUS: no SD update, nothing to fall back to'
+Write-Host '   4-1slot     4 MB, one slot - DANGEROUS: no SD update, nothing to fall back to'
+$def = Layout-Default $c $det
 $layout = Ask 'Layout' $def
-if ($detected) {
-    $m = switch -Regex ($layout) { '^16$' { 16 } '^8' { 8 } default { 4 } }
-    if ($m -ne $detected) { Write-Host "NOTE: the board has $detected MB, the layout is for $m MB." }
+if ($det -and $det.mb) {
+    $m = switch -Regex (Layout-In $layout) { '^16$' { 16 } '^8' { 8 } default { 4 } }
+    if ($m -ne $det.mb) { Write-Host "WARNING: the board has $($det.mb) MB, the layout is for $m MB: flash.bat will refuse it." }
+    $li = Layout-In $layout
+    if ($det.cur -and $li -and -not $det.stEmpty -and -not (Change-Safe $det.cur $li)) {
+        Write-Host "WARNING: layout $layout covers the wallets of the board's table $(Layout-Out $det.cur):"
+        Write-Host '         flash.bat will refuse it. Seeds on paper and an erased board first.'
+    }
 }
 
 Write-Host ''
-Write-Host '3. Firmware type'
-Write-Host '   plain    usual firmware; the chip stays as it is (flashing by cable keeps working)'
-Write-Host '   secure   Secure Boot V2 + flash encryption: the first flash burns eFuses'
-Write-Host '            (one-time, IRREVERSIBLE); then only firmware signed with keys\ runs'
-$type = Ask 'Type' $(if ($c.TYPE) { $c.TYPE } else { 'plain' })
+$umax = Users-Max (Layout-In $layout)
+Write-Host "3. Account slots (1..$umax): every slot is an account or a decoy of the same size,"
+Write-Host '   so a flash dump does not tell how many accounts there are. Fewer slots:'
+Write-Host "   more room for each account's key images. 1: one account, no decoys."
+$udef = $umax
+$cu = 0
+if ($c.USERS -and [int]::TryParse($c.USERS, [ref]$cu) -and $cu -ge 1 -and $cu -le $umax) { $udef = $cu }
+if ($det -and $det.users -gt 0 -and $det.users -le $umax) {
+    $udef = $det.users
+    Write-Host "   (the board has $($det.users) now)"
+}
+$users = Ask 'Account slots' "$udef"
+$un = 0
+if (-not [int]::TryParse($users, [ref]$un)) { Fail "account slots '$users': a number 1..$umax" }
+if ($det -and $det.users -gt 0 -and $un -lt $det.users) {
+    Write-Host "WARNING: fewer slots than on the board ($($det.users) -> $un): its decoys beyond $un are"
+    Write-Host '         deleted (accounts stay); flash.bat asks for YES.'
+}
+
+Write-Host ''
+Write-Host '4. Firmware type'
+Write-Host '   plain    usual firmware, nothing burned into the chip'
+Write-Host '   secure   Secure Boot + flash encryption: burns eFuses, IRREVERSIBLE'
+$tdef = if ($c.TYPE) { $c.TYPE } else { 'plain' }
+if ($det -and $det.secure) {
+    $tdef = 'secure'
+    Write-Host "   (the board on $($det.port) is secured: only a secure build starts on it)"
+}
+$type = Ask 'Type' $tdef
+if ($det -and $det.secure -and $type -ne 'secure') { Write-Host 'WARNING: the board is secured: a plain firmware will not start on it (flash.bat refuses).' }
 if ($type -eq 'secure' -and $c.TYPE -ne 'secure') {
     Write-Host 'NOTE: lose keys\ and a secured device can never be updated again. Keep two offline copies.'
 }
 Write-Host ''
-$kind = Ask '4. Build (release, debug, hid)' $(if ($c.KIND) { $c.KIND } else { 'release' })
-Write-Conf $board $layout $type $kind
+Write-Host '5. Build'
+Write-Host '   release  the usual one'
+Write-Host '   debug    with the core log'
+Write-Host '   hid      USB HID only, no serial'
+$kind = Ask 'Build' $(if ($c.KIND) { $c.KIND } else { 'release' })
+Write-Conf $board $layout $type $kind $users
 exit 0

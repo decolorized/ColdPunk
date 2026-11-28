@@ -51,3 +51,16 @@ Update from the SD card (2026-11-28, tools/docs/sd_update.md)
   password, writes the second firmware slot and restarts; the new firmware
   stays after the first correct password, a restart before that brings the
   old one back. Only layouts with two slots (16, 8ab, 4ab).
+  The one-slot layouts (8, 4) have no SD update: there it would overwrite
+  the running firmware, and a power cut would leave nothing that starts -
+  DANGEROUS, so it is not offered; every update by cable.
+
+Checks before flashing (2026-11-28, tools/docs/sd_update.md)
+  Before anything is written, flash.bat / flash.sh read from the board:
+  its security state (a secured chip is refused: a plain firmware would
+  not start), its flash and table, the slot it starts and the firmware in
+  it (version, board, security epoch), and whether its storage holds
+  wallets. Another board, an older version, a lower epoch or two slots ->
+  one slot are shown and need YES; a table change over the wallets is
+  refused (allowed with YES when the storage is empty). Nothing of the
+  wallets is copied to the computer.

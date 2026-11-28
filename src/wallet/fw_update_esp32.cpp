@@ -54,7 +54,7 @@ extern "C" __attribute__((used)) const mw_fw_info_t mw_fw_info_image = {
     { 0x43, 0x50, 0x46, 0x57, 0x49, 0x4E, 0x46, 0x4F,
       0xA5, 0xEC, 0x3B, 0xD8, 0x71, 0x9E, 0x0F, 0xC2 },
     MW_FW_INFO_VER, MW_FW_SECURITY_EPOCH, MW_FLASH_MB, MW_FLASH_AB,
-    0, 0,                                            // flags, reserved
+    0, (uint8_t)MW_USERS_SLOTS,                      // flags, account slots
     MW_FIRMWARE_VERSION, BOARD_NAME, MW_FW_INFO_END,
 };
 
@@ -269,6 +269,7 @@ extern "C" void mw_fw_self(mw_fw_self_t* out)
     out->epoch = i->epoch;
     out->flash_mb = i->flash_mb;
     out->ab = i->ab != 0;
+    out->users = i->users;
     out->slot = t ? t->size : 0;
     out->keys = (const uint8_t (*)[32])s_keys;
     out->nkeys = s_nkeys;

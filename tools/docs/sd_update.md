@@ -7,7 +7,21 @@ firmware stays only after the first correct password; a restart before that
 brings the old one back.
 
 Only the layouts with two firmware slots can do this: 16, 8ab, 4ab
-(flash_layouts.md). Layouts 8 and 4 say so in Settings.
+(flash_layouts.md; configure names them 16, 8 and 4).
+
+## One slot: DANGEROUS, so not offered
+
+The one-slot layouts 8 and 4 (configure: 8-1slot, 4-1slot) have no second
+slot to write into: an update from the card would have to overwrite the
+firmware that is running it. A power cut, a bad card or a crash in the
+middle leaves nothing that starts, and there is no old firmware to fall
+back to. So the device refuses it (Settings says why and names the two-slot
+variant), build-update refuses to make the file, and configure, the build
+and the flash scripts mark these layouts DANGEROUS. With a secured
+(secure boot) one-slot device every update is a cable flash with your keys,
+and a failed one leaves it dark until flashed again; secure-first-flash
+asks for YES before it locks such a device. The default is always the
+two-slot layout for the board's flash.
 
 ## Quick start
 
@@ -19,11 +33,107 @@ Only the layouts with two firmware slots can do this: 16, 8ab, 4ab
     firmware/<folder>/write-sd.sh [/media/<user>/<card>]    # or write-sd.bat [E:]
     # on the device: Settings -> Update firmware from SD
 
+## configure finds the board
+
+`configure.sh` / `configure.bat` (asking) first look for the board on
+every serial port (Linux `/dev/ttyUSB*`, `/dev/ttyACM*`, macOS
+`/dev/cu.usbserial*`, `cu.usbmodem*`, `cu.wchusbserial*`, `cu.SLAB*`;
+Windows every COM port), or only on `--detect PORT`; `--no-detect` skips
+it. Read only - nothing is written, each board found restarts. For every
+ESP32-S3 it shows: secured or not, the flash size, the partition table,
+the ColdPunk it runs (version and board, from the firmware info read off
+the board) and whether the storage holds wallets. The defaults follow the
+board taken: its `MW_BOARD_*` (by `BOARD_NAME`), the two-slot layout for its
+flash, `secure` for a secured chip. When the board has the one-slot table 4
+with wallets, the two-slot 4 would put its storage over them: configure
+says so and proposes 4-1slot (two slots then only after the seeds are on
+paper and the board is erased); 8-1slot -> 8 keeps the wallets in place.
+
+## Before flashing by cable
+
+`flash.sh` / `flash.bat` (and `secure-first-flash`) read from the board,
+before anything is written (`layout.sh` / `layout.ps1`, functions `saf_*`):
+
+1. The security state (`esptool get-security-info`, works on a locked chip
+   too). Secure boot or flash encryption on: a plain firmware would not
+   start (and the chip would decrypt the plain image into garbage) -
+   refused, use the secure folder or the SD update. Secure Download Mode:
+   refused (the flash cannot be checked).
+2. The flash size and the partition table (as before, flash_layouts.md).
+3. Which slot the board starts (otadata) and that slot's firmware: the
+   image header, then its first segment (the constants, DROM) is read and
+   scanned for the firmware info - version, board, security epoch, layout.
+   Nothing found: ColdPunk 0.3.6 or older, or another firmware.
+4. Whether the storage holds wallets: its first 8 KB erased = empty.
+5. This folder's firmware info (scanned in `coldpunk.bin`).
+
+Refused: everything that would overwrite the wallets (as before) - except
+when the storage on the board is EMPTY, then the table change only needs
+YES. Shown and needing YES: another board (wrong pins: screen or buttons
+may stay dead, the wallets stay but cannot be unlocked until the right
+firmware is back), an older version (it may not read what the newer one
+wrote), a lower security epoch, two slots -> one slot. Noted: the same
+version, the board running slot 2 (after an SD update; the cable flash
+starts slot 1 again). Nothing of the wallets is copied to the computer.
+
+Before writing they print what the board is now (flash, plain or secure,
+table, version, board, account slots) and offer a FULL BACKUP of the flash
+(asked, Enter = yes) into `backups/` of the project (`COLDPUNK_BACKUPS`
+elsewhere): `coldpunk-<date>-<mac>-<MB>mb-<before-...>.bin` and its
+`.sha256`; configure does the same for the board it found, before anything
+is chosen. On a chip with flash encryption the dump is ciphertext, still the
+exact copy to write back (`esptool write-flash --force 0x0 <file>`); in
+Secure Download Mode the ROM reads nothing, so there is no backup. The dump
+holds the wallets sealed with the chip's eFuse key: useless without the
+chip, but keep it like the device. A failed dump stops the flash.
+
+Fewer account slots are safe by construction: the firmware deletes only
+slots that carry the decoy mark of this chip's eFuse key (decoys_ensure in
+wallet_store.c), never an account. The scripts cannot count the accounts:
+that is exactly what the decoys hide.
+
+On the device the card update needs no confirmation code: every case that
+could lose data or stop the device is refused outright (another board,
+layout or number of slots, an older version, a lower epoch, an unknown key,
+a file larger than the slot), and a new firmware that does not start goes
+back to the old one (trial start). On a secured device the key is the one
+in eFuse - what the bootloader itself checks.
+
+Two levels of confirmation (2026-11-28): what is risky but loses nothing
+needs YES; what can cost the wallets or cannot be undone needs TWO random
+codes shown on the screen typed back (`lay_confirm_code`, `ConfirmCode`):
+a table change that moves the storage, an unknown table, an older firmware,
+the firmware type plain -> secure (secure-first-flash: OTP, encryption in
+place on the next start) and a one-slot layout on a chip about to be
+locked. A wrong code stops with nothing written.
+
+A secured chip (`secure/flash.sh`, `.bat`) cannot be read: its eFuses are
+checked instead - secure boot on, flash encryption on, a signing key digest
+that is not revoked; otherwise the encrypted images would not start and it
+is refused. The version on the device is typed (Settings -> About) and an
+older one needs YES; the board this folder is for is shown next to the key
+digest to compare.
+
+## Account slots (USERS)
+
+configure asks for the number of account slots (`USERS=` in
+`coldpunk.conf`, 1 up to what the layout holds: 24, 4-1slot 12, 4 two).
+Every slot is an account or a decoy of the same size, so a dump does not
+show how many accounts there are; fewer slots leave more storage for the
+key images of each, 1 means one account and no decoys. The build writes
+`src/config/users_config.h` (not in git) for the layout configure chose;
+it defines nothing for any other layout, and up to 3 slots every slot can
+hold an account (`MW_USERS_MIN` = slots). The firmware info carries the
+number (`users`, the former reserved byte): the flash scripts show it and
+ask YES when it goes down (the firmware then deletes decoys only, accounts
+stay), and the device refuses a card file built for another number
+(`MW_FW_OTHER_USERS`): that change only by cable.
+
 ## The scripts
 
 | Script | What it does |
 |---|---|
-| `configure.sh` / `configure.bat` | Asks for the board (rewrites `board_config.h`: one `#define MW_BOARD_*` uncommented, a `.bak` next to it), the flash layout and the type (`plain` or `secure`), and the build kind; saves `coldpunk.conf`. `--show` prints it, `--detect [PORT]` reads the flash size of a board on USB (`esptool flash-id`) and proposes the layout. Non-interactive: `configure.sh ES3C28P 8ab secure [release]`. |
+| `configure.sh` / `configure.bat` | Looks for the board on all serial ports (above), then asks for the board (rewrites `board_config.h`: one `#define MW_BOARD_*` uncommented, a `.bak` next to it), the flash layout (16, 8, 4 two slots; 8-1slot, 4-1slot DANGEROUS), the type (`plain` or `secure`) and the build kind; saves `coldpunk.conf`. `--show` prints it, `--detect PORT` asks only that port, `--no-detect` none. Non-interactive: `configure.sh ES3C28P 8 secure [release]`. |
 | `build.sh` / `build.bat` | As before; without arguments the layout and kind come from `coldpunk.conf`. With `keys/` the firmware carries the update key and the folder gets `sd/` and the write-sd scripts. |
 | `build-secure.sh` / `.bat` | As before, plus `sd/` (the same signed image as `first/coldpunk.bin`). |
 | `build-update.sh` / `.bat` | Builds per `coldpunk.conf` (plain = build, secure = build-secure); refuses without `keys/` or on a one-slot layout. |
@@ -121,4 +231,9 @@ was not confirmed.
   flash can still go back to an older firmware on a plain device.
 * The PowerShell and batch scripts were written without a Windows machine
   to run them; the sh versions were run here (configure, update key,
-  write-sd against a folder).
+  write-sd against a folder; configure's board search, flash.sh,
+  secure/flash.sh and secure-first-flash.sh up to the eFuse step against
+  an esptool stand-in serving flash images of every layout).
+* The board search and the checks before flashing were not run against a
+  real board: the otadata CRC is not checked (the highest valid sequence
+  wins), and the info is looked for in the first image segment only.

@@ -82,10 +82,13 @@ set "BEFORE=no-reset"
 if "%BEFORE%"=="default-reset" echo Not in the download mode yet: esptool resets the board ^(or hold BOOT and press RESET, then run this again^).
 
 rem 2026-11: the board and its partition table (the chip is not secured
-rem yet) against this folder's layout, as flash.bat of a normal build does.
+rem yet) against this folder's layout, as flash.bat of a normal build does;
+rem 2026-11-28 also the firmware on the board (version, board, epoch), its
+rem storage (wallets or empty), and a one-slot layout needs YES - all before
+rem any eFuse is burned.
 set "PSPORT="
 if not "%PORT%"=="" set "PSPORT=-Port %PORT%"
-powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action probe -Esptool esptool.exe %PSPORT% -Before %BEFORE% -App first\coldpunk.bin
+powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action probe -Kind first -Esptool esptool.exe %PSPORT% -Before %BEFORE% -Baud %BAUD% -App first\coldpunk.bin
 if errorlevel 1 goto :fail
 set "BEFORE=no-reset"
 
@@ -149,6 +152,9 @@ if not "%ANSWER%"=="SECURE" (
     echo Cancelled, nothing was changed.
     goto :fail
 )
+rem 2026-11-28: the type of the firmware changes for good: two codes.
+powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action typechange
+if errorlevel 1 goto :fail
 set "DEVNAME="
 set /p "DEVNAME=A name for this device in keys\devices.txt (Enter: device): "
 if not defined DEVNAME set "DEVNAME=device"

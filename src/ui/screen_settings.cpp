@@ -1003,6 +1003,10 @@ static void fw_refusal(const mw_fw_result_t* r) {
         snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_EPOCH), (unsigned)r->info.epoch,
                  (unsigned)me->epoch);
         break;
+    case MW_FW_OTHER_USERS:
+        snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_USERS), (unsigned)r->info.users,
+                 (unsigned)me->users);
+        break;
     default:                snprintf(msg, sizeof msg, "%s", mw_err_str(MW_ERR_FORMAT)); break;
     }
     mw_ui_message(TX(XSTR_FWU_TITLE), msg);
@@ -1013,7 +1017,7 @@ static void fw_sd_update(void) {
     const mw_fw_info_t* me = mw_fw_self_info();
     switch (mw_fw_sd_possible()) {
     case MW_FW_OTHER_LAYOUT: {
-        char msg[256];
+        char msg[400];   // the Russian text alone is about 330 bytes
         snprintf(msg, sizeof msg, TX(XSTR_FWU_NO_SLOT), layout_name(me->flash_mb, me->ab != 0),
                  layout_name(me->flash_mb, true));
         mw_ui_message(TX(XSTR_FWU_TITLE), msg);

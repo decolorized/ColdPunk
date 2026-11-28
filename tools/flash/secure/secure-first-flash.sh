@@ -25,6 +25,9 @@
 # 2026-11: before the key is burned, the board's flash size and partition
 # table are checked against this folder's layout as flash.sh of a normal
 # build does (layout.sh); the device's record gets both.
+# 2026-11-28, also before: the firmware on the board is read back (version,
+# board, security epoch) and compared, the storage is looked at (wallets or
+# empty), and a one-slot layout needs YES (no SD update on a locked chip).
 # The device is then recorded in keys/devices.txt (date, name, key digest,
 # bootloader hash, version); flash.sh of later build-secure folders checks it.
 set -eu
@@ -66,18 +69,37 @@ BAUD=${2:-921600}
 # BOOT" (DIS_FORCE_DOWNLOAD) a reset from the host may not bring it back into
 # the download mode. So: talk to it as it is; only if nothing answers, let
 # esptool reset it the usual way (USB-UART auto-reset).
+ESPTOOL=./esptool
 BEFORE=no-reset
-# shellcheck disable=SC2086
-if ! ./esptool --chip esp32s3 $PORT_ARGS --no-stub --connect-attempts 2 --before no-reset --after no-reset \
-        get-security-info >/dev/null 2>&1; then
-    BEFORE=default-reset
+if ! saf_secinfo no-reset 2; then
     echo "Not in the download mode yet: esptool resets the board (or hold BOOT and press RESET, then run this again)."
+    saf_secinfo default-reset 3 || die "cannot talk to the board (port? hold BOOT and press RESET)"
+fi
+if [ "$SI_SB" = 1 ] || [ "$SI_FE" = 1 ] || [ "$SI_SDM" = 1 ]; then
+    die "this chip is already secured (secure boot, flash encryption or Secure Download
+Mode is on): use ./flash.sh of a secure build folder, or the SD card update"
 fi
 
-# ---- the board and its partition table (the chip is not secured yet) -------------
-ESPTOOL=./esptool
+# ---- the board, its partition table and what it runs (the chip is not secured yet)
+# 2026-11-28 (layout.sh, saf_*): the firmware on the board (version, board,
+# security epoch), the slot it starts and whether its storage holds wallets,
+# against this folder: anything that can cost the wallets is refused,
+# anything risky needs YES - BEFORE any eFuse is burned.
 lay_probe
+saf_running
+saf_now
+saf_dump "${COLDPUNK_BACKUPS:-$here/../../backups}" before-secure
+saf_new first/coldpunk.bin
+saf_judge
 lay_decide full "$BOARD_MB" first/coldpunk.bin
+saf_warn
+if [ "$AB" = 0 ]; then
+    lay_confirm_code "DANGEROUS COMBINATION: layout $LAYOUT has ONE firmware slot, and this locks
+the chip. There is no update from the SD card and no way back when an
+update fails: every update only by cable with this folder's keys, and a
+cut while writing leaves the device dark until it is flashed again.
+A two-slot layout (configure: 16, 8 or 4) avoids that."
+fi
 
 # ---- the chip's state ----------------------------------------------------------
 state=$(mktemp)
@@ -147,6 +169,13 @@ EOF
 printf 'Type SECURE to continue: '
 read -r answer
 [ "$answer" = "SECURE" ] || die "cancelled, nothing was changed"
+# 2026-11-28: the type of the firmware changes, for good.
+lay_confirm_code "THE FIRMWARE TYPE CHANGES: plain -> secure (OTP eFuses, for good).
+On its next start the bootloader encrypts the bootloader, the table and
+the firmware IN PLACE (up to a minute, dark screen). A power cut then can
+leave the device unable to start until it is flashed again by cable with
+these keys; the wallets in the storage are not encrypted and stay. A plain
+firmware never starts on it again."
 printf 'A name for this device in keys/devices.txt (Enter: device): '
 read -r DEVNAME
 DEVNAME=$(printf %s "${DEVNAME:-device}" | tr '\t' ' ')

@@ -23,6 +23,15 @@
 // MW_FLASH_MB / MW_FLASH_AB): a slot takes about 84 KB of the storage
 // (docs/flash_layouts.md), the 4 MB storages hold fewer of them
 // (4ab: two accounts, each with up to MAX_WALLETS seeds).
+// 2026-11-28: configure (USERS= in coldpunk.conf) can give a build FEWER
+// slots, e.g. one account on a 4 MB board: more room for its key images, and
+// no decoys. The build scripts write src/config/users_config.h (not in git)
+// for the one layout they build; it defines nothing for any other layout.
+#if !defined(MW_HOST_BUILD) && defined(__has_include)
+#  if __has_include("users_config.h")
+#    include "users_config.h"
+#  endif
+#endif
 #ifndef MW_USERS_SLOTS
 #  if defined(MW_FLASH_MB) && MW_FLASH_MB == 4 && (!defined(MW_FLASH_AB) || MW_FLASH_AB)
 #    define MW_USERS_MIN         2

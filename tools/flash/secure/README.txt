@@ -86,3 +86,15 @@ Update from the SD card (2026-11-28, tools/docs/sd_update.md)
   password, writes the second firmware slot and restarts; the new firmware
   stays after the first correct password, a restart before that brings the
   old one back. Only layouts with two slots (16, 8ab, 4ab).
+  The one-slot layouts (8, 4) have no SD update (DANGEROUS: the firmware
+  would overwrite itself); on a secured device every update is then a cable
+  flash, and secure-first-flash asks for YES before it locks such a device.
+
+Checks before flashing (2026-11-28, tools/docs/sd_update.md)
+  flash.bat / flash.sh first read the chip's eFuses (works in Secure
+  Download Mode): secure boot on, flash encryption on and a signing key
+  digest not revoked, otherwise the encrypted images would not start -
+  refused. The version on the device is typed (Settings -> About); an
+  older one needs YES. secure-first-flash reads the not yet secured board
+  like flash.sh of a plain build (firmware, version, board, storage) before
+  it burns anything.

@@ -33,6 +33,12 @@ rem with "full" a table over the wallets are refused; any other table change
 rem is shown and must be confirmed. esptool cannot check what it wrote here:
 rem after the restart Settings -> Firmware check shows the ELF SHA-256 to
 rem compare with elf_sha256.txt.
+rem
+rem 2026-11-28, first of all the chip's eFuses (get-security-info): secure
+rem boot and flash encryption must be on and a signing key digest must be
+rem left, otherwise these images would not start - refused. The version on
+rem the device is typed (Settings -^> About) and an older firmware needs YES;
+rem a one-slot layout is marked (no SD update).
 setlocal EnableExtensions
 cd /d "%~dp0"
 
@@ -92,6 +98,32 @@ if /i not "%HAVE%"=="%WANT%" (
     goto :fail
 )
 
+rem ---- the chip ------------------------------------------------------------
+if not defined PORT (
+    echo Port of the board, e.g. COM5 ^(Device Manager -^> Ports^).
+    set /p "PORT=Port, or Enter to let esptool find it: "
+)
+set "PORT_ARGS="
+if defined PORT set "PORT_ARGS=--port %PORT%"
+
+rem 0.3.6: a board without a USB-UART bridge is put into the ROM download
+rem mode by hand: hold BOOT, plug in or press RESET, release BOOT. The chip
+rem then already waits, and esptool must not reset it first - after "Flash
+rem only with BOOT" (DIS_FORCE_DOWNLOAD) a reset from the host may not bring
+rem it back into the download mode. So: talk to it as it is; only if nothing
+rem answers, let esptool reset it the usual way (USB-UART auto-reset).
+set "BEFORE=no-reset"
+"%ESPTOOL%" --chip esp32s3 %PORT_ARGS% --no-stub --connect-attempts 2 --before no-reset --after no-reset get-security-info >nul 2>nul || set "BEFORE=default-reset"
+if "%BEFORE%"=="default-reset" echo Not in the download mode yet: esptool resets the board ^(or hold BOOT and press RESET, then run this again^).
+set "PSPORT="
+if defined PORT set "PSPORT=-Port %PORT%"
+rem 2026-11-28: the images are signed AND encrypted for a chip with both on;
+rem on any other chip they would not start. The flash of a secured chip
+rem cannot be read, so its eFuses are checked (get-security-info).
+powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action secure -Esptool "%ESPTOOL%" %PSPORT% -Before %BEFORE%
+if errorlevel 1 goto :fail
+set "BEFORE=no-reset"
+
 rem ---- the device registry -------------------------------------------------
 set /p BLSHA=<bootloader_sha256.txt
 set "BLSHA=%BLSHA: =%"
@@ -116,35 +148,19 @@ if errorlevel 1 goto :fail
 rem ---- confirm ---------------------------------------------------------------
 echo.
 echo   Signing key digest: %DIGEST:~0,8%...%DIGEST:~56,8%
-echo   On the device: Settings -^> About -^> "SB key" must show the same.
+echo   On the device: Settings -^> About -^> "SB key" must show the same,
+echo   and the board named above.
 if "%FULL%"=="1" (
     echo   Writing: bootloader, partition table, otadata and firmware.
 ) else (
     echo   Writing: firmware and otadata ^(the device starts the new firmware^).
 )
 set "ANSWER="
-set /p "ANSWER=Same digest on the device? Type y to write: "
+set /p "ANSWER=Same digest (and board) on the device? Type y to write: "
 if /i not "%ANSWER%"=="y" (
     echo Cancelled, nothing was written.
     goto :fail
 )
-
-if not defined PORT (
-    echo Port of the board, e.g. COM5 ^(Device Manager -^> Ports^).
-    set /p "PORT=Port, or Enter to let esptool find it: "
-)
-set "PORT_ARGS="
-if defined PORT set "PORT_ARGS=--port %PORT%"
-
-rem 0.3.6: a board without a USB-UART bridge is put into the ROM download
-rem mode by hand: hold BOOT, plug in or press RESET, release BOOT. The chip
-rem then already waits, and esptool must not reset it first - after "Flash
-rem only with BOOT" (DIS_FORCE_DOWNLOAD) a reset from the host may not bring
-rem it back into the download mode. So: talk to it as it is; only if nothing
-rem answers, let esptool reset it the usual way (USB-UART auto-reset).
-set "BEFORE=no-reset"
-"%ESPTOOL%" --chip esp32s3 %PORT_ARGS% --no-stub --connect-attempts 2 --before no-reset --after no-reset get-security-info >nul 2>nul || set "BEFORE=default-reset"
-if "%BEFORE%"=="default-reset" echo Not in the download mode yet: esptool resets the board ^(or hold BOOT and press RESET, then run this again^).
 
 if "%FULL%"=="1" (
     set "IMAGES=0x0 update\bootloader.bin 0x8000 update\partitions.bin 0xe000 update\boot_app0.bin 0x10000 update\coldpunk.bin"

@@ -287,6 +287,7 @@ mw_fw_why_t mw_fw_admit(const mw_fw_info_t* img, const mw_fw_self_t* self,
 {
     if (strncmp(img->board, self->board, sizeof img->board) != 0) return MW_FW_OTHER_BOARD;
     if (img->flash_mb != self->flash_mb || (img->ab != 0) != self->ab) return MW_FW_OTHER_LAYOUT;
+    if (img->users && self->users && img->users != self->users) return MW_FW_OTHER_USERS;
     if (img->epoch < self->epoch) return MW_FW_EPOCH;
     const uint32_t a = mw_fw_version_num(img->version), b = mw_fw_version_num(self->version);
     if (a < b) return MW_FW_OLDER;

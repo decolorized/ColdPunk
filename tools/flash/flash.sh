@@ -21,6 +21,14 @@
 # fails when one differs; after the restart Settings -> Firmware check
 # shows the ELF SHA-256 to compare with elf_sha256.txt.
 #
+# 2026-11-28, also before anything is written: the chip's security state
+# (a secured chip is refused: a plain firmware would not start on it), the
+# slot the board starts and the firmware in it (read back: its version,
+# board and security epoch), and whether the storage holds wallets. Another
+# board, an older version or a lower epoch is shown and needs YES; a table
+# change over an EMPTY storage is allowed (nothing to lose). The wallets are
+# never copied to this computer.
+#
 # Uses ./esptool from this folder, or esptool (v5) from PATH.
 set -eu
 cd "$(dirname "$0")"
@@ -59,16 +67,26 @@ BAUD=${2:-921600}
 # the download mode. So: talk to it as it is; only if nothing answers, let
 # esptool reset it the usual way (USB-UART auto-reset).
 BEFORE=no-reset
-# shellcheck disable=SC2086
-if ! "$ESPTOOL" --chip esp32s3 $PORT_ARGS --no-stub --connect-attempts 2 --before no-reset --after no-reset \
-        get-security-info >/dev/null 2>&1; then
-    BEFORE=default-reset
+if ! saf_secinfo no-reset 2; then
     echo "Not in the download mode yet: esptool resets the board (or hold BOOT and press RESET, then run this again)."
+    saf_secinfo default-reset 3 || lay_die "cannot talk to the board (port? hold BOOT and press RESET)"
 fi
 
-# The board and its partition table against this folder's layout.
+# 2026-11-28 (layout.sh, saf_*): a secured chip takes no plain firmware; then
+# what the board has - its flash, its partition table, which slot it starts,
+# the firmware there (version, board, security epoch from its info) and
+# whether its storage holds wallets - against this folder. Anything that can
+# cost the wallets is refused; anything risky is shown and needs YES.
+saf_plain_chip
 lay_probe
+saf_running
+saf_now
+saf_dump "${COLDPUNK_BACKUPS:-$(pwd)/../../backups}" before-flash
+saf_new coldpunk.bin
+saf_judge
 lay_decide full "$BOARD_MB" coldpunk.bin
+saf_warn
+saf_one_slot
 
 # shellcheck disable=SC2086
 "$ESPTOOL" --chip esp32s3 $PORT_ARGS --baud "$BAUD" \

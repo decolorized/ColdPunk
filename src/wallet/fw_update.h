@@ -59,7 +59,7 @@ typedef struct {
     uint8_t  flash_mb;       // MW_FLASH_MB of the build
     uint8_t  ab;             // MW_FLASH_AB
     uint8_t  flags;          // 0 (reserved)
-    uint8_t  rsv;
+    uint8_t  users;          // MW_USERS_SLOTS (2026-11-28; 0 in older images)
     char     version[16];    // MW_FIRMWARE_VERSION, "a.b.c"
     char     board[32];      // BOARD_NAME
     uint32_t end;            // MW_FW_INFO_END
@@ -101,6 +101,7 @@ typedef enum {
     MW_FW_SAME,          // the same version (only with "reinstall")
     MW_FW_EPOCH,         // security epoch below this device's
     MW_FW_NO_KEY,        // this device has no update key: updates are off
+    MW_FW_OTHER_USERS,   // built for another number of account slots
 } mw_fw_why_t;
 
 typedef struct {
@@ -118,6 +119,7 @@ typedef struct {
     uint32_t    epoch;
     uint8_t     flash_mb;
     bool        ab;
+    uint8_t     users;              // MW_USERS_SLOTS (0: not compared)
     size_t      slot;               // size of the slot the file goes to (all of it)
     const uint8_t (*keys)[32];      // accepted key digests
     int         nkeys;
@@ -145,7 +147,9 @@ void mw_fw_verify_finish(mw_fw_verify_t* v, const mw_fw_self_t* self,
 // the first bytes and the size. MW_FW_OK or NOT_IMAGE / TOO_BIG.
 mw_fw_why_t mw_fw_precheck(const uint8_t* head, size_t head_len, size_t total,
                            size_t slot);
-// The rules alone (info already checked): board, layout, epoch, version.
+// The rules alone (info already checked): board, layout, account slots,
+// epoch, version. The number of account slots changes only by cable (the
+// flash scripts check what it does to the board), never from the card.
 mw_fw_why_t mw_fw_admit(const mw_fw_info_t* img, const mw_fw_self_t* self,
                         bool reinstall);
 

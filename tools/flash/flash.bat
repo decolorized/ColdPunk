@@ -22,6 +22,14 @@ rem image after writing (MD5 of the flash against the file) and fails when
 rem one differs; after the restart Settings -^> Firmware check shows the ELF
 rem SHA-256 to compare with elf_sha256.txt.
 rem
+rem 2026-11-28, also before anything is written: the chip's security state
+rem (a secured chip is refused: a plain firmware would not start on it), the
+rem slot the board starts and the firmware in it (read back: its version,
+rem board and security epoch), and whether the storage holds wallets. Another
+rem board, an older version or a lower epoch is shown and needs YES; a table
+rem change over an EMPTY storage is allowed (nothing to lose). The wallets
+rem are never copied to this computer.
+rem
 rem Uses esptool.exe from this folder, or esptool (v5) from PATH.
 setlocal
 cd /d "%~dp0"
@@ -66,10 +74,11 @@ set "BEFORE=no-reset"
 "%ESPTOOL%" --chip esp32s3 %PORT_ARGS% --no-stub --connect-attempts 2 --before no-reset --after no-reset get-security-info >nul 2>nul || set "BEFORE=default-reset"
 if "%BEFORE%"=="default-reset" echo Not in the download mode yet: esptool resets the board ^(or hold BOOT and press RESET, then run this again^).
 
-rem The board and its partition table against this folder's layout.
+rem The chip, the board, its partition table and what it runs against this
+rem folder (layout.ps1).
 set "PSPORT="
 if not "%PORT%"=="" set "PSPORT=-Port %PORT%"
-powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action probe -Esptool "%ESPTOOL%" %PSPORT% -Before %BEFORE% -App coldpunk.bin
+powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action probe -Esptool "%ESPTOOL%" %PSPORT% -Before %BEFORE% -Baud %BAUD% -App coldpunk.bin
 if errorlevel 1 goto :fail
 set "BEFORE=no-reset"
 
