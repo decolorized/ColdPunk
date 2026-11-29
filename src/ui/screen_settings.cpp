@@ -963,6 +963,10 @@ static void pt_update(void) {
 // types the password; then the other slot is written, read back, checked
 // again and made the boot slot. The new firmware stays only after the first
 // correct password (mw_fw_boot_confirm in flows.cpp).
+// 2026-11-29 (owner): ONE firmware slot - at the user's own risk: the danger
+// said at the start and confirmed, at least 50 % battery or USB, a last
+// confirmation after the password; the file into PSRAM and checked there,
+// then written over the running firmware (no trial start, no way back).
 // ---------------------------------------------------------------------------
 static int s_fw_pct = -1;
 static void fw_prog(int pct) {
@@ -970,6 +974,8 @@ static void fw_prog(int pct) {
     s_fw_pct = pct;
     mw_ui_progress(TX(XSTR_FWU_TITLE), pct * 10, NULL);
 }
+
+static void fw_noop_job(void* arg) { (void)arg; }
 
 static const char* layout_name(uint8_t mb, bool ab) {
     const mw_layout_t* l = mw_layout_find(mb, ab);
@@ -1015,19 +1021,23 @@ static void fw_refusal(const mw_fw_result_t* r) {
 static void fw_sd_update(void) {
     if (lockout_note()) return;
     const mw_fw_info_t* me = mw_fw_self_info();
+    const bool inplace = mw_fw_inplace();
     switch (mw_fw_sd_possible()) {
-    case MW_FW_OTHER_LAYOUT: {
-        char msg[400];   // the Russian text alone is about 330 bytes
-        snprintf(msg, sizeof msg, TX(XSTR_FWU_NO_SLOT), layout_name(me->flash_mb, me->ab != 0),
-                 layout_name(me->flash_mb, true));
-        mw_ui_message(TX(XSTR_FWU_TITLE), msg);
+    case MW_FW_OTHER_LAYOUT:
+        mw_ui_message(TX(XSTR_FWU_TITLE), TX(XSTR_FWU_FAIL_IO));
         return;
-    }
     case MW_FW_NO_KEY:
         mw_ui_message(TX(XSTR_FWU_TITLE), TX(XSTR_FWU_NO_KEY));
         return;
     default:
         break;
+    }
+    if (inplace) {
+        char msg[640];   // the Russian text alone is about 480 bytes
+        snprintf(msg, sizeof msg, TX(XSTR_FWU_NO_SLOT), layout_name(me->flash_mb, me->ab != 0),
+                 layout_name(me->flash_mb, true));
+        if (!mw_ui_confirm(TX(XSTR_FWU_TITLE), msg, TX(XSTR_FWU_INPLACE_GO), T(STR_CANCEL)))
+            return;
     }
     if (mw_sd_ensure() != MW_OK) {
         mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
@@ -1102,9 +1112,9 @@ static void fw_sd_update(void) {
         }
     }
     const int batt = mw_battery_percent();
-    if (batt >= 0 && batt < 30 && !mw_usb_connected()) {
+    if (batt >= 0 && batt < (inplace ? 50 : 30) && !mw_usb_connected()) {
         char msg[160];
-        snprintf(msg, sizeof(msg), TX(XSTR_PT_LOW_BATT), batt);
+        snprintf(msg, sizeof(msg), TX(inplace ? XSTR_FWU_INPLACE_BATT : XSTR_PT_LOW_BATT), batt);
         mw_sd_release();
         mw_ui_message(TX(XSTR_FWU_TITLE), msg);
         return;
@@ -1125,22 +1135,41 @@ static void fw_sd_update(void) {
     mw_memzero(pw, sizeof(pw));
     mw_session_wipe_input();
     if (e != MW_OK) { mw_sd_release(); return; }
+    if (inplace && !mw_ui_confirm(TX(XSTR_FWU_TITLE), TX(XSTR_FWU_INPLACE_LAST),
+                                  TX(XSTR_FWU_INPLACE_GO), T(STR_CANCEL))) {
+        mw_sd_release();
+        return;
+    }
 
-    // 4. Into the other slot, read back, checked; then the switch.
-    mw_ui_message_timeout(TX(XSTR_FWU_TITLE), TX(XSTR_FWU_WRITING), 2500);
+    // 4. Into the other slot (one slot: into PSRAM), read back, checked; then
+    // the switch (one slot: the copy over the running firmware).
+    mw_ui_message_timeout(TX(XSTR_FWU_TITLE), TX(inplace ? XSTR_FWU_INPLACE_READ : XSTR_FWU_WRITING),
+                          2500);
     static mw_fw_result_t w;
     s_fw_pct = -1;
     fw_prog(0);
     e = mw_fw_sd_install(path, reinstall, r.file_sha, fw_prog, &w);
     mw_ui_progress_close();
     mw_sd_release();
-    if (e == MW_OK) e = mw_fw_activate(&w);
+    if (e == MW_OK && inplace) {
+        // The last thing on the screen: from the first erase on nothing is
+        // drawn any more (the display code is in the flash being written).
+        mw_ui_progress(TX(XSTR_FWU_TITLE), 1000, TX(XSTR_FWU_INPLACE_WRITING));
+        mw_ui_sync_call(fw_noop_job, NULL);
+        mw_delay_ms(500);                                // drawn and sent to the panel
+        e = mw_fw_activate(&w);                          // restarts by itself
+        mw_ui_progress_close();
+    } else if (e == MW_OK) {
+        e = mw_fw_activate(&w);
+    }
     if (e == MW_OK) {
         mw_ui_message(T(STR_SUCCESS), TX(XSTR_FWU_DONE));
         mw_reboot();
         return;
     }
-    mw_ui_message(T(STR_ERR_GENERIC), TX(e == MW_ERR_CHECKSUM ? XSTR_FWU_FAIL_CHECK : XSTR_FWU_FAIL_IO));
+    mw_ui_message(T(STR_ERR_GENERIC),
+                  TX(e == MW_ERR_MEMORY && inplace ? XSTR_FWU_INPLACE_NOMEM
+                     : e == MW_ERR_CHECKSUM ? XSTR_FWU_FAIL_CHECK : XSTR_FWU_FAIL_IO));
 }
 
 // Burning the eFuses that lock JTAG and the download modes (v0.3).

@@ -78,8 +78,9 @@ layout_menu() {
     echo "   16        16 MB, two firmware slots (SD update)"
     echo "   8          8 MB, two firmware slots (SD update)"
     echo "   4          4 MB, two firmware slots (SD update)"
-    echo "   8-1slot    8 MB, one slot - DANGEROUS: no SD update, nothing to fall back to"
-    echo "   4-1slot    4 MB, one slot - DANGEROUS: no SD update, nothing to fall back to"
+    echo "   8-1slot    8 MB, ONE OTA slot - UNSAFE: SD update only at your own risk (it overwrites"
+    echo "              the running firmware; a power cut then and nothing starts)"
+    echo "   4-1slot    4 MB, ONE OTA slot - UNSAFE: the same"
 }
 
 # The boards: "NAME|header file|comment" from the selector of board_config.h.
@@ -172,10 +173,11 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as c
     echo "Saved: board $1, layout $(layout_out "$2") (build scripts: $2), type $3, build $4, links $links."
     board_links_note "$1" "$links"
     case "$2" in 8|4)
-        echo "WARNING: ONE firmware slot ($(layout_out "$2")): no update from the SD card - there it would"
-        echo "         overwrite the running firmware, and a power cut would leave nothing"
-        echo "         that starts. Every update by cable; once locked (secure), a failed"
-        echo "         update leaves the device dark until flashed again. Two slots: $(layout_out "${2}ab")." ;;
+        echo "WARNING: UNSAFE - ONE OTA (firmware) slot ($(layout_out "$2")): an update from the SD card"
+        echo "         is possible only at your own risk - it overwrites the running firmware,"
+        echo "         and a power cut then leaves nothing that starts (cable flash only, no way"
+        echo "         back; the device asks twice). Once locked (secure), a failed update leaves"
+        echo "         the device dark until flashed again. Two slots: $(layout_out "${2}ab")." ;;
     esac
     echo
     echo "Next:"
@@ -395,6 +397,15 @@ echo "2. Flash layout (the size of the flash chip; two slots = SD update)"
 layout_menu
 layout_default
 layout=$(ask "Layout" "$def")
+# 2026-11-29 (owner): one OTA slot only with YES (anything else: two slots).
+case "$(layout_in "$layout")" in 8|4)
+    echo "   UNSAFE: ONE OTA slot. An SD update writes OVER the running firmware: a power"
+    echo "   cut then and nothing starts (cable flash only, no way back). At your own risk."
+    printf "   Type YES to keep %s (anything else: %s): " "$layout" "${layout%-1slot}" >&2
+    read -r a || a=
+    if [ "$a" = YES ]; then echo "   $layout, at your own risk."
+    else layout=${layout%-1slot}; layout=${layout%-1}; echo "   Layout $layout (two slots)."; fi ;;
+esac
 if [ -n "$DET_MB" ]; then
     case "$(layout_in "$layout")" in 16) m=16 ;; 8|8ab) m=8 ;; *) m=4 ;; esac
     [ "$m" = "$DET_MB" ] || echo "WARNING: the board has $DET_MB MB, the layout is for $m MB: flash.sh will refuse it."

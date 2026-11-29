@@ -30,5 +30,5 @@ $text = ($lines -join "`n") + "`n"
 $old = $null
 if (Test-Path -LiteralPath $Out) { $old = [IO.File]::ReadAllText($Out) }
 if ($old -cne $text) { [IO.File]::WriteAllText($Out, $text, (New-Object System.Text.UTF8Encoding($false))) }
-Write-Host "Account slots: $n (layout $Layout holds up to $max)."
+Write-Host "Account slots in this build: $n (this $Mb MB flash layout allows 1..$max). Each slot is an account or an empty decoy of the same size."
 exit 0

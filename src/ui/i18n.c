@@ -681,7 +681,7 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_SPACE_DISK]       = "\n\nХранилище (флеш)\n всего: %u КБ\n занято: %u КБ\n свободно: %u КБ\n резерв для других\n аккаунтов: %u КБ",
     // 2026-11-28: firmware update from the SD card
     [XSTR_FWU_TITLE] = "Обновить прошивку с SD",
-    [XSTR_FWU_NO_SLOT] = "Один слот прошивки\n(вариант %s). С SD здесь\nопасно: прошивка затёрла\nбы сама себя, при сбое\nпитания нечего запускать.\nПоэтому выключено.\nПрошейте кабелем вариант\nс двумя слотами (%s,\nflash full).",
+    [XSTR_FWU_NO_SLOT] = "ОПАСНО: один слот\nпрошивки (вариант %s).\nНовая прошивка запишется\nповерх работающей. Сбой\nпитания в это время\n(около минуты) - и\nустройство не запустится,\nтолько прошивка кабелем.\nОтката нет. Безопасно:\nвариант %s (два слота).",
     [XSTR_FWU_NO_KEY] = "В прошивке нет ключа\nобновлений (собрана без\nkeys/). Соберите её\nbuild-update или\nbuild-secure и прошейте\nкабелем один раз.",
     [XSTR_FWU_NO_FILES] = "На карте нет файлов\nпрошивки: *.bin в корне\nили в папке /update.",
     [XSTR_FWU_CHECKING] = "Проверка подписи файла.\nФлеш пока не трогается.",
@@ -708,6 +708,12 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_FWU_UPDATED] = "Прошивка обновлена:\n%s -> %s.",
     [XSTR_FWU_ROLLED_BACK] = "Новая прошивка %s не\nподтверждена (не\nзапустилась или не было\nвхода с паролем).\nСнова работает %s.",
     [XSTR_JTAG_W_NOKEY] = "В прошивке нет ключа\nобновлений с SD. После\nблокировки её не обновить\nничем. Сначала прошейте\nсборку с ключом\n(build-update) кабелем.",
+    [XSTR_FWU_INPLACE_GO] = "На свой риск",
+    [XSTR_FWU_INPLACE_LAST] = "Последнее подтверждение.\nСейчас прошивка будет\nзаписана поверх\nработающей. Не\nвыключайте питание, пока\nустройство само не\nперезапустится (около\nминуты).",
+    [XSTR_FWU_INPLACE_READ] = "Чтение файла в память и\nпроверка. Флеш пока не\nтронут.",
+    [XSTR_FWU_INPLACE_WRITING] = "ИДЕТ ЗАПИСЬ.\nНЕ ВЫКЛЮЧАЙТЕ ПИТАНИЕ.\nЭкран не меняется до\nперезапуска (около\nминуты).",
+    [XSTR_FWU_INPLACE_NOMEM] = "Не хватило памяти\n(PSRAM) для копии\nпрошивки. Ничего не\nзаписано.",
+    [XSTR_FWU_INPLACE_BATT] = "Заряд %d%%: для записи\nповерх прошивки нужно\nне меньше 50%% или USB.",
 };
 
 static const char* const X_EN[XSTR_COUNT] = {
@@ -1223,7 +1229,7 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_SPACE_DISK]       = "\n\nStorage (flash)\n total: %u KB\n used: %u KB\n free: %u KB\n kept for other\n accounts: %u KB",
     // 2026-11-28: firmware update from the SD card
     [XSTR_FWU_TITLE] = "Update firmware from SD",
-    [XSTR_FWU_NO_SLOT] = "One firmware slot\n(variant %s). From SD it\nis DANGEROUS here: the\nfirmware would overwrite\nitself, a power cut and\nnothing starts. So it is\noff. Flash the variant\nwith two slots (%s,\nflash full) by cable.",
+    [XSTR_FWU_NO_SLOT] = "DANGER: one firmware\nslot (variant %s). The\nnew firmware is written\nover the running one. A\npower cut then (about a\nminute) and nothing\nstarts: cable flash only.\nNo way back. Safe:\nvariant %s (two slots).",
     [XSTR_FWU_NO_KEY] = "This firmware has no update\nkey (built without keys/).\nBuild it with build-update\nor build-secure and flash\nit by cable once.",
     [XSTR_FWU_NO_FILES] = "No firmware files on the\ncard: *.bin in the root\nor in /update.",
     [XSTR_FWU_CHECKING] = "Checking the signature.\nThe flash is not touched\nyet.",
@@ -1250,6 +1256,12 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_FWU_UPDATED] = "Firmware updated:\n%s -> %s.",
     [XSTR_FWU_ROLLED_BACK] = "The new firmware %s was\nnot confirmed (it did not\nstart, or no password\nlogin). %s runs again.",
     [XSTR_JTAG_W_NOKEY] = "This firmware has no key\nfor SD updates. Once\nlocked it cannot be\nupdated at all. First\nflash a build with a key\n(build-update) by cable.",
+    [XSTR_FWU_INPLACE_GO] = "At my own risk",
+    [XSTR_FWU_INPLACE_LAST] = "Last confirmation. The\nfirmware is now written\nover the running one. Do\nnot cut the power until\nthe device restarts by\nitself (about a minute).",
+    [XSTR_FWU_INPLACE_READ] = "Reading the file into\nmemory and checking it.\nThe flash is not touched\nyet.",
+    [XSTR_FWU_INPLACE_WRITING] = "WRITING.\nDO NOT CUT THE POWER.\nThe screen stays like\nthis until the restart\n(about a minute).",
+    [XSTR_FWU_INPLACE_NOMEM] = "Not enough memory (PSRAM)\nfor the firmware copy.\nNothing was written.",
+    [XSTR_FWU_INPLACE_BATT] = "Battery %d%%: writing\nover the firmware needs\nat least 50%% or USB.",
 };
 
 /* ------------------------------------------------------------------ */

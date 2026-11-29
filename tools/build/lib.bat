@@ -84,7 +84,7 @@ if not defined PT_CSV (
 )
 set "PROFILE=%PROFILE%%VSUF%"
 set "SUFFIX=%SUFFIX%%VSUF%"
-if "%AB%"=="0" echo WARNING: layout %LAYOUT% has ONE firmware slot - DANGEROUS: no safe update ^(SD card^), and once locked never a safe update by cable either. %FLASH_MB%ab is the A/B layout for %FLASH_MB% MB.
+if "%AB%"=="0" echo WARNING: layout %LAYOUT% has ONE firmware slot - UNSAFE: an SD update overwrites the running firmware ^(own risk: a power cut during it and nothing starts^), and once locked never a safe update by cable either. %FLASH_MB%ab is the A/B layout for %FLASH_MB% MB.
 
 rem arduino-cli wants the sketch folder named after the .ino file.
 for %%I in ("%ROOT%") do set "DIRNAME=%%~nxI"

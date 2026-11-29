@@ -89,7 +89,7 @@ cp_init() {
         *) die "unknown flash layout '$LAYOUT' (16, 8ab, 8, 4ab or 4)" ;;
     esac
     PROFILE="$PROFILE$VSUF"; SUFFIX="$SUFFIX$VSUF"
-    [ "$AB" = 1 ] || echo "WARNING: layout $LAYOUT has ONE firmware slot - DANGEROUS: no safe update (SD card), and once locked never a safe update by cable either. ${FLASH_MB}ab is the A/B layout for $FLASH_MB MB."
+    [ "$AB" = 1 ] || echo "WARNING: layout $LAYOUT has ONE firmware slot - UNSAFE: an SD update overwrites the running firmware (own risk: a power cut during it and nothing starts), and once locked never a safe update by cable either. ${FLASH_MB}ab is the A/B layout for $FLASH_MB MB."
     # arduino-cli wants the sketch folder named after the .ino file.
     [ "$(basename "$ROOT")" = "ColdPunk" ] ||
         die "the project folder must be named ColdPunk (it is $(basename "$ROOT"))"
@@ -183,7 +183,7 @@ cp_users() {
         fi
     } > "$uf.new"
     if cmp -s "$uf.new" "$uf"; then rm -f "$uf.new"; else mv "$uf.new" "$uf"; fi
-    echo "Account slots: $USERS (layout $LAYOUT holds up to $max)."
+    echo "Account slots in this build: $USERS (this ${FLASH_MB} MB flash layout allows 1..$max). Each slot is an account or an empty decoy of the same size."
 }
 
 sha256() {

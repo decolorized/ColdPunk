@@ -16,6 +16,23 @@
 //   * esp_ota_end() accepts an image with the signature sector appended
 //     (--secure-pad-v2) on a build without CONFIG_SECURE_BOOT in the app.
 //
+// 2026-11-29 (owner, at the user's own risk): ONE firmware slot (layouts
+// 8-1slot / 4-1slot). There is no other slot, so the file goes into PSRAM,
+// is read back and checked there like a slot, and mw_fw_activate() writes it
+// over the RUNNING firmware from IRAM: the other core stalled, interrupts
+// and watchdogs off, the flash driver without the OS (as the panic handler
+// writes a core dump), sector 0 (the image header) erased first and written
+// last, every sector read back (not with flash encryption: the raw read is
+// ciphertext), then the chip restarts. A power cut in those ~30-60 s leaves
+// nothing that starts: cable flash only. No trial start, no way back.
+// More ASSUMPTIONS (not tried on hardware):
+//   * esp_flash_erase_region / _write / _write_encrypted / _read and what
+//     they call are in IRAM (CONFIG_SPI_FLASH_PLACE_FUNCTIONS_IN_IRAM, the
+//     IDF default), and with esp_flash_app_disable_os_functions() they do
+//     not refuse the running firmware's region (no region_protected check);
+//   * the task that calls mw_fw_activate() has its stack in internal RAM
+//     (checked: otherwise nothing is written).
+//
 // SPDX-License-Identifier: MIT
 #if defined(ARDUINO) && !defined(MW_HOST_BUILD)
 
@@ -29,7 +46,18 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "esp_attr.h"
+#include "esp_cpu.h"
 #include "esp_efuse.h"
+#include "esp_flash.h"
+#include "esp_flash_encrypt.h"
+#include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
+#include "esp_rom_sys.h"
+#include "esp32s3/rom/cache.h"
+#include "freertos/FreeRTOS.h"
+#include "hal/wdt_hal.h"
+#include "soc/timer_group_struct.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_secure_boot.h"
@@ -57,6 +85,10 @@ extern "C" __attribute__((used)) const mw_fw_info_t mw_fw_info_image = {
     0, (uint8_t)MW_USERS_SLOTS,                      // flags, account slots
     MW_FIRMWARE_VERSION, BOARD_NAME, MW_FW_INFO_END,
 };
+
+// spi_flash (esp_flash_internal.h): the flash driver without the OS, as the
+// panic handler uses it; declared here so no private header path is needed.
+extern "C" esp_err_t esp_flash_app_disable_os_functions(esp_flash_t* chip);
 
 // Arduino core (esp32-hal-misc.c): true = the app confirms itself.
 extern "C" bool verifyRollbackLater(void) { return true; }
@@ -100,6 +132,26 @@ const esp_partition_t* target(void)
     return (next && run && next->address != run->address) ? next : NULL;
 }
 
+// One firmware slot: the update can only overwrite the running one.
+bool inplace(void)
+{
+    return !MW_FLASH_AB && !target() && esp_ota_get_running_partition() != NULL;
+}
+
+// In place: the checked copy in PSRAM, kept from install to activate.
+uint8_t* s_img = NULL;
+size_t   s_img_len = 0, s_img_cap = 0;
+
+void img_free(void)
+{
+    if (s_img) {
+        memset(s_img, 0xFF, s_img_cap);
+        heap_caps_free(s_img);
+    }
+    s_img = NULL;
+    s_img_len = s_img_cap = 0;
+}
+
 // ---- the card and the slot ------------------------------------------------------
 struct dev_io_t {
     const char*            path;
@@ -107,6 +159,7 @@ struct dev_io_t {
     const esp_partition_t* part;
     esp_ota_handle_t       h;
     bool                   open, ended;
+    bool                   ram;          // in place: the slot is s_img
     void                   (*cb)(int);
 };
 
@@ -129,6 +182,17 @@ mw_err_t d_begin(void* c, size_t len)
 {
     dev_io_t* d = (dev_io_t*)c;
     if (!d->part || len > d->part->size) return MW_ERR_RANGE;
+    if (d->ram) {
+        img_free();
+        s_img = (uint8_t*)heap_caps_malloc(len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_img) {
+            MW_LOGE("fwupd", "no %u bytes of PSRAM for the in-place update", (unsigned)len);
+            return MW_ERR_MEMORY;
+        }
+        s_img_cap = len;
+        d->open = true;
+        return MW_OK;
+    }
     const esp_err_t e = esp_ota_begin(d->part, OTA_WITH_SEQUENTIAL_WRITES, &d->h);
     if (e != ESP_OK) {
         MW_LOGE("fwupd", "esp_ota_begin: %s", esp_err_to_name(e));
@@ -141,6 +205,12 @@ mw_err_t d_begin(void* c, size_t len)
 mw_err_t d_write(void* c, const uint8_t* b, size_t len)
 {
     dev_io_t* d = (dev_io_t*)c;
+    if (d->ram) {
+        if (!s_img || len > s_img_cap - s_img_len) return MW_ERR_RANGE;
+        memcpy(s_img + s_img_len, b, len);
+        s_img_len += len;
+        return MW_OK;
+    }
     const esp_err_t e = esp_ota_write(d->h, b, len);
     if (e != ESP_OK) MW_LOGE("fwupd", "esp_ota_write: %s", esp_err_to_name(e));
     return e == ESP_OK ? MW_OK : MW_ERR_IO;
@@ -149,6 +219,10 @@ mw_err_t d_write(void* c, const uint8_t* b, size_t len)
 mw_err_t d_finish(void* c)
 {
     dev_io_t* d = (dev_io_t*)c;
+    if (d->ram) {
+        d->ended = true;
+        return (s_img && s_img_len == s_img_cap) ? MW_OK : MW_ERR_CHECKSUM;
+    }
     const esp_err_t e = esp_ota_end(d->h);               // also the image check of ESP-IDF
     d->ended = true;
     if (e != ESP_OK) MW_LOGE("fwupd", "esp_ota_end: %s", esp_err_to_name(e));
@@ -158,12 +232,22 @@ mw_err_t d_finish(void* c)
 mw_err_t d_dread(void* c, size_t off, uint8_t* b, size_t len)
 {
     dev_io_t* d = (dev_io_t*)c;
+    if (d->ram) {
+        if (!s_img || off > s_img_len || len > s_img_len - off) return MW_ERR_RANGE;
+        memcpy(b, s_img + off, len);
+        return MW_OK;
+    }
     return esp_partition_read(d->part, off, b, len) == ESP_OK ? MW_OK : MW_ERR_IO;
 }
 
 void d_abort(void* c)
 {
     dev_io_t* d = (dev_io_t*)c;
+    if (d->ram) {                    // the flash was never touched
+        img_free();
+        d->open = false;
+        return;
+    }
     if (d->open && !d->ended) esp_ota_abort(d->h);
     d->open = false;
     // No image start: the slot reads as empty (Settings -> Firmware check)
@@ -183,6 +267,10 @@ mw_err_t open_file(dev_io_t* d, const char* path, void (*cb)(int), mw_fw_io_t* i
     d->path = path;
     d->cb = cb;
     d->part = target();
+    if (!d->part && inplace()) {
+        d->part = esp_ota_get_running_partition();
+        d->ram = true;
+    }
     if (!d->part) return MW_ERR_NOT_SUPPORTED;
     const mw_err_t e = mw_sd_stream_open(path, &d->len);
     if (e != MW_OK) return e;
@@ -253,6 +341,112 @@ void note_check(void)
     pend_clear();
 }
 
+// ---- in place: the copy over the running firmware --------------------------------
+// From the first erase on, nothing in flash may run: this code, what it
+// calls and every byte it touches are in IRAM / DRAM (the image in PSRAM is
+// read only while the flash driver has the cache on again between two
+// operations).
+struct ow_t {
+    esp_flash_t*   chip;
+    uint32_t       base;     // the running slot
+    const uint8_t* src;      // the checked copy (PSRAM)
+    size_t         len;      // a multiple of MW_FW_SECTOR
+    uint32_t*      sec;      // one sector, internal RAM
+    uint32_t*      chk;      // its read-back, internal RAM
+    bool           enc;      // flash encryption on
+};
+
+IRAM_ATTR __attribute__((noinline)) void ow_copy(uint32_t* d, const uint8_t* s)
+{
+    const volatile uint32_t* w = (const volatile uint32_t*)s;   // no memcpy (flash)
+    for (size_t i = 0; i < MW_FW_SECTOR / 4; ++i) d[i] = w[i];
+}
+
+IRAM_ATTR __attribute__((noinline)) bool ow_sector(const ow_t* o, uint32_t off)
+{
+    for (int t = 0; t < 3; ++t) {
+        if (esp_flash_erase_region(o->chip, o->base + off, MW_FW_SECTOR) != ESP_OK) continue;
+        const esp_err_t e = o->enc
+            ? esp_flash_write_encrypted(o->chip, o->base + off, o->sec, MW_FW_SECTOR)
+            : esp_flash_write(o->chip, o->sec, o->base + off, MW_FW_SECTOR);
+        if (e != ESP_OK) continue;
+        if (o->enc) return true;             // a raw read gives the ciphertext
+        if (esp_flash_read(o->chip, o->chk, o->base + off, MW_FW_SECTOR) != ESP_OK) continue;
+        uint32_t diff = 0;
+        for (size_t i = 0; i < MW_FW_SECTOR / 4; ++i) diff |= o->sec[i] ^ o->chk[i];
+        if (!diff) return true;
+    }
+    return false;
+}
+
+IRAM_ATTR __attribute__((noinline, noreturn)) void ow_run(const ow_t* o)
+{
+    const uint32_t n = (uint32_t)(o->len / MW_FW_SECTOR);
+    // The header first: from here on an interrupted copy is no image at all,
+    // never half of one that the bootloader might try.
+    for (int t = 0; t < 3; ++t)
+        if (esp_flash_erase_region(o->chip, o->base, MW_FW_SECTOR) == ESP_OK) break;
+    for (uint32_t i = 1; i < n; ++i) {
+        ow_copy(o->sec, o->src + (size_t)i * MW_FW_SECTOR);
+        (void)ow_sector(o, i * MW_FW_SECTOR);
+    }
+    ow_copy(o->sec, o->src);
+    (void)ow_sector(o, 0);
+    esp_rom_software_reset_system();
+    for (;;) {}
+}
+
+void wdt_off(void)
+{
+    wdt_hal_context_t c;
+    memset(&c, 0, sizeof c);
+    c.inst = WDT_MWDT0; c.mwdt_dev = &TIMERG0;
+    wdt_hal_write_protect_disable(&c); wdt_hal_disable(&c); wdt_hal_write_protect_enable(&c);
+    c.inst = WDT_MWDT1; c.mwdt_dev = &TIMERG1;
+    wdt_hal_write_protect_disable(&c); wdt_hal_disable(&c); wdt_hal_write_protect_enable(&c);
+    wdt_hal_context_t rw = RWDT_HAL_CONTEXT_DEFAULT();
+    wdt_hal_write_protect_disable(&rw); wdt_hal_disable(&rw); wdt_hal_write_protect_enable(&rw);
+}
+
+// Returns only with an error found before anything is erased.
+mw_err_t overwrite_running(const esp_partition_t* run)
+{
+    if (!run || !s_img || !s_img_len || s_img_len % MW_FW_SECTOR || s_img_len > run->size)
+        return MW_ERR_INVALID_ARG;
+    if (!esp_flash_default_chip || run->flash_chip != esp_flash_default_chip)
+        return MW_ERR_NOT_SUPPORTED;
+    uint32_t* sec = (uint32_t*)heap_caps_aligned_alloc(16, MW_FW_SECTOR,
+                                                       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint32_t* chk = (uint32_t*)heap_caps_aligned_alloc(16, MW_FW_SECTOR,
+                                                       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    static DRAM_ATTR ow_t o;
+    const bool stack_ok = esp_ptr_internal(__builtin_frame_address(0));
+    if (!sec || !chk || !stack_ok || !esp_ptr_internal(&o)) {
+        MW_LOGE("fwupd", "in place: no internal RAM (stack %d)", (int)stack_ok);
+        heap_caps_free(sec);
+        heap_caps_free(chk);
+        return MW_ERR_MEMORY;
+    }
+    o.chip = esp_flash_default_chip;
+    o.base = run->address;
+    o.src = s_img;
+    o.len = s_img_len;
+    o.sec = sec;
+    o.chk = chk;
+    o.enc = esp_flash_encryption_enabled();
+    MW_LOGE("fwupd", "in place: %u bytes over %s at 0x%x, restart follows",
+            (unsigned)o.len, run->label, (unsigned)o.base);
+    esp_rom_delay_us(50 * 1000);                         // the log line out
+    Cache_WriteBack_All();                               // the copy really in PSRAM
+    portDISABLE_INTERRUPTS();                            // no task switch from here
+#if !CONFIG_FREERTOS_UNICORE
+    esp_cpu_stall(esp_cpu_get_core_id() == 0 ? 1 : 0);
+#endif
+    wdt_off();
+    (void)esp_flash_app_disable_os_functions(o.chip);
+    ow_run(&o);
+}
+
 }  // namespace
 
 // ---- the API ---------------------------------------------------------------------------
@@ -270,10 +464,15 @@ extern "C" void mw_fw_self(mw_fw_self_t* out)
     out->flash_mb = i->flash_mb;
     out->ab = i->ab != 0;
     out->users = i->users;
-    out->slot = t ? t->size : 0;
+    const bool ip = !t && inplace();
+    const esp_partition_t* run = ip ? esp_ota_get_running_partition() : NULL;
+    out->slot = t ? t->size : (run ? run->size : 0);
+    out->inplace = ip;
     out->keys = (const uint8_t (*)[32])s_keys;
     out->nkeys = s_nkeys;
 }
+
+extern "C" bool mw_fw_inplace(void) { return inplace(); }
 
 extern "C" mw_fw_why_t mw_fw_sd_possible(void)
 {
@@ -349,6 +548,22 @@ extern "C" mw_err_t mw_fw_sd_install(const char* path, bool reinstall, const uin
 
 extern "C" mw_err_t mw_fw_activate(const mw_fw_result_t* r)
 {
+    if (inplace()) {
+        const esp_partition_t* run = esp_ota_get_running_partition();
+        if (!r || r->why != MW_FW_OK || !run || !s_img || s_img_len != r->len)
+            return MW_ERR_INVALID_ARG;
+        pend_t p;
+        memset(&p, 0, sizeof p);
+        p.magic = kPendMagic;
+        p.slot = run->address;                 // the same slot: "updated" after the start
+        snprintf(p.from, sizeof p.from, "%s", MW_FIRMWARE_VERSION);
+        snprintf(p.to, sizeof p.to, "%s", r->info.version);
+        if (!pend_store(&p)) return MW_ERR_IO;
+        const mw_err_t e = overwrite_running(run);     // returns only before any erase
+        pend_clear();
+        img_free();
+        return e;
+    }
     const esp_partition_t* t = target();
     if (!r || r->why != MW_FW_OK || !t) return MW_ERR_INVALID_ARG;
     pend_t p;

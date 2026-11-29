@@ -145,10 +145,11 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     Write-Host "Saved: board $b, layout $(Layout-Out $l) (build scripts: $l), type $t, build $k, links $links."
     Board-LinksNote $b $links
     if ($l -in @('8', '4')) {
-        Write-Host "WARNING: ONE firmware slot ($(Layout-Out $l)): no update from the SD card - there it would"
-        Write-Host '         overwrite the running firmware, and a power cut would leave nothing'
-        Write-Host '         that starts. Every update by cable; once locked (secure), a failed'
-        Write-Host "         update leaves the device dark until flashed again. Two slots: $(Layout-Out ($l + 'ab'))."
+        Write-Host "WARNING: UNSAFE - ONE OTA (firmware) slot ($(Layout-Out $l)): an update from the SD card"
+        Write-Host '         is possible only at your own risk - it overwrites the running firmware,'
+        Write-Host '         and a power cut then leaves nothing that starts (cable flash only, no way'
+        Write-Host '         back; the device asks twice). Once locked (secure), a failed update leaves'
+        Write-Host "         the device dark until flashed again. Two slots: $(Layout-Out ($l + 'ab'))."
     }
     Write-Host ''
     Write-Host 'Next:'
@@ -357,10 +358,20 @@ Write-Host '2. Flash layout (the size of the flash chip; two slots = SD update)'
 Write-Host '   16         16 MB, two firmware slots (SD update)'
 Write-Host '   8           8 MB, two firmware slots (SD update)'
 Write-Host '   4           4 MB, two firmware slots (SD update)'
-Write-Host '   8-1slot     8 MB, one slot - DANGEROUS: no SD update, nothing to fall back to'
-Write-Host '   4-1slot     4 MB, one slot - DANGEROUS: no SD update, nothing to fall back to'
+Write-Host '   8-1slot     8 MB, ONE OTA slot - UNSAFE: SD update only at your own risk (it overwrites'
+Write-Host '               the running firmware; a power cut then and nothing starts)'
+Write-Host '   4-1slot     4 MB, ONE OTA slot - UNSAFE: the same'
 $def = Layout-Default $c $det
 $layout = Ask 'Layout' $def
+# 2026-11-29 (owner): one OTA slot only with YES (anything else: two slots).
+if ((Layout-In $layout) -in @('8', '4')) {
+    Write-Host '   UNSAFE: ONE OTA slot. An SD update writes OVER the running firmware: a power'
+    Write-Host '   cut then and nothing starts (cable flash only, no way back). At your own risk.'
+    $two = ($layout -replace '-1slot$', '') -replace '-1$', ''
+    $a = Read-Host "   Type YES to keep $layout (anything else: $two)"
+    if ($a -ceq 'YES') { Write-Host "   $layout, at your own risk." }
+    else { $layout = $two; Write-Host "   Layout $layout (two slots)." }
+}
 if ($det -and $det.mb) {
     $m = switch -Regex (Layout-In $layout) { '^16$' { 16 } '^8' { 8 } default { 4 } }
     if ($m -ne $det.mb) { Write-Host "WARNING: the board has $($det.mb) MB, the layout is for $m MB: flash.bat will refuse it." }

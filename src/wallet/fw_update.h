@@ -121,6 +121,8 @@ typedef struct {
     bool        ab;
     uint8_t     users;              // MW_USERS_SLOTS (shown, not compared)
     size_t      slot;               // size of the slot the file goes to (all of it)
+    bool        inplace;            // one firmware slot: the update overwrites
+                                    // the running firmware (2026-11-29, own risk)
     const uint8_t (*keys)[32];      // accepted key digests
     int         nkeys;
 } mw_fw_self_t;
@@ -185,8 +187,13 @@ mw_err_t mw_fw_install(const mw_fw_io_t* io, size_t len, const mw_fw_self_t* sel
 // ---- on the device only (fw_update_esp32.cpp) --------------------------------------
 // Why an update from the card is not possible on this device (MW_FW_OK: it is):
 // MW_FW_NO_KEY (no key: a build without keys/, or secure boot without a
-// digest), MW_FW_OTHER_LAYOUT (one firmware slot only).
+// digest), MW_FW_OTHER_LAYOUT (no slot found at all).
+// 2026-11-29 (owner): on a layout with ONE firmware slot it is possible at
+// the user's own risk (mw_fw_inplace): the file is read into PSRAM and
+// checked there, and only then written over the running firmware. A power
+// cut during that write leaves nothing that starts (cable flash only).
 mw_fw_why_t mw_fw_sd_possible(void);
+bool        mw_fw_inplace(void);
 // This firmware: its info (the one in the image) and the rules for the
 // update (keys, slot size).
 const mw_fw_info_t* mw_fw_self_info(void);
@@ -207,7 +214,9 @@ mw_err_t mw_fw_sd_check(const char* path, bool reinstall, void (*progress)(int),
 mw_err_t mw_fw_sd_install(const char* path, bool reinstall, const uint8_t file_sha[32],
                           void (*progress)(int), mw_fw_result_t* out);
 // Makes the written slot the boot slot and remembers the old version for the
-// next start. MW_OK: restart now.
+// next start. MW_OK: restart now. In place (mw_fw_inplace): writes the
+// checked copy from PSRAM over the running firmware and restarts by itself;
+// it returns only with an error found before the first byte is erased.
 mw_err_t mw_fw_activate(const mw_fw_result_t* r);
 
 // After the update: the new firmware is on trial until the first correct

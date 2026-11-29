@@ -36,7 +36,11 @@ kind=${kind:-${CONF_KIND:-release}}
 layout=${layout:-${CONF_LAYOUT:-16}}
 type=${type:-${CONF_TYPE:-plain}}
 case "$layout" in
-    8|4) die "layout $layout has one firmware slot: no update from the SD card (use ${layout}ab)" ;;
+    # 2026-11-29 (owner): one slot - built, at the user's own risk; the
+    # device says the danger and asks twice before it writes.
+    8|4) echo "WARNING: UNSAFE - layout $layout has ONE firmware slot: the device writes this update"
+         echo "         OVER the running firmware. A power cut then (about a minute) and nothing"
+         echo "         starts: cable flash only. No way back. Safe: ${layout}ab (two slots)." ;;
 esac
 [ -f "$SB_KEY" ] || die "no $SB_KEY - run ./make-keys.sh once first (the SD update needs the signing key)"
 echo "SD update build: $type, layout $layout, $kind${links:+, links $links}"

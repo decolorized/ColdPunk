@@ -219,6 +219,29 @@ MW_TEST(test_one_entry_pin_or_passphrase)
     mw_memzero(&pk, sizeof pk);
 }
 
+// Changing the PIN: set, opened with it, set a new one (also from the keys
+// the PIN gave), the old one no longer opens.
+MW_TEST(test_change_pin)
+{
+    uint32_t id = 0, id2 = 0;
+    mw_account_keys_t k;
+    uint8_t left = 0;
+    bool by_pin = false;
+    fresh_store();
+    two_wallets(&id, &id2);
+    CHECK_EQ_INT(mw_wallet_pin_set(id, "1234", &g_pp), MW_OK);
+    CHECK_EQ_INT(mw_wallet_open_pp_or_pin(id, "1234", &k, &left, &by_pin), MW_OK);
+    CHECK(by_pin);
+    CHECK(!k.view_only);
+    CHECK_EQ_INT(mw_wallet_pin_set(id, "5678", &k), MW_OK);
+    CHECK_EQ_INT(mw_wallet_pin_set(id, "5678", &k), MW_OK);      // the same again
+    CHECK_EQ_INT(mw_wallet_open_pp_or_pin(id, "1234", &k, &left, &by_pin), MW_ERR_DECRYPT);
+    CHECK_EQ_INT(mw_wallet_open_pp_or_pin(id, "5678", &k, &left, &by_pin), MW_OK);
+    CHECK(by_pin);
+    CHECK_EQ_MEM(k.pub.spend.b, g_pp.pub.spend.b, 32);
+    mw_memzero(&k, sizeof k);
+}
+
 mw_err_t mw_host_wallet_store_write_v3(bool padded);
 mw_err_t mw_wallet_store_upgrade(void);
 
@@ -261,6 +284,7 @@ int main(void)
     RUN_TEST(test_three_wrong_pins_erase);
     RUN_TEST(test_forget_and_delete);
     RUN_TEST(test_one_entry_pin_or_passphrase);
+    RUN_TEST(test_change_pin);
     RUN_TEST(test_v3_directory_upgrade);
     return mw_test_summary();
 }

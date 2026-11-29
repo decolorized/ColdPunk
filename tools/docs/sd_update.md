@@ -9,19 +9,39 @@ brings the old one back.
 Only the layouts with two firmware slots can do this: 16, 8ab, 4ab
 (flash_layouts.md; configure names them 16, 8 and 4).
 
-## One slot: DANGEROUS, so not offered
+## One slot: UNSAFE, only at your own risk (2026-11-29)
 
 The one-slot layouts 8 and 4 (configure: 8-1slot, 4-1slot) have no second
-slot to write into: an update from the card would have to overwrite the
-firmware that is running it. A power cut, a bad card or a crash in the
-middle leaves nothing that starts, and there is no old firmware to fall
-back to. So the device refuses it (Settings says why and names the two-slot
-variant), build-update refuses to make the file, and configure, the build
-and the flash scripts mark these layouts DANGEROUS. With a secured
-(secure boot) one-slot device every update is a cable flash with your keys,
-and a failed one leaves it dark until flashed again; secure-first-flash
-asks for YES before it locks such a device. The default is always the
-two-slot layout for the board's flash.
+slot to write into: an update from the card overwrites the firmware that is
+running it. A power cut or a crash in the middle leaves nothing that starts,
+and there is no old firmware to fall back to. Since 2026-11-29 (owner) it is
+still possible, at the user's own risk:
+
+* configure marks these layouts UNSAFE and keeps one only after YES
+  (anything else: the two-slot layout); the build and build-update warn.
+* The device says the danger first (Settings, with the two-slot variant)
+  and goes on only with "At my own risk"; it needs 50 % battery or USB, and
+  after the password it asks once more.
+* The file is read from the card into PSRAM and checked there exactly like
+  a slot (signature, info, rules, then read back and checked again). Until
+  then nothing in flash is touched; an error says so and leaves it.
+* Then fw_update_esp32.cpp (overwrite_running) writes the copy over the
+  running slot from IRAM: interrupts and watchdogs off, the other core
+  stalled, the flash driver without the OS (as the panic handler writes a
+  core dump). Sector 0, the image header, is erased first and written last,
+  so an interrupted copy is no image at all. Every sector is read back and
+  written again on a mismatch (not with flash encryption: the raw read is
+  ciphertext). Then the chip restarts by itself; the screen does not change
+  during the write (about a minute for 2 MB).
+* No trial start and no rollback: the new firmware runs at once ("Firmware
+  updated" after the start). If it does not start, only a cable flash helps.
+
+Not tried on hardware: the flash functions are assumed in IRAM (the IDF
+default) and not to refuse the running region without the OS functions;
+the update needs PSRAM for the whole file. With a secured (secure boot)
+one-slot device a failed update leaves it dark until flashed again by cable
+with your keys; secure-first-flash asks for YES before it locks such a
+device. The default is always the two-slot layout for the board's flash.
 
 ## Quick start
 
@@ -151,7 +171,7 @@ many slots hold something.
 
 | Script | What it does |
 |---|---|
-| `configure.sh` / `configure.bat` | Looks for the board on all serial ports (above), then asks for the board (rewrites `board_config.h`: one `#define MW_BOARD_*` uncommented, a `.bak` next to it), the flash layout (16, 8, 4 two slots; 8-1slot, 4-1slot DANGEROUS), the type (`plain` or `secure`) and the build kind; saves `coldpunk.conf`. `--show` prints it, `--detect PORT` asks only that port, `--no-detect` none. Non-interactive: `configure.sh ES3C28P 8 secure [release]`. |
+| `configure.sh` / `configure.bat` | Looks for the board on all serial ports (above), then asks for the board (rewrites `board_config.h`: one `#define MW_BOARD_*` uncommented, a `.bak` next to it), the flash layout (16, 8, 4 two slots; 8-1slot, 4-1slot UNSAFE, kept only after YES), the type (`plain` or `secure`) and the build kind; saves `coldpunk.conf`. `--show` prints it, `--detect PORT` asks only that port, `--no-detect` none. Non-interactive: `configure.sh ES3C28P 8 secure [release]`. |
 | `build.sh` / `build.bat` | As before; without arguments the layout and kind come from `coldpunk.conf`. With `keys/` the firmware carries the update key and the folder gets `sd/` and the write-sd scripts. |
 | `build-secure.sh` / `.bat` | As before, plus `sd/` (the same signed image as `first/coldpunk.bin`). |
 | `build-update.sh` / `.bat` | Builds per `coldpunk.conf` (plain = build, secure = build-secure); refuses without `keys/` or on a one-slot layout. |

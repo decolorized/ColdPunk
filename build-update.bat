@@ -48,8 +48,16 @@ if not defined L set "L=%CONF_LAYOUT%"
 if not defined L set "L=16"
 if not defined T set "T=%CONF_TYPE%"
 if not defined T set "T=plain"
-if "%L%"=="8" goto :oneslot
-if "%L%"=="4" goto :oneslot
+rem 2026-11-29 (owner): one slot - built, at the user's own risk; the device
+rem says the danger and asks twice before it writes.
+set "ONE="
+if "%L%"=="8" set "ONE=1"
+if "%L%"=="4" set "ONE=1"
+if defined ONE (
+    echo WARNING: UNSAFE - layout %L% has ONE firmware slot: the device writes this update
+    echo          OVER the running firmware. A power cut then ^(about a minute^) and nothing
+    echo          starts: cable flash only. No way back. Safe: %L%ab ^(two slots^).
+)
 if not exist "%SB_KEY%" (
     echo No %SB_KEY% - run make-keys.bat once first ^(the SD update needs the signing key^).
     goto :fail
@@ -63,8 +71,6 @@ if /i "%T%"=="secure" (
 )
 exit /b %errorlevel%
 
-:oneslot
-echo Layout %L% has one firmware slot: no update from the SD card ^(use %L%ab^).
 :fail
 if defined PAUSE_AT_END pause
 exit /b 1
