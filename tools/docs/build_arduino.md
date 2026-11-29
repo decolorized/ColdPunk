@@ -10,9 +10,18 @@ USB-стек TinyUSB. Документ описывает процедуру д�
 ## 0. Самый быстрый путь: build.bat / build.sh
 
 ```
-build.bat              Windows 10 / 11 (build.bat debug, build.bat hid)
-./build.sh             Linux, macOS     (./build.sh debug, ./build.sh hid)
+build.bat              Windows 10 / 11 (build.bat debug, build.bat hid,sd)
+./build.sh             Linux, macOS     (./build.sh debug, ./build.sh hid,sd)
 ```
+
+С 2026-11-28 вид сборки (`release` или `debug`) и каналы связи с ПК задаются
+отдельно. Каналы: `serial`, `hid`, `sd`, `qr`, по умолчанию `hid,sd,qr`
+(всё, кроме serial). configure спрашивает каждый (`LINKS=` в
+`coldpunk.conf`); в командной строке они идут в любом порядке вместе с видом
+и раскладкой: `./build.sh debug 8ab serial,hid`. Скрипт пишет
+`src/config/links_config.h` (не в git) с `MW_USE_*`, если выбор не по
+умолчанию; такой выбор виден в имени папки (`-serial+hid`). Старое `hid`
+одним словом теперь значит «только HID».
 
 Скрипт скачивает всё нужное в `toolchain/` внутри папки проекта: arduino-cli
 1.5.1 и esptool 5.3.1 (с проверкой SHA-256), а через профиль `sketch.yaml` —
@@ -25,7 +34,7 @@ build.bat              Windows 10 / 11 (build.bat debug, build.bat hid)
 На Windows `toolchain\` на время сборки подключается свободной буквой диска
 (`subst`), чтобы пути внутри ядра ESP32 не упёрлись в 260 символов.
 
-Результат — `firmware/ColdPunk-<версия>-<плата>[-debug|-hid]/`:
+Результат — `firmware/ColdPunk-<версия>-<плата>[-debug][-hid+sd...]/`:
 
 | Файл | Адрес | |
 | :--- | :--- | :--- |
@@ -322,9 +331,10 @@ NVS. Это осознанный компромисс, а не выполнен�
 
 | Настройка | По умолчанию | Что это | Кто пользуется |
 | :--- | :---: | :--- | :--- |
-| `MW_USE_SERIAL` | 1 | протокол mwlink через `Serial`: USB CDC при *CDC On Boot = Enabled*, иначе UART0 | `mwlink --serial`, терминалы |
+| `MW_USE_SERIAL` | 0 | протокол mwlink через `Serial`: USB CDC при *CDC On Boot = Enabled*, иначе UART0 | `mwlink --serial`, терминалы |
 | `MW_USE_HID` | 1 | протокол mwlink через USB HID (нужен *USB Mode = USB-OTG*) | MoneroPunkSigner, `mwlink` (по умолчанию) |
 | `MW_USE_SD` | 1 | обмен файлами на microSD — только на платах с `HAS_SD 1` | — |
+| `MW_USE_QR` | 1 | анимированный QR с камерой и ключ просмотра QR-кодом — только на платах с `HAS_CAMERA 1` (QR адреса остаётся) | Feather |
 
 Правила:
 
@@ -335,7 +345,8 @@ NVS. Это осознанный компромисс, а не выполнен�
   `src/hal/display_drivers.h`.
 - `MW_USE_SERIAL 0`: UART0 всегда отдаётся под текстовый лог. Чтобы COM-порт
   не появлялся вовсе, поставьте ещё *USB CDC On Boot = Disabled* — тогда на
-  USB виден только HID. Готовый профиль arduino-cli: `coldpunk-hid`.
+  USB виден только HID. Так и собирают профили по умолчанию; `coldpunk-hid`
+  остался для старых скриптов.
 - `MW_USE_HID 1` без TinyUSB (*USB Mode = Hardware CDC and JTAG*) HID не даёт;
   если при этом `MW_USE_SERIAL 0`, сборка предупреждает: USB-связи не будет.
 - `MW_USE_SD 0` на Touch-LCD-2 (карта на общей с дисплеем шине) возвращает
@@ -345,12 +356,12 @@ NVS. Это осознанный компромисс, а не выполнен�
 
 Типовые варианты:
 
-| Вариант | SERIAL | HID | SD | CDC On Boot |
-| :--- | :---: | :---: | :---: | :--- |
-| Всё (по умолчанию, профиль `coldpunk`) | 1 | 1 | 1 | Disabled |
-| Только HID, без COM-порта (профиль `coldpunk-hid`) | 0 | 1 | 1 | Disabled |
-| Без USB-обмена, только SD-карта | 0 | 0 | 1 | Disabled |
-| Без SD | 1 | 1 | 0 | Enabled |
+| Вариант | LINKS | SERIAL | HID | SD | QR |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| По умолчанию, без COM-порта | `hid,sd,qr` | 0 | 1 | 1 | 1 |
+| Всё | `serial,hid,sd,qr` | 1 | 1 | 1 | 1 |
+| Без USB-обмена, только SD-карта | `sd` | 0 | 0 | 1 | 0 |
+| Без SD | `serial,hid` | 1 | 1 | 0 | 0 |
 
 ## 2b. Хэш коммита в About
 

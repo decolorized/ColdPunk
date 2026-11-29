@@ -39,4 +39,5 @@ tools/test/.mw_test_*/
 /.configure.boards
 src/config/update_key.h
 src/config/users_config.h
+src/config/links_config.h
 /backups/

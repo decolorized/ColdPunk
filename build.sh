@@ -7,18 +7,19 @@
 #
 #   ./build.sh            release build (sketch.yaml profile "coldpunk")
 #   ./build.sh debug      core log at Info level ("coldpunk-debug")
-#   ./build.sh hid        HID only, no serial transport ("coldpunk-hid")
+#   ./build.sh hid,sd     the wallet's links with the PC (2026-11-28): any of
+#                         serial, hid, sd, qr; default hid,sd,qr (no serial)
 #
-# The flash layout (2026-11, docs/flash_layouts.md) is the last argument:
+# The flash layout (2026-11, docs/flash_layouts.md) is one more argument:
 #   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
 #   8             8 MB, one slot                 4ab  4 MB, two slots
 #   4             4 MB, one slot
-# e.g. "./build.sh release 8ab" or "./build.sh 8ab". The build checks that the
+# e.g. "./build.sh release 8ab", "./build.sh 8ab" or "./build.sh debug 4ab serial,hid". The build checks that the
 # firmware fits the layout; the flash scripts of the result refuse a board
 # with another flash size and any table that would overwrite the wallets.
 #
 # The board is the one selected in board_config.h. The result goes to
-# firmware/ColdPunk-<version>-<board>[-debug|-hid][-8mb-ab|...]/: the images, esptool and
+# firmware/ColdPunk-<version>-<board>[-debug][-hid+sd...][-8mb-ab|...]/: the images, esptool and
 # flash.sh / flash.bat, which flash the board without touching the wallets.
 #
 # With keys/ (make-keys.sh) the folder also holds sd/coldpunk-<version>-
@@ -30,9 +31,9 @@
 # Needs: curl (or wget), tar, sha256sum (or shasum).
 set -eu
 cd "$(dirname "$0")"
-case "${1:-}" in -h|--help) sed -n '2,30p' "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,31p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
-cp_init build.sh "${1:-}" "${2:-}"
+cp_init build.sh "$@"
 
 cp_arduino_cli
 cp_esptool

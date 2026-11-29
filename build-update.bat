@@ -3,7 +3,7 @@ rem ColdPunk: builds the firmware together with the file for an update from
 rem the SD card (2026-11-28, docs\sd_update.md), of the type configure.bat chose.
 rem
 rem   build-update.bat                       as in coldpunk.conf (configure.bat)
-rem   build-update.bat [release|debug|hid] [16|8ab|4ab] [plain|secure]
+rem   build-update.bat [release|debug] [16|8ab|4ab] [plain|secure] [serial,hid,sd,qr]
 rem
 rem plain = build.bat, secure = build-secure.bat (Secure Boot V2 and flash
 rem encryption). Both put sd\coldpunk-<version>-<board>.bin and write-sd.bat /
@@ -24,21 +24,25 @@ call "%LIB%" :keys_dir
 set "K="
 set "L="
 set "T="
+set "LK="
 :args
 if "%~1"=="" goto :args_done
 set "A=%~1"
 set "OK="
-for %%V in (release debug hid) do if /i "%A%"=="%%V" (set "K=%%V" & set "OK=1")
+for %%V in (release debug) do if /i "%A%"=="%%V" (set "K=%%V" & set "OK=1")
+rem 2026-11-28: the links with the PC go on to build.bat (it checks them).
+for %%V in (serial hid sd qr) do if /i "%A%"=="%%V" (set "LK=%LK% %%V" & set "OK=1")
 for %%V in (16 8ab 8 4ab 4) do if /i "%A%"=="%%V" (set "L=%%V" & set "OK=1")
 for %%V in (plain secure) do if /i "%A%"=="%%V" (set "T=%%V" & set "OK=1")
 if not defined OK (
-    echo Unknown argument "%A%": release^|debug^|hid, 16^|8ab^|4ab, plain^|secure.
+    echo Unknown argument "%A%": release^|debug, 16^|8ab^|4ab, plain^|secure, links serial^|hid^|sd^|qr.
     goto :fail
 )
 shift
 goto :args
 :args_done
 if not defined K set "K=%CONF_KIND%"
+if /i "%K%"=="hid" set "K=release"
 if not defined K set "K=release"
 if not defined L set "L=%CONF_LAYOUT%"
 if not defined L set "L=16"
@@ -50,12 +54,12 @@ if not exist "%SB_KEY%" (
     echo No %SB_KEY% - run make-keys.bat once first ^(the SD update needs the signing key^).
     goto :fail
 )
-echo SD update build: %T%, layout %L%, %K%
+echo SD update build: %T%, layout %L%, %K%%LK%
 set "PAUSE_AT_END="
 if /i "%T%"=="secure" (
-    call "%ROOT%\build-secure.bat" %K% %L%
+    call "%ROOT%\build-secure.bat" %K% %L%%LK%
 ) else (
-    call "%ROOT%\build.bat" %K% %L%
+    call "%ROOT%\build.bat" %K% %L%%LK%
 )
 exit /b %errorlevel%
 

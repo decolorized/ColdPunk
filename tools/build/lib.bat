@@ -13,11 +13,12 @@
 @call %*
 @exit /b %errorlevel%
 
-rem ---- :init SCRIPT KIND [LAYOUT] ------------------------------------------
+rem ---- :init SCRIPT [KIND] [LAYOUT] [LINKS] --------------------------------
 rem ROOT (the caller's folder), TC, TD (short drive letter), PROFILE, SUFFIX,
-rem the flash layout (LAYOUT, FLASH_MB, AB, PT_CSV; 2026-11,
-rem docs\flash_layouts.md). The kind may be left out: "build.bat 8ab" is
-rem "build.bat release 8ab".
+rem LINKS, the flash layout (LAYOUT, FLASH_MB, AB, PT_CSV; 2026-11,
+rem docs\flash_layouts.md). Any order, any left out (coldpunk.conf, then the
+rem defaults): "build.bat 8ab" is "build.bat release 8ab hid,sd,qr". LINKS
+rem (2026-11-28): serial, hid, sd, qr (tools\build\links.ps1).
 :init
 set "SCRIPT=%~1"
 set "CLI_VERSION=1.5.1"
@@ -36,23 +37,40 @@ set "TC=%ROOT%\toolchain"
 
 rem What configure.bat chose (coldpunk.conf) fills what the arguments leave out.
 call :conf
-set "KIND=%~2"
-if "%KIND%"=="" set "KIND=%CONF_KIND%"
-set "LAYOUT=%~3"
-if "%LAYOUT%"=="" set "LAYOUT=%CONF_LAYOUT%"
-if "%LAYOUT%"=="" set "LAYOUT=16"
-for %%V in (16 8ab 8 4ab 4) do if /i "%KIND%"=="%%V" (set "LAYOUT=%%V" & set "KIND=%CONF_KIND%")
-if "%KIND%"=="" set "KIND=release"
-if defined CONF_LAYOUT echo coldpunk.conf: board %CONF_BOARD%, layout %CONF_LAYOUT%, type %CONF_TYPE%, build %CONF_KIND%
+rem The arguments after SCRIPT (cmd splits "hid,sd" into two words: both
+rem are collected), classified by links.ps1.
+set "ARGS="
+:init_args
+shift
+if "%~1"=="" goto :init_args_done
+set ARGS=%ARGS% "%~1"
+goto :init_args
+:init_args_done
+set "KIND="
+set "LAYOUT="
+set "LINKS="
+set "LSUF="
+set "ERR="
+for /f "usebackq tokens=1,* delims==" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\links.ps1" -Action args -ConfKind "%CONF_KIND%" -ConfLayout "%CONF_LAYOUT%" -ConfLinks "%CONF_LINKS%" %ARGS%`) do set "%%A=%%B"
+if defined ERR (
+    echo %SCRIPT%: %ERR%
+    exit /b 1
+)
+if not defined KIND (
+    echo %SCRIPT%: tools\build\links.ps1 did not run ^(PowerShell?^).
+    exit /b 1
+)
+if defined CONF_LAYOUT echo coldpunk.conf: board %CONF_BOARD%, layout %CONF_LAYOUT%, type %CONF_TYPE%, build %CONF_KIND%, links %CONF_LINKS%
+echo Links with the PC: %LINKS%
 set "PROFILE="
 set "SUFFIX="
 if /i "%KIND%"=="release" (set "PROFILE=coldpunk")
 if /i "%KIND%"=="debug"   (set "PROFILE=coldpunk-debug" & set "SUFFIX=-debug")
-if /i "%KIND%"=="hid"     (set "PROFILE=coldpunk-hid" & set "SUFFIX=-hid")
 if not defined PROFILE (
-    echo Unknown build "%KIND%": use release, debug or hid.
+    echo Unknown build "%KIND%": use release or debug.
     exit /b 1
 )
+set "SUFFIX=%SUFFIX%%LSUF%"
 set "VSUF="
 set "PT_CSV="
 if /i "%LAYOUT%"=="16"  (set "VSUF="        & set "PT_CSV=partitions.csv"        & set "FLASH_MB=16" & set "AB=1")
@@ -105,7 +123,7 @@ if defined TD_MADE subst %TD% /d >nul 2>nul
 set "TD_MADE="
 exit /b 0
 
-rem ---- :conf: CONF_BOARD, CONF_LAYOUT, CONF_TYPE, CONF_KIND from coldpunk.conf
+rem ---- :conf: CONF_BOARD, CONF_LAYOUT, CONF_TYPE, CONF_KIND, CONF_USERS, CONF_LINKS from coldpunk.conf
 rem (configure.bat); empty without the file or for a value it does not know.
 :conf
 set "CONF_BOARD="
@@ -113,6 +131,7 @@ set "CONF_LAYOUT="
 set "CONF_TYPE="
 set "CONF_KIND="
 set "CONF_USERS="
+set "CONF_LINKS="
 if not exist "%ROOT%\coldpunk.conf" exit /b 0
 for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
     if /i "%%A"=="BOARD"  if not defined CONF_BOARD  set "CONF_BOARD=%%B"
@@ -120,6 +139,7 @@ for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
     if /i "%%A"=="TYPE"   if not defined CONF_TYPE   for %%V in (plain secure) do if /i "%%B"=="%%V" set "CONF_TYPE=%%V"
     if /i "%%A"=="KIND"   if not defined CONF_KIND   for %%V in (release debug hid) do if /i "%%B"=="%%V" set "CONF_KIND=%%V"
     if /i "%%A"=="USERS"  if not defined CONF_USERS  set "CONF_USERS=%%B"
+    if /i "%%A"=="LINKS"  if not defined CONF_LINKS  set "CONF_LINKS=%%B"
 )
 exit /b 0
 
@@ -220,6 +240,8 @@ call :update_key || exit /b 1
 rem 2026-11-28: src\config\users_config.h, the account slots of this build
 rem (USERS= of coldpunk.conf, for the layout configure chose).
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\users_config.ps1" -Users "%CONF_USERS%" -ConfLayout "%CONF_LAYOUT%" -Layout %LAYOUT% -Mb %FLASH_MB% -Ab %AB% -Out "%ROOT%\src\config\users_config.h" || exit /b 1
+rem The links with the PC of this build: src\config\links_config.h.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\links.ps1" -Action write -Links "%LINKS%" -Out "%ROOT%\src\config\links_config.h" || exit /b 1
 "%CLI%" --config-file "%CFG%" compile --profile %PROFILE% --build-path "%BUILD%" --warnings default "%ROOT%" || exit /b 1
 rem The build took the layout's partition table, and the firmware fits it.
 fc /b "%BUILD%\partitions.csv" "%ROOT%\%PT_CSV%" >nul 2>nul || (

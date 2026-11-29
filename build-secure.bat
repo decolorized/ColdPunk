@@ -2,7 +2,7 @@
 rem ColdPunk: firmware for a device with Secure Boot V2 and flash encryption
 rem (release mode). Needs the keys from make-keys.bat.
 rem
-rem   build-secure.bat [release|debug|hid] [16|8ab|8|4ab|4]
+rem   build-secure.bat [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,qr]
 rem
 rem The flash layout (2026-11, docs\flash_layouts.md) is the last argument:
 rem   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
@@ -16,7 +16,7 @@ rem Builds the firmware as build.bat does and a bootloader with ESP-IDF 5.5.5
 rem (secure boot + flash encryption, tools\bootloader\sdkconfig.secure), signs
 rem both with keys\secure_boot_signing_key.pem and encrypts copies with
 rem keys\flash_encryption_key.bin. The result,
-rem firmware\ColdPunk-<version>-<board>[-debug|-hid]-secure\, holds:
+rem firmware\ColdPunk-<version>-<board>[-debug][-hid+sd...]-secure\, holds:
 rem
 rem   first\    signed, not encrypted: for secure-first-flash, which burns the
 rem             flash encryption key into the chip and writes these; on that
@@ -37,7 +37,7 @@ echo %CMDCMDLINE% | findstr /i /c:" /c " >nul && set "PAUSE_AT_END=1"
 cd /d "%~dp0"
 set "ROOT=%CD%"
 set "LIB=%ROOT%\tools\build\lib.bat"
-call "%LIB%" :init build-secure.bat %1 %2 || goto :fail
+call "%LIB%" :init build-secure.bat %* || goto :fail
 call "%LIB%" :keys_dir
 if not exist "%SB_KEY%" goto :nokeys
 if not exist "%FE_KEY%" goto :nokeys

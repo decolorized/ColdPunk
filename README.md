@@ -335,7 +335,13 @@ The reference board `MW_BOARD_ES3C28P` is selected by default.
 | :--- | :--- | :--- |
 | Release | `build.bat` (or double-click it) | `./build.sh` |
 | Core log at Info level | `build.bat debug` | `./build.sh debug` |
-| HID only, no COM port | `build.bat hid` | `./build.sh hid` |
+| Other links with the PC (2026-11-28) | `build.bat hid,sd` | `./build.sh hid,sd` |
+
+The links with the PC are chosen apart from release/debug: any of `serial`,
+`hid`, `sd`, `qr`, the default `hid,sd,qr` (no COM port). `configure`
+asks for each (`LINKS=` in `coldpunk.conf`); on the command line they go in
+any order with the kind and the layout, e.g. `./build.sh debug 8ab serial,hid`.
+A choice other than the default shows in the folder name (`-serial+hid`).
 
 The first build takes 10-30 minutes, most of it downloading; later builds
 take a minute or two. The script checks the SHA-256 of arduino-cli and
@@ -542,19 +548,21 @@ details are in [`tools/docs/build_arduino.md`](tools/docs/build_arduino.md).
 
 Each way of talking to the PC can be left out of the firmware entirely, in
 [`src/config/app_config.h`](src/config/app_config.h) or as a build flag
-(`-DMW_USE_SERIAL=0`):
+(`-DMW_USE_SERIAL=0`). The build scripts set them from `LINKS=`
+(configure) by writing `src/config/links_config.h` (not in git):
 
 | Option | Default | What it is | Used by |
 | :--- | :---: | :--- | :--- |
-| `MW_USE_SERIAL` | 1 | mwlink over `Serial` (USB CDC port, or UART0 when *CDC On Boot* is off) | `tools/mwlink --serial`, serial terminals |
+| `MW_USE_SERIAL` | 0 | mwlink over `Serial` (USB CDC port, or UART0 when *CDC On Boot* is off) | `tools/mwlink --serial`, serial terminals |
 | `MW_USE_HID` | 1 | mwlink over USB HID (needs *USB Mode: USB-OTG*) | MoneroPunkSigner, `tools/mwlink` (default) |
 | `MW_USE_SD` | 1 | microSD files, on boards with a slot (`HAS_SD 1`) | — |
+| `MW_USE_QR` | 1 | animated QR with the camera and the view key as a QR, on boards with `HAS_CAMERA 1` (the address QR stays) | Feather |
 
 At least one must stay on (the build stops otherwise). A transport that is
 off has no code in the firmware and nothing listens on it. For a device that
-shows **no COM port at all**, use the `coldpunk-hid` profile
-(`MW_USE_SERIAL=0`, *CDC On Boot* disabled): UART0 then carries only the text
-log. `MW_USE_SD=0` on the Touch-LCD-2 also gives the display its own, faster
+shows **no COM port at all** is the default (`MW_USE_SERIAL=0`, *CDC On
+Boot* disabled): UART0 then carries only the text log; the `coldpunk-hid`
+profiles are the same and stay for old scripts. `MW_USE_SD=0` on the Touch-LCD-2 also gives the display its own, faster
 SPI bus back. Flashing over USB is done by the chip's ROM bootloader and is not
 affected by these options. Details: [`tools/docs/build_arduino.md`](tools/docs/build_arduino.md) §2a.
 

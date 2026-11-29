@@ -3,7 +3,7 @@
 # SD card (2026-11-28, docs/sd_update.md), of the type configure.sh chose.
 #
 #   ./build-update.sh                      as in coldpunk.conf (configure.sh)
-#   ./build-update.sh [release|debug|hid] [16|8ab|4ab] [plain|secure]
+#   ./build-update.sh [release|debug] [16|8ab|4ab] [plain|secure] [serial,hid,sd,qr]
 #
 # plain  = build.sh, secure = build-secure.sh (Secure Boot V2 and flash
 # encryption). Both put sd/coldpunk-<version>-<board>.bin and write-sd.sh /
@@ -21,13 +21,15 @@ SCRIPT=build-update.sh
 ROOT=$(pwd)
 cp_conf
 cp_keys_dir
-kind=; layout=; type=
+kind=; layout=; type=; links=
 for a in "$@"; do
     case "$a" in
-        release|debug|hid) kind=$a ;;
+        release|debug)     kind=$a ;;
         16|8ab|8|4ab|4)    layout=$a ;;
         plain|secure)      type=$a ;;
-        *) die "unknown argument '$a' (release|debug|hid, 16|8ab|4ab, plain|secure)" ;;
+        *) n=$(cp_links_norm "$a") && [ -n "$n" ] ||
+               die "unknown argument '$a' (release|debug, 16|8ab|4ab, plain|secure, links serial,hid,sd,qr)"
+           links="${links:+$links,}$n" ;;
     esac
 done
 kind=${kind:-${CONF_KIND:-release}}
@@ -37,8 +39,8 @@ case "$layout" in
     8|4) die "layout $layout has one firmware slot: no update from the SD card (use ${layout}ab)" ;;
 esac
 [ -f "$SB_KEY" ] || die "no $SB_KEY - run ./make-keys.sh once first (the SD update needs the signing key)"
-echo "SD update build: $type, layout $layout, $kind"
+echo "SD update build: $type, layout $layout, $kind${links:+, links $links}"
 if [ "$type" = secure ]; then
-    exec ./build-secure.sh "$kind" "$layout"
+    exec ./build-secure.sh "$kind" "$layout" ${links:+"$links"}
 fi
-exec ./build.sh "$kind" "$layout"
+exec ./build.sh "$kind" "$layout" ${links:+"$links"}

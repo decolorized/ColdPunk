@@ -3,7 +3,7 @@
 # the flash layout and the firmware type - and remembers it in coldpunk.conf.
 #
 #   ./configure.sh                          asks (Enter keeps the current value)
-#   ./configure.sh BOARD LAYOUT TYPE [KIND [USERS]]  e.g. ./configure.sh ES3C28P 8 secure
+#   ./configure.sh BOARD LAYOUT TYPE [KIND [USERS [LINKS]]]  e.g. ./configure.sh ES3C28P 8 secure
 #   ./configure.sh --show                   prints the current choice
 #   ./configure.sh --detect [PORT]          only this port is asked for the board
 #   ./configure.sh --no-detect              asks without looking for the board
@@ -35,7 +35,13 @@
 #                 first flash (secure-first-flash) burns eFuses - OTP,
 #                 IRREVERSIBLE - and from then on the chip runs only firmware
 #                 signed with keys/ and keeps the flash encrypted
-# KIND    release (default), debug or hid
+# KIND    release (default) or debug (the core log)
+# LINKS   (2026-11-28) the wallet's links with the PC, each on or off:
+#         serial (mwlink over a USB COM port), hid (USB HID, MoneroPunkSigner),
+#         sd (files on the microSD card), qr (animated QR with the camera,
+#         the view key as a QR). A list like hid,sd,qr (the default: all
+#         but serial). sd and qr need a board with the card slot / camera.
+#         The old KIND=hid is release with the default links.
 # USERS   account slots (2026-11-28): 1 up to what the layout holds (16, 8,
 #         8-1slot: 24; 4-1slot: 12; 4: 2), the default that maximum. Every
 #         slot is an account or a decoy of the same size, so a flash dump
@@ -43,8 +49,8 @@
 #         room for the key images of each (1: one account, no decoys).
 #         Changes only by cable: flash.sh shows what it does to the board.
 #
-# build.sh, build-secure.sh and build-update.sh take the layout and the kind
-# from coldpunk.conf when they are not given on the command line;
+# build.sh, build-secure.sh and build-update.sh take the layout, the kind
+# and the links from coldpunk.conf when they are not given on the command line;
 # build-update.sh also the type.
 set -eu
 cd "$(dirname "$0")"
@@ -127,6 +133,7 @@ show() {
     echo "Layout: $(layout_out "${CONF_LAYOUT:-16}")${CONF_LAYOUT:+ (build scripts: $CONF_LAYOUT)}"
     echo "Type:   ${CONF_TYPE:-plain (default)}"
     echo "Build:  ${CONF_KIND:-release (default)}"
+    echo "Links:  ${CONF_LINKS:-$CP_LINKS_DEFAULT (default)}"
     echo "Slots:  ${CONF_USERS:-the layout maximum (default)}"
     echo
     echo "Boards in board_config.h:"
@@ -136,15 +143,19 @@ show() {
     done
 }
 
-write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS] (LAYOUT as configure shows it)
+write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as configure shows it)
     L=$(layout_in "$2")
     case "$L" in \?*) die "unknown layout '$2' (16, 8, 4, 8-1slot, 4-1slot)" ;; esac
     umax=$(cp_users_max "$L"); users=${5:-$umax}
     case "$users" in ''|*[!0-9]*) die "account slots '$users': a number 1..$umax" ;; esac
     [ "$users" -ge 1 ] && [ "$users" -le "$umax" ] || die "layout $2 holds 1 to $umax account slots, not $users"
-    set -- "$1" "$L" "$3" "$4"
+    links=${6:-$CP_LINKS_DEFAULT}
+    k=$4; [ "$k" != hid ] || k=release        # the old kind: release, the default links
+    links=$(cp_links_norm "$links") && [ -n "$links" ] ||
+        die "unknown links '${6:-}' (a list of serial, hid, sd, qr; e.g. hid,sd,qr)"
+    set -- "$1" "$L" "$3" "$k"
     case "$3" in plain|secure) ;; *) die "unknown type '$3' (plain or secure)" ;; esac
-    case "$4" in release|debug|hid) ;; *) die "unknown build '$4' (release, debug, hid)" ;; esac
+    case "$4" in release|debug) ;; *) die "unknown build '$4' (release or debug)" ;; esac
     board_set "$1"
     {
         echo "# Written by configure.sh / configure.bat. The board itself is the"
@@ -154,9 +165,11 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS] (LAYOUT as configure
         echo "TYPE=$3"
         echo "KIND=$4"
         echo "USERS=$users"
+        echo "LINKS=$links"
     } > "$CONF"
     echo
-    echo "Saved: board $1, layout $(layout_out "$2") (build scripts: $2), type $3, build $4."
+    echo "Saved: board $1, layout $(layout_out "$2") (build scripts: $2), type $3, build $4, links $links."
+    board_links_note "$1" "$links"
     case "$2" in 8|4)
         echo "WARNING: ONE firmware slot ($(layout_out "$2")): no update from the SD card - there it would"
         echo "         overwrite the running firmware, and a power cut would leave nothing"
@@ -176,6 +189,21 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS] (LAYOUT as configure
     fi
     echo "  later: firmware/<folder>/write-sd.sh [card folder], then on the device"
     echo "         Settings -> Update firmware from SD"
+}
+
+# board_links_note BOARD LINKS (2026-11-28): sd / qr on a board without the
+# card slot / camera, and a build with no usable link (it would not compile).
+board_links_note() {
+    f=$(boards | awk -F'|' -v n="$1" '$1 == n { print $2 }')
+    [ -n "$f" ] && [ -f "$ROOT/boards/$f" ] || return 0
+    hv() { v=$(sed -n "s/^#define[[:space:]]\{1,\}$1[[:space:]]\{1,\}\([0-9]\).*/\1/p" "$ROOT/boards/$f" | head -n 1); echo "${v:-0}"; }
+    sd=$(hv HAS_SD); cam=$(hv HAS_CAMERA); use=0; q=
+    [ "$2" != "$CP_LINKS_DEFAULT" ] || q=1    # the default: no notes
+    case ",$2," in *,serial,*|*,hid,*) use=1 ;; esac
+    case ",$2," in *,sd,*) if [ "$sd" = 1 ]; then use=1; elif [ -z "$q" ]; then echo "NOTE: board $1 has no microSD slot: 'sd' does nothing there."; fi ;; esac
+    case ",$2," in *,qr,*) if [ "$cam" = 1 ]; then use=1; elif [ -z "$q" ]; then echo "NOTE: board $1 has no camera: 'qr' does nothing there."; fi ;; esac
+    [ "$use" = 1 ] || echo "WARNING: board $1 gets no working link with these: the build stops (add hid or serial)."
+    return 0
 }
 
 # ask PROMPT DEFAULT: the answer (DEFAULT on Enter).
@@ -324,10 +352,10 @@ case "${1:-}" in
 esac
 
 if [ $# -ge 3 ]; then
-    write_conf "$1" "$2" "$3" "${4:-release}" "${5:-}"
+    write_conf "$1" "$2" "$3" "${4:-release}" "${5:-}" "${6:-}"
     exit 0
 fi
-[ $# -eq 0 ] || die "give BOARD LAYOUT TYPE [KIND [USERS]], or nothing to be asked (--help)"
+[ $# -eq 0 ] || die "give BOARD LAYOUT TYPE [KIND [USERS [LINKS]]], or nothing to be asked (--help)"
 
 # ---- interactive -----------------------------------------------------------------
 cp_conf
@@ -447,6 +475,24 @@ echo
 echo "5. Build"
 echo "   release  the usual one"
 echo "   debug    with the core log"
-echo "   hid      USB HID only, no serial"
 kind=$(ask "Build" "${CONF_KIND:-release}")
-write_conf "$board" "$layout" "$type" "$kind" "$users"
+[ "$kind" != hid ] || kind=release
+
+echo
+echo "6. Links with the PC (each on or off; at least one)"
+echo "   serial   mwlink over a USB COM port (tools/mwlink --serial)"
+echo "   hid      USB HID, for MoneroPunkSigner (no COM port)"
+echo "   sd       files on the microSD card"
+echo "   qr       animated QR with the camera (Feather), the view key as a QR"
+cur=${CONF_LINKS:-$CP_LINKS_DEFAULT}
+links=
+for x in serial hid sd qr; do
+    d=n; case ",$cur," in *",$x,"*) d=y ;; esac
+    case "$(ask "   $x (y/n)" "$d")" in
+        y|Y|yes|YES|Yes|1) links="${links:+$links,}$x" ;;
+        n|N|no|NO|No|0) ;;
+        *) die "answer y or n" ;;
+    esac
+done
+[ -n "$links" ] || die "no link at all: the wallet could not exchange anything with the PC"
+write_conf "$board" "$layout" "$type" "$kind" "$users" "$links"

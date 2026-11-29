@@ -7,7 +7,8 @@ rem about 1.5 GB; later builds reuse it.
 rem
 rem   build.bat            release build (sketch.yaml profile "coldpunk")
 rem   build.bat debug      core log at Info level ("coldpunk-debug")
-rem   build.bat hid        HID only, no serial transport ("coldpunk-hid")
+rem   build.bat hid,sd     the wallet's links with the PC (2026-11-28): any of
+rem                        serial, hid, sd, qr; default hid,sd,qr (no serial)
 rem
 rem The flash layout (2026-11, docs\flash_layouts.md) is the last argument:
 rem   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
@@ -18,7 +19,7 @@ rem firmware fits the layout; the flash scripts of the result refuse a board
 rem with another flash size and any table that would overwrite the wallets.
 rem
 rem The board is the one selected in board_config.h. The result goes to
-rem firmware\ColdPunk-<version>-<board>[-debug|-hid][-8mb-ab|...]\: the images, esptool.exe
+rem firmware\ColdPunk-<version>-<board>[-debug][-hid+sd...][-8mb-ab|...]\: the images, esptool.exe
 rem and flash.bat / flash.sh, which flash the board without touching the
 rem wallets.
 rem
@@ -38,7 +39,7 @@ echo %CMDCMDLINE% | findstr /i /c:" /c " >nul && set "PAUSE_AT_END=1"
 cd /d "%~dp0"
 set "ROOT=%CD%"
 set "LIB=%ROOT%\tools\build\lib.bat"
-call "%LIB%" :init build.bat %1 %2 || goto :fail
+call "%LIB%" :init build.bat %* || goto :fail
 call "%LIB%" :arduino_cli || goto :fail
 call "%LIB%" :esptool || goto :fail
 call "%LIB%" :commit

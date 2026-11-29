@@ -121,9 +121,22 @@
 //                  HAS_SD 1 (ES3C28P, Touch-LCD-2). 0 also gives the
 //                  display its own SPI bus back on shared-bus boards.
 //
+//   MW_USE_QR      animated QR with the wallet app (camera scan, the view
+//                  key as a QR), on boards whose header has HAS_CAMERA 1.
+//                  The receive address QR stays: it is for the payer.
+//
 // With MW_USE_SERIAL 0 (the default) and "USB CDC On Boot: Disabled" no COM
 // port appears at all; UART0 carries the text log.
+//
+// 2026-11-28: configure (LINKS= in coldpunk.conf) chooses them per build;
+// the build scripts write src/config/links_config.h (not in git) when the
+// choice is not the default (serial off, the rest on).
 // ---------------------------------------------------------------------------
+#if !defined(MW_HOST_BUILD) && defined(__has_include)
+#  if __has_include("links_config.h")
+#    include "links_config.h"
+#  endif
+#endif
 #ifndef MW_USE_SERIAL
 #define MW_USE_SERIAL 0
 #endif
@@ -132,6 +145,9 @@
 #endif
 #ifndef MW_USE_SD
 #define MW_USE_SD     1
+#endif
+#ifndef MW_USE_QR
+#define MW_USE_QR     1
 #endif
 
 // TZ 8.4: no networking is ever compiled in.

@@ -2,7 +2,7 @@
 # ColdPunk: firmware for a device with Secure Boot V2 and flash encryption
 # (release mode). Needs the keys from make-keys.sh.
 #
-#   ./build-secure.sh [release|debug|hid] [16|8ab|8|4ab|4]
+#   ./build-secure.sh [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,qr]
 #
 # The flash layout (2026-11, docs/flash_layouts.md) is the last argument:
 #   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
@@ -16,7 +16,7 @@
 # (secure boot + flash encryption, tools/bootloader/sdkconfig.secure), signs
 # both with keys/secure_boot_signing_key.pem and encrypts copies with
 # keys/flash_encryption_key.bin. The result,
-# firmware/ColdPunk-<version>-<board>[-debug|-hid]-secure/, holds:
+# firmware/ColdPunk-<version>-<board>[-debug][-hid+sd...]-secure/, holds:
 #
 #   first/    signed, not encrypted: for secure-first-flash, which burns the
 #             flash encryption key into the chip and writes these; on that
@@ -33,7 +33,7 @@ set -eu
 cd "$(dirname "$0")"
 case "${1:-}" in -h|--help) sed -n '2,31p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
-cp_init build-secure.sh "${1:-}" "${2:-}"
+cp_init build-secure.sh "$@"
 cp_keys_dir
 [ -f "$SB_KEY" ] && [ -f "$FE_KEY" ] ||
     die "no keys in $KEYS - run ./make-keys.sh once first"

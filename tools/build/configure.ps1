@@ -1,7 +1,7 @@
 # configure.ps1: the board, flash layout and firmware type for the build
 # scripts (2026-11-28); called by configure.bat, which describes it.
 #   configure.ps1                                  asks
-#   configure.ps1 -Board B -Layout L -Type T [-Kind K]
+#   configure.ps1 -Board B -Layout L -Type T [-Kind K] [-Users N] [-Links hid,sd,qr]
 #   configure.ps1 -Show
 #   configure.ps1 [-Port COM5] -Esptool <esptool.exe> [-NoDetect]
 # 2026-11-28: when asking, the board is looked for on every COM port (or
@@ -10,7 +10,7 @@
 # whether its storage holds wallets. The defaults follow it: that board and
 # the TWO-SLOT layout for its flash, unless that would cover the wallets of
 # a one-slot table on the board.
-param([string]$Board = '', [string]$Layout = '', [string]$Type = '', [string]$Kind = '', [string]$Users = '',
+param([string]$Board = '', [string]$Layout = '', [string]$Type = '', [string]$Kind = '', [string]$Users = '', [string]$Links = '',
       [switch]$Show, [switch]$NoDetect, [string]$Port = '', [string]$Esptool = '')
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -34,18 +34,29 @@ function Layout-Out([string]$v) {
     switch ($v) { '8ab' { '8' } '4ab' { '4' } '8' { '8-1slot' } '4' { '4-1slot' } default { $v } }
 }
 
+# 2026-11-28: the wallet's links with the PC (lib.sh cp_links_norm).
+$LinksDefault = 'hid,sd,qr'
+$LinkNames = @('serial', 'hid', 'sd', 'qr')
+function Links-Norm([string]$l) {
+    $p = @($l.ToLower() -split '[,+ ]' | Where-Object { $_ -ne '' })
+    foreach ($x in $p) { if ($LinkNames -notcontains $x) { return $null } }
+    return (($LinkNames | Where-Object { $p -contains $_ }) -join ',')
+}
+
 function Read-Conf {
-    $c = @{ BOARD = ''; LAYOUT = ''; TYPE = ''; KIND = ''; USERS = '' }
+    $c = @{ BOARD = ''; LAYOUT = ''; TYPE = ''; KIND = ''; USERS = ''; LINKS = '' }
     if (Test-Path -LiteralPath $Conf) {
         foreach ($l in (Get-Content -LiteralPath $Conf)) {
-            if ($l -match '^(BOARD|LAYOUT|TYPE|KIND|USERS)=(.*)$' -and -not $c[$Matches[1]]) {
+            if ($l -match '^(BOARD|LAYOUT|TYPE|KIND|USERS|LINKS)=(.*)$' -and -not $c[$Matches[1]]) {
                 $c[$Matches[1]] = $Matches[2].Trim()
             }
         }
     }
     if ($c.LAYOUT -notin @('16', '8ab', '8', '4ab', '4')) { $c.LAYOUT = '' }
     if ($c.TYPE -notin @('plain', 'secure')) { $c.TYPE = '' }
-    if ($c.KIND -notin @('release', 'debug', 'hid')) { $c.KIND = '' }
+    if ($c.KIND -eq 'hid') { $c.KIND = 'release' }   # the old kind: the default links
+    if ($c.KIND -notin @('release', 'debug')) { $c.KIND = '' }
+    if ($c.LINKS) { $n = Links-Norm $c.LINKS; if ($n) { $c.LINKS = $n } else { $c.LINKS = '' } }
     return $c
 }
 
@@ -107,14 +118,20 @@ function Set-Board([string]$name) {
     [IO.File]::WriteAllText($Bc, $new, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u = '') {
+function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u = '', [string]$ln = '') {
     $boards = Get-Boards
     if (-not ($boards | Where-Object { $_.Name -eq $b })) { Fail "unknown board '$b' (configure.bat --show)" }
     $shown = $l
     $l = Layout-In $l
     if (-not $l) { Fail "unknown layout '$shown' (16, 8, 4, 8-1slot, 4-1slot)" }
     if ($t -notin @('plain', 'secure')) { Fail "unknown type '$t' (plain or secure)" }
-    if ($k -notin @('release', 'debug', 'hid')) { Fail "unknown build '$k' (release, debug, hid)" }
+    if ($k -eq 'hid') { $k = 'release' }
+    if ($k -notin @('release', 'debug')) { Fail "unknown build '$k' (release or debug)" }
+    $links = $LinksDefault
+    if ($ln.Trim(', ')) {
+        $links = Links-Norm $ln
+        if (-not $links) { Fail "unknown links '$ln' (a list of serial, hid, sd, qr; e.g. hid,sd,qr)" }
+    }
     $umax = Users-Max $l
     if (-not $u) { $u = "$umax" }
     $un = 0
@@ -122,10 +139,11 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     Set-Board $b
     $lines = @('# Written by configure.sh / configure.bat. The board itself is the',
                '# uncommented #define of board_config.h; BOARD here is for reference.',
-               "BOARD=$b", "LAYOUT=$l", "TYPE=$t", "KIND=$k", "USERS=$un")
+               "BOARD=$b", "LAYOUT=$l", "TYPE=$t", "KIND=$k", "USERS=$un", "LINKS=$links")
     [IO.File]::WriteAllText($Conf, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host ''
-    Write-Host "Saved: board $b, layout $(Layout-Out $l) (build scripts: $l), type $t, build $k."
+    Write-Host "Saved: board $b, layout $(Layout-Out $l) (build scripts: $l), type $t, build $k, links $links."
+    Board-LinksNote $b $links
     if ($l -in @('8', '4')) {
         Write-Host "WARNING: ONE firmware slot ($(Layout-Out $l)): no update from the SD card - there it would"
         Write-Host '         overwrite the running firmware, and a power cut would leave nothing'
@@ -148,6 +166,24 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     Write-Host '         Settings -> Update firmware from SD'
 }
 
+# 2026-11-28: sd / qr on a board without the card slot / camera, and a
+# build with no usable link (it would not compile).
+function Board-LinksNote([string]$b, [string]$links) {
+    $f = (Get-Boards | Where-Object { $_.Name -eq $b } | Select-Object -First 1).File
+    if (-not $f) { return }
+    $p = Join-Path $Root "boards\$f"
+    if (-not (Test-Path -LiteralPath $p)) { return }
+    $t = [IO.File]::ReadAllText($p)
+    $sd = $t -match '(?m)^#define\s+HAS_SD\s+1'
+    $cam = $t -match '(?m)^#define\s+HAS_CAMERA\s+1'
+    $on = $links -split ','
+    $q = ($links -eq $LinksDefault)
+    $use = ($on -contains 'serial') -or ($on -contains 'hid')
+    if ($on -contains 'sd') { if ($sd) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no microSD slot: 'sd' does nothing there." } }
+    if ($on -contains 'qr') { if ($cam) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no camera: 'qr' does nothing there." } }
+    if (-not $use) { Write-Host "WARNING: board $b gets no working link with these: the build stops (add hid or serial)." }
+}
+
 function Ask([string]$prompt, [string]$def) {
     $a = Read-Host "$prompt [$def]"
     if ($a) { return $a.Trim() } else { return $def }
@@ -159,6 +195,7 @@ if ($Show) {
     Write-Host ("Layout: " + $(if ($c.LAYOUT) { "$(Layout-Out $c.LAYOUT) (build scripts: $($c.LAYOUT))" } else { '16 (default)' }))
     Write-Host ("Type:   " + $(if ($c.TYPE) { $c.TYPE } else { 'plain (default)' }))
     Write-Host ("Build:  " + $(if ($c.KIND) { $c.KIND } else { 'release (default)' }))
+    Write-Host ("Links:  " + $(if ($c.LINKS) { $c.LINKS } else { "$LinksDefault (default)" }))
     Write-Host ("Slots:  " + $(if ($c.USERS) { $c.USERS } else { 'the layout maximum (default)' }))
     Write-Host ''
     Write-Host 'Boards in board_config.h:'
@@ -172,7 +209,7 @@ if ($Show) {
 if ($Board -or $Layout -or $Type) {
     if (-not ($Board -and $Layout -and $Type)) { Fail 'give -Board, -Layout and -Type (and -Kind), or nothing to be asked' }
     if (-not $Kind) { $Kind = 'release' }
-    Write-Conf $Board $Layout $Type $Kind $Users
+    Write-Conf $Board $Layout $Type $Kind $Users $Links
     exit 0
 }
 
@@ -399,7 +436,23 @@ Write-Host ''
 Write-Host '5. Build'
 Write-Host '   release  the usual one'
 Write-Host '   debug    with the core log'
-Write-Host '   hid      USB HID only, no serial'
 $kind = Ask 'Build' $(if ($c.KIND) { $c.KIND } else { 'release' })
-Write-Conf $board $layout $type $kind $users
+if ($kind -eq 'hid') { $kind = 'release' }
+
+Write-Host ''
+Write-Host '6. Links with the PC (each on or off; at least one)'
+Write-Host '   serial   mwlink over a USB COM port (tools\mwlink --serial)'
+Write-Host '   hid      USB HID, for MoneroPunkSigner (no COM port)'
+Write-Host '   sd       files on the microSD card'
+Write-Host '   qr       animated QR with the camera (Feather), the view key as a QR'
+$cur = if ($c.LINKS) { $c.LINKS } else { $LinksDefault }
+$on = @()
+foreach ($x in $LinkNames) {
+    $d = if (($cur -split ',') -contains $x) { 'y' } else { 'n' }
+    $a = Ask "   $x (y/n)" $d
+    if ($a -match '^(y|yes|1)$') { $on += $x }
+    elseif ($a -notmatch '^(n|no|0)$') { Fail 'answer y or n' }
+}
+if ($on.Count -eq 0) { Fail 'no link at all: the wallet could not exchange anything with the PC' }
+Write-Conf $board $layout $type $kind $users ($on -join ',')
 exit 0

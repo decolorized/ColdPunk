@@ -6,7 +6,7 @@ rem behaves the same with an IDF-built bootloader before going to
 rem build-secure.bat, which uses one too. Nothing is burned into eFuse;
 rem flashing it is as reversible as a normal build.
 rem
-rem   build-idf-bootloader.bat [release|debug|hid] [16|8ab|8|4ab|4]
+rem   build-idf-bootloader.bat [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,qr]
 rem
 rem The flash layout (2026-11, docs\flash_layouts.md) is the last argument:
 rem   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
@@ -19,7 +19,7 @@ rem
 rem Besides what build.bat downloads, this one fetches ESP-IDF 5.5.5 (2 GB),
 rem a portable Python, the ESP-IDF compiler, cmake and ninja into toolchain\
 rem (about 3 GB downloaded once, 6 GB on disk). The result goes to
-rem firmware\ColdPunk-<version>-<board>[-debug|-hid]-idfboot\ with the usual
+rem firmware\ColdPunk-<version>-<board>[-debug][-hid+sd...]-idfboot\ with the usual
 rem flash.bat / flash.sh.
 setlocal EnableExtensions
 
@@ -29,7 +29,7 @@ echo %CMDCMDLINE% | findstr /i /c:" /c " >nul && set "PAUSE_AT_END=1"
 cd /d "%~dp0"
 set "ROOT=%CD%"
 set "LIB=%ROOT%\tools\build\lib.bat"
-call "%LIB%" :init build-idf-bootloader.bat %1 %2 || goto :fail
+call "%LIB%" :init build-idf-bootloader.bat %* || goto :fail
 call "%LIB%" :arduino_cli || goto :fail
 call "%LIB%" :esptool || goto :fail
 call "%LIB%" :commit
