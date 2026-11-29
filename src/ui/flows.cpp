@@ -2373,9 +2373,6 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             // 0.3.6: animated QR both ways needs a camera (and a view key:
             // a view-only record has nothing to sign or derive key images for).
             if (a == WA_QR && (!mw_hal_caps()->has_camera || keys->view_only)) continue;
-            // 2026-11-28: a build without QR (MW_USE_QR 0) shows no view key
-            // QR either; the address QR stays (it is for the payer).
-            if (a == WA_VK_QR && !MW_USE_QR) continue;
             // A view-only record without the key has nothing to export.
             if (a == WA_SD_VK && mw_sc_is_zero(&keys->sec.view)) continue;
             // 0.3.5: "Open passphrase" in EVERY wallet (nothing shows whether
@@ -2588,6 +2585,9 @@ static void pin_menu(uint32_t id, const mw_account_keys_t* keys) {
         return;
     }
     if (r != 0) return;
+    // 2026-11-29 (owner): a PIN weakens the protection - said every time.
+    if (!mw_ui_confirm(TX(XSTR_WL_PIN), TX(XSTR_PIN_WEAK), TX(XSTR_PIN_WEAK_OK), T(STR_CANCEL)))
+        return;
     char pin[MW_PIN_MAX + 1], again[MW_PIN_MAX + 1];
     for (;;) {
         memset(pin, 0, sizeof(pin));

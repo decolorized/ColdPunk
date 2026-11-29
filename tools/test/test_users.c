@@ -181,6 +181,43 @@ MW_TEST(test_extra_slots_only_sure_decoys_go)
     expect_only("Alpha", &sa);
 }
 
+// 2026-11-29: no decoy left (every slot holds something, e.g. after an update
+// to fewer slots): an account still gets a NEW slot, but only with safe room.
+MW_TEST(test_new_slot_when_none_left)
+{
+    static char names[64][MW_FSTORE_NAME_MAX + 1];
+    static uint8_t u[MW_KI_STORE_STEP];
+    size_t len = 0;
+    fresh();
+    CHECK_EQ_INT(mw_device_auth_set("first-password"), MW_OK);
+    const int acc0 = mw_wallet_store_accounts();
+    // Every decoy becomes a slot without the decoy mark (as an account).
+    const int n = mw_fstore_list("u", names, 64);
+    int cur = acc0;
+    for (int i = 0; i < n; i++) {
+        CHECK_EQ_INT(mw_fstore_read(names[i], u, sizeof u, &len), MW_OK);
+        u[20] ^= 0x5a;
+        CHECK_EQ_INT(mw_fstore_write(names[i], u, len), MW_OK);
+        if (mw_wallet_store_accounts() == cur + 1) { cur++; continue; }  // it was a decoy: keep it marked off
+        u[20] ^= 0x5a;                                           // the account: put it back
+        CHECK_EQ_INT(mw_fstore_write(names[i], u, len), MW_OK);
+    }
+    CHECK_EQ_INT(mw_wallet_store_accounts(), MW_USER_FILES_MAX);   // no decoy left
+    // Too little room: no new slot.
+    mw_host_fstore_set_free(MW_KI_STORE_STEP);
+    CHECK(!mw_wallet_store_slot_free());
+    CHECK_EQ_INT(mw_device_auth_add_user("second-password", NULL), MW_ERR_TOO_MANY);
+    CHECK_EQ_INT(mw_fstore_list("u", NULL, 0), MW_USER_FILES_MAX);
+    // Room: the account gets a new slot, nothing else goes.
+    mw_host_fstore_set_free((size_t)64 * 1024 * 1024);
+    CHECK(mw_wallet_store_slot_free());
+    CHECK_EQ_INT(mw_device_auth_add_user("second-password", NULL), MW_OK);
+    CHECK_EQ_INT(mw_fstore_list("u", NULL, 0), MW_USER_FILES_MAX + 1);
+    CHECK_EQ_INT(mw_fstore_list("c", NULL, 0), MW_USER_FILES_MAX + 1);
+    CHECK_EQ_INT(login("second-password"), MW_OK);
+    CHECK_EQ_INT((int)wallet_count(), 0);
+}
+
 MW_TEST(test_users_are_isolated)
 {
     mw_seckey_t sa, sb;
@@ -935,6 +972,7 @@ int main(void)
 {
     RUN_TEST(test_users_are_isolated);
     RUN_TEST(test_extra_slots_only_sure_decoys_go);
+    RUN_TEST(test_new_slot_when_none_left);
 #if MW_USERS_MIN >= 3          // three accounts (not layout 4ab: two)
     RUN_TEST(test_add_user_rules);
 #else

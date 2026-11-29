@@ -1,7 +1,7 @@
 # configure.ps1: the board, flash layout and firmware type for the build
 # scripts (2026-11-28); called by configure.bat, which describes it.
 #   configure.ps1                                  asks
-#   configure.ps1 -Board B -Layout L -Type T [-Kind K] [-Users N] [-Links hid,sd,qr]
+#   configure.ps1 -Board B -Layout L -Type T [-Kind K] [-Users N] [-Links hid,sd,camera]
 #   configure.ps1 -Show
 #   configure.ps1 [-Port COM5] -Esptool <esptool.exe> [-NoDetect]
 # 2026-11-28: when asking, the board is looked for on every COM port (or
@@ -35,10 +35,10 @@ function Layout-Out([string]$v) {
 }
 
 # 2026-11-28: the wallet's links with the PC (lib.sh cp_links_norm).
-$LinksDefault = 'hid,sd,qr'
-$LinkNames = @('serial', 'hid', 'sd', 'qr')
+$LinksDefault = 'hid,sd,camera'
+$LinkNames = @('serial', 'hid', 'sd', 'camera')
 function Links-Norm([string]$l) {
-    $p = @($l.ToLower() -split '[,+ ]' | Where-Object { $_ -ne '' })
+    $p = @($l.ToLower() -split '[,+ ]' | Where-Object { $_ -ne '' } | ForEach-Object { if ($_ -eq 'qr') { 'camera' } else { $_ } })
     foreach ($x in $p) { if ($LinkNames -notcontains $x) { return $null } }
     return (($LinkNames | Where-Object { $p -contains $_ }) -join ',')
 }
@@ -130,7 +130,7 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     $links = $LinksDefault
     if ($ln.Trim(', ')) {
         $links = Links-Norm $ln
-        if (-not $links) { Fail "unknown links '$ln' (a list of serial, hid, sd, qr; e.g. hid,sd,qr)" }
+        if (-not $links) { Fail "unknown links '$ln' (a list of serial, hid, sd, camera; e.g. hid,sd,camera)" }
     }
     $umax = Users-Max $l
     if (-not $u) { $u = "$umax" }
@@ -166,7 +166,7 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     Write-Host '         Settings -> Update firmware from SD'
 }
 
-# 2026-11-28: sd / qr on a board without the card slot / camera, and a
+# 2026-11-28: sd / camera on a board without the card slot / camera, and a
 # build with no usable link (it would not compile).
 function Board-LinksNote([string]$b, [string]$links) {
     $f = (Get-Boards | Where-Object { $_.Name -eq $b } | Select-Object -First 1).File
@@ -180,7 +180,7 @@ function Board-LinksNote([string]$b, [string]$links) {
     $q = ($links -eq $LinksDefault)
     $use = ($on -contains 'serial') -or ($on -contains 'hid')
     if ($on -contains 'sd') { if ($sd) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no microSD slot: 'sd' does nothing there." } }
-    if ($on -contains 'qr') { if ($cam) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no camera: 'qr' does nothing there." } }
+    if ($on -contains 'camera') { if ($cam) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no camera: 'camera' does nothing there." } }
     if (-not $use) { Write-Host "WARNING: board $b gets no working link with these: the build stops (add hid or serial)." }
 }
 
@@ -444,7 +444,7 @@ Write-Host '6. Links with the PC (each on or off; at least one)'
 Write-Host '   serial   mwlink over a USB COM port (tools\mwlink --serial)'
 Write-Host '   hid      USB HID, for MoneroPunkSigner (no COM port)'
 Write-Host '   sd       files on the microSD card'
-Write-Host '   qr       animated QR with the camera (Feather), the view key as a QR'
+Write-Host '   camera   animated QR with the camera (Feather offline signing)'
 $cur = if ($c.LINKS) { $c.LINKS } else { $LinksDefault }
 $on = @()
 foreach ($x in $LinkNames) {

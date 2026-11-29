@@ -979,7 +979,7 @@ static const char* layout_name(uint8_t mb, bool ab) {
 // The verdict as a sentence (MW_FW_SAME is asked about by the caller).
 static void fw_refusal(const mw_fw_result_t* r) {
     const mw_fw_info_t* me = mw_fw_self_info();
-    char msg[256];
+    char msg[400];   // WHY_USERS in Russian is about 300 bytes
     switch (r->why) {
     case MW_FW_NOT_IMAGE:   snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_WHY_NOT_IMAGE)); break;
     case MW_FW_TOO_BIG:     snprintf(msg, sizeof msg, "%s", TX(XSTR_FWU_WHY_TOO_BIG)); break;
@@ -1003,7 +1003,7 @@ static void fw_refusal(const mw_fw_result_t* r) {
         snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_EPOCH), (unsigned)r->info.epoch,
                  (unsigned)me->epoch);
         break;
-    case MW_FW_OTHER_USERS:
+    case MW_FW_OTHER_USERS:       // not returned since 2026-11-29
         snprintf(msg, sizeof msg, TX(XSTR_FWU_WHY_USERS), (unsigned)r->info.users,
                  (unsigned)me->users);
         break;
@@ -1087,9 +1087,15 @@ static void fw_sd_update(void) {
             sha[o++] = brk ? '\n' : g[i];
         }
         sha[o] = 0;
-        char body[400];
-        snprintf(body, sizeof body, TX(XSTR_FWU_CONFIRM), me->version, r.info.version,
-                 r.info.board, key, sha);
+        char body[480];
+        int bl = snprintf(body, sizeof body, TX(XSTR_FWU_CONFIRM), me->version, r.info.version,
+                          r.info.board, key, sha);
+        // 2026-11-29: fewer account slots, said before the install (the
+        // firmware counts only: nothing about the accounts).
+        if (bl > 0 && (size_t)bl < sizeof body && r.info.users && me->users &&
+            r.info.users < me->users)
+            snprintf(body + bl, sizeof body - (size_t)bl, TX(XSTR_FWU_FEWER_SLOTS),
+                     (unsigned)me->users, (unsigned)r.info.users);
         if (!mw_ui_confirm(TX(XSTR_FWU_TITLE), body, TX(XSTR_FWU_INSTALL), T(STR_CANCEL))) {
             mw_sd_release();
             return;

@@ -3,7 +3,7 @@
 # SD card (2026-11-28, docs/sd_update.md), of the type configure.sh chose.
 #
 #   ./build-update.sh                      as in coldpunk.conf (configure.sh)
-#   ./build-update.sh [release|debug] [16|8ab|4ab] [plain|secure] [serial,hid,sd,qr]
+#   ./build-update.sh [release|debug] [16|8ab|4ab] [plain|secure] [serial,hid,sd,camera]
 #
 # plain  = build.sh, secure = build-secure.sh (Secure Boot V2 and flash
 # encryption). Both put sd/coldpunk-<version>-<board>.bin and write-sd.sh /
@@ -28,7 +28,7 @@ for a in "$@"; do
         16|8ab|8|4ab|4)    layout=$a ;;
         plain|secure)      type=$a ;;
         *) n=$(cp_links_norm "$a") && [ -n "$n" ] ||
-               die "unknown argument '$a' (release|debug, 16|8ab|4ab, plain|secure, links serial,hid,sd,qr)"
+               die "unknown argument '$a' (release|debug, 16|8ab|4ab, plain|secure, links serial,hid,sd,camera)"
            links="${links:+$links,}$n" ;;
     esac
 done

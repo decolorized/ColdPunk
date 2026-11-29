@@ -184,15 +184,14 @@ MW_TEST(test_admission_rules)
     i.flash_mb = 16; i.ab = 0;
     CHECK_EQ_INT(mw_fw_admit(&i, &s, false), MW_FW_OTHER_LAYOUT);
     i.ab = 1;
-    // 2026-11-28: account slots; 0 on either side is not compared.
+    // 2026-11-29: account slots are not compared: more or fewer both pass.
     i.users = 12; s.users = 24;
-    CHECK_EQ_INT(mw_fw_admit(&i, &s, false), MW_FW_OTHER_USERS);
+    CHECK_EQ_INT(mw_fw_admit(&i, &s, false), MW_FW_OK);
+    i.users = 24; s.users = 12;
+    CHECK_EQ_INT(mw_fw_admit(&i, &s, false), MW_FW_OK);
     i.users = 0;
     CHECK_EQ_INT(mw_fw_admit(&i, &s, false), MW_FW_OK);
-    i.users = 12; s.users = 0;
-    CHECK_EQ_INT(mw_fw_admit(&i, &s, false), MW_FW_OK);
-    s.users = 12;
-    CHECK_EQ_INT(mw_fw_admit(&i, &s, false), MW_FW_OK);
+    i.users = 12; s.users = 12;
     s.epoch = 2; i.epoch = 1;
     CHECK_EQ_INT(mw_fw_admit(&i, &s, false), MW_FW_EPOCH);
     i.epoch = 2;

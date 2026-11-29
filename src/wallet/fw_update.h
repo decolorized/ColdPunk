@@ -101,7 +101,7 @@ typedef enum {
     MW_FW_SAME,          // the same version (only with "reinstall")
     MW_FW_EPOCH,         // security epoch below this device's
     MW_FW_NO_KEY,        // this device has no update key: updates are off
-    MW_FW_OTHER_USERS,   // built for another number of account slots
+    MW_FW_OTHER_USERS,   // not returned since 2026-11-29 (the slots are not compared)
 } mw_fw_why_t;
 
 typedef struct {
@@ -119,7 +119,7 @@ typedef struct {
     uint32_t    epoch;
     uint8_t     flash_mb;
     bool        ab;
-    uint8_t     users;              // MW_USERS_SLOTS (0: not compared)
+    uint8_t     users;              // MW_USERS_SLOTS (shown, not compared)
     size_t      slot;               // size of the slot the file goes to (all of it)
     const uint8_t (*keys)[32];      // accepted key digests
     int         nkeys;

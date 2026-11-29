@@ -2008,14 +2008,30 @@ static mw_err_t name_check(const char* name, size_t cap)
     return MW_OK;
 }
 
+// 2026-11-29 (owner): when the slots there are have run out (no decoy left,
+// e.g. after an update to fewer slots kept the full ones), a NEW slot is
+// made for the account - only with safe room: its directory and container
+// and still the reserve the containers need (mw_ki_store_reserve), and
+// within the names a scan holds (SLOT_SCAN_MAX).
+static bool slot_room_new(int n)
+{
+    size_t avail = 0;
+    if (n + 1 >= SLOT_SCAN_MAX) return false;
+    if (mw_fstore_free_bytes(&avail) != MW_OK) return false;
+    const size_t need = (size_t)DIR_FILE_LEN + MW_KI_STORE_STEP + mw_ki_store_reserve();
+    return avail >= need;
+}
+
 // Whether a slot may be given to another account: a decoy is left beyond
-// the ones the capacity keeps.
+// the ones the capacity keeps; with no decoy left, a new slot when there is
+// safe room for it.
 static bool slot_free_now(int n, int decoys)
 {
     if (n < 0) return false;
     const int accounts = n - decoys;
     if (n < MW_USER_FILES_MAX) return accounts < capacity();   // first start
-    return decoys > 0 && accounts < capacity();
+    if (decoys == 0) return slot_room_new(n);
+    return accounts < capacity();
 }
 
 bool mw_wallet_store_slot_free(void)

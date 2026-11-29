@@ -285,6 +285,7 @@ int      mw_wallet_store_user_files(void);
 // when there are more (a cut between creating a user and dropping a decoy).
 mw_err_t mw_wallet_store_decoys_ensure(void);
 
+
 // Progress of the slow storage work (decoys written: first setup, the
 // storage update), `done` of `total` files; NULL switches it off.
 typedef void (*mw_wallet_store_progress_fn)(uint32_t done, uint32_t total, void* ctx);

@@ -3,7 +3,7 @@ rem ColdPunk: builds the firmware together with the file for an update from
 rem the SD card (2026-11-28, docs\sd_update.md), of the type configure.bat chose.
 rem
 rem   build-update.bat                       as in coldpunk.conf (configure.bat)
-rem   build-update.bat [release|debug] [16|8ab|4ab] [plain|secure] [serial,hid,sd,qr]
+rem   build-update.bat [release|debug] [16|8ab|4ab] [plain|secure] [serial,hid,sd,camera]
 rem
 rem plain = build.bat, secure = build-secure.bat (Secure Boot V2 and flash
 rem encryption). Both put sd\coldpunk-<version>-<board>.bin and write-sd.bat /
@@ -31,11 +31,11 @@ set "A=%~1"
 set "OK="
 for %%V in (release debug) do if /i "%A%"=="%%V" (set "K=%%V" & set "OK=1")
 rem 2026-11-28: the links with the PC go on to build.bat (it checks them).
-for %%V in (serial hid sd qr) do if /i "%A%"=="%%V" (set "LK=%LK% %%V" & set "OK=1")
+for %%V in (serial hid sd camera qr) do if /i "%A%"=="%%V" (set "LK=%LK% %%V" & set "OK=1")
 for %%V in (16 8ab 8 4ab 4) do if /i "%A%"=="%%V" (set "L=%%V" & set "OK=1")
 for %%V in (plain secure) do if /i "%A%"=="%%V" (set "T=%%V" & set "OK=1")
 if not defined OK (
-    echo Unknown argument "%A%": release^|debug, 16^|8ab^|4ab, plain^|secure, links serial^|hid^|sd^|qr.
+    echo Unknown argument "%A%": release^|debug, 16^|8ab^|4ab, plain^|secure, links serial^|hid^|sd^|camera.
     goto :fail
 )
 shift

@@ -338,7 +338,7 @@ The reference board `MW_BOARD_ES3C28P` is selected by default.
 | Other links with the PC (2026-11-28) | `build.bat hid,sd` | `./build.sh hid,sd` |
 
 The links with the PC are chosen apart from release/debug: any of `serial`,
-`hid`, `sd`, `qr`, the default `hid,sd,qr` (no COM port). `configure`
+`hid`, `sd`, `camera` (`qr` is its old name), the default `hid,sd,camera` (no COM port). `configure`
 asks for each (`LINKS=` in `coldpunk.conf`); on the command line they go in
 any order with the kind and the layout, e.g. `./build.sh debug 8ab serial,hid`.
 A choice other than the default shows in the folder name (`-serial+hid`).
@@ -556,7 +556,7 @@ Each way of talking to the PC can be left out of the firmware entirely, in
 | `MW_USE_SERIAL` | 0 | mwlink over `Serial` (USB CDC port, or UART0 when *CDC On Boot* is off) | `tools/mwlink --serial`, serial terminals |
 | `MW_USE_HID` | 1 | mwlink over USB HID (needs *USB Mode: USB-OTG*) | MoneroPunkSigner, `tools/mwlink` (default) |
 | `MW_USE_SD` | 1 | microSD files, on boards with a slot (`HAS_SD 1`) | — |
-| `MW_USE_QR` | 1 | animated QR with the camera and the view key as a QR, on boards with `HAS_CAMERA 1` (the address QR stays) | Feather |
+| `MW_USE_CAMERA` | 1 | the camera: animated QR scanned from the wallet app, on boards with `HAS_CAMERA 1` (the address and view key QR codes stay either way) | Feather |
 
 At least one must stay on (the build stops otherwise). A transport that is
 off has no code in the firmware and nothing listens on it. For a device that

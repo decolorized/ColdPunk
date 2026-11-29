@@ -138,8 +138,14 @@ it defines nothing for any other layout, and up to 3 slots every slot can
 hold an account (`MW_USERS_MIN` = slots). The firmware info carries the
 number (`users`, the former reserved byte): the flash scripts show it and
 ask two codes when it goes down (the firmware then deletes surely empty
-decoys only, accounts stay), and the device refuses a card file built for another number
-(`MW_FW_OTHER_USERS`): that change only by cable.
+decoys only, accounts stay). From the card (2026-11-29) any number of
+slots is taken: more are added as decoys at the first start; with fewer
+the confirmation says "slots N -> M, only surely empty ones are removed,
+the rest stay", and at the next unlock decoys_ensure deletes only the
+decoys `decoy_sure` passes. Accounts and anything it cannot check stay, so
+the real count goes down only as far as that allows. The device never
+refuses such a file: a refusal (or a "you need at least N") would tell how
+many slots hold something.
 
 ## The scripts
 

@@ -272,6 +272,10 @@ mw_err_t mw_ki_store_remove(void);
 mw_err_t mw_ki_store_move(const uint8_t old_key[32], const uint8_t new_key[32]);
 // Size of the container file (0: none).
 size_t   mw_ki_store_size(void);
+// 2026-11-29: the free space the storage keeps for rewriting the containers
+// and directories there are (max(MW_KI_STORE_RESERVE, largest container +
+// MW_KI_DIR_MARGIN)); a new slot is made only with this left over.
+size_t   mw_ki_store_reserve(void);
 
 // 2026-11: room for key images in the account's container, with the open
 // cache as the next save would write it.

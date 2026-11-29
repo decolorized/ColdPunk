@@ -2,7 +2,7 @@
 rem ColdPunk: firmware for a device with Secure Boot V2 and flash encryption
 rem (release mode). Needs the keys from make-keys.bat.
 rem
-rem   build-secure.bat [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,qr]
+rem   build-secure.bat [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,camera]
 rem
 rem The flash layout (2026-11, docs\flash_layouts.md) is the last argument:
 rem   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots

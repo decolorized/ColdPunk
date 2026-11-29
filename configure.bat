@@ -36,8 +36,9 @@ rem                 signed with keys\ and keeps the flash encrypted
 rem KIND    release (default) or debug (the core log)
 rem LINKS   (2026-11-28) the wallet's links with the PC, each on or off:
 rem         serial (mwlink over a USB COM port), hid (USB HID,
-rem         MoneroPunkSigner), sd (files on the microSD card), qr (animated
-rem         QR with the camera, the view key as a QR). A list like hid,sd,qr
+rem         MoneroPunkSigner), sd (files on the microSD card), camera
+rem         (animated QR scanned with the camera; the address / view key QR
+rem         codes stay). A list like hid,sd,camera
 rem         (the default: all but serial). The old KIND=hid is release with
 rem         the default links.
 rem USERS   account slots (2026-11-28): 1 up to what the layout holds (16, 8,

@@ -6,7 +6,7 @@ rem behaves the same with an IDF-built bootloader before going to
 rem build-secure.bat, which uses one too. Nothing is burned into eFuse;
 rem flashing it is as reversible as a normal build.
 rem
-rem   build-idf-bootloader.bat [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,qr]
+rem   build-idf-bootloader.bat [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,camera]
 rem
 rem The flash layout (2026-11, docs\flash_layouts.md) is the last argument:
 rem   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots

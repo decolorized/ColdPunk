@@ -6,7 +6,7 @@
 # which uses one too. Nothing is burned into eFuse; flashing it is as
 # reversible as a normal build.
 #
-#   ./build-idf-bootloader.sh [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,qr]
+#   ./build-idf-bootloader.sh [release|debug] [16|8ab|8|4ab|4] [serial,hid,sd,camera]
 #
 # The flash layout (2026-11, docs/flash_layouts.md) is the last argument:
 #   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots

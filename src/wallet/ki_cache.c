@@ -813,6 +813,8 @@ static size_t store_reserve(const char* self)
     return r > MW_KI_STORE_RESERVE ? r : MW_KI_STORE_RESERVE;
 }
 
+size_t mw_ki_store_reserve(void) { return store_reserve(""); }
+
 // 2026-11: the largest size a container now `cur` bytes may grow to with
 // `avail` bytes free (its old file counted as used) - a multiple of
 // MW_KI_STORE_STEP, never below cur. Two rules:

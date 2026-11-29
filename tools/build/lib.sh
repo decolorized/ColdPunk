@@ -26,19 +26,25 @@ die() { echo "$SCRIPT: $*" >&2; exit 1; }
 # PROFILE, SUFFIX, LINKS, the flash layout (LAYOUT, FLASH_MB, AB, PT_CSV;
 # 2026-11, docs/flash_layouts.md), host packages. Any order, any left out
 # (coldpunk.conf, then the defaults fill them): "build.sh 8ab" is
-# "build.sh release 8ab hid,sd,qr". LINKS (2026-11-28): the wallet's links
-# with the PC, serial, hid, sd and qr, as one list (hid,sd or hid+sd) or as
-# separate words; default hid,sd,qr. The old kind "hid" alone is the links
+# "build.sh release 8ab hid,sd,camera". LINKS (2026-11-28): the wallet's links
+# with the PC, serial, hid, sd and camera, as one list (hid,sd or hid+sd) or as
+# separate words; default hid,sd,camera ("qr" is the old name of camera).
+# The old kind "hid" alone is the links
 # list "hid" now.
-CP_LINKS_DEFAULT=hid,sd,qr
+CP_LINKS_DEFAULT=hid,sd,camera
 cp_links_norm() {
     # $1: a list with , or + -> the known names in a fixed order, or empty.
-    l=$(printf '%s' "$1" | tr '+A-Z' ',a-z')
+    m=
+    for x in $(printf '%s' "$1" | tr '+A-Z,' ' a-z '); do
+        [ "$x" != qr ] || x=camera                # the old name
+        m="${m:+$m,}$x"
+    done
+    l=$m
     for x in $(printf '%s' "$l" | tr ',' ' '); do
-        case "$x" in serial|hid|sd|qr) ;; *) return 1 ;; esac
+        case "$x" in serial|hid|sd|camera) ;; *) return 1 ;; esac
     done
     o=
-    for x in serial hid sd qr; do
+    for x in serial hid sd camera; do
         case ",$l," in *",$x,"*) o="${o:+$o,}$x" ;; esac
     done
     printf '%s' "$o"
@@ -57,7 +63,7 @@ cp_init() {
             release|debug) kind=$a ;;
             16|8ab|8|4ab|4) LAYOUT=$a ;;
             *) n=$(cp_links_norm "$a") && [ -n "$n" ] ||
-                   die "unknown argument '$a' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,qr)"
+                   die "unknown argument '$a' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera)"
                la="${la:+$la,}$n" ;;
         esac
     done
@@ -141,7 +147,7 @@ cp_links() {
         echo "// coldpunk.conf (configure) or the build arguments. Not in git."
         echo "// See src/config/app_config.h."
         if [ "$LINKS" != "$CP_LINKS_DEFAULT" ]; then
-            for x in serial hid sd qr; do
+            for x in serial hid sd camera; do
                 X=$(printf '%s' "$x" | tr a-z A-Z); v=0
                 case ",$LINKS," in *",$x,"*) v=1 ;; esac
                 echo "#define MW_USE_$X $v"

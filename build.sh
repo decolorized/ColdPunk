@@ -8,7 +8,7 @@
 #   ./build.sh            release build (sketch.yaml profile "coldpunk")
 #   ./build.sh debug      core log at Info level ("coldpunk-debug")
 #   ./build.sh hid,sd     the wallet's links with the PC (2026-11-28): any of
-#                         serial, hid, sd, qr; default hid,sd,qr (no serial)
+#                         serial, hid, sd, camera; default hid,sd,camera (no serial)
 #
 # The flash layout (2026-11, docs/flash_layouts.md) is one more argument:
 #   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots

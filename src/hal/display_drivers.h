@@ -199,14 +199,14 @@
 #undef  HAS_SD
 #define HAS_SD 0
 #endif
-// The camera only when the build wants QR (app_config.h MW_USE_QR).
-#if !MW_USE_QR
+// The camera only when the build wants it (app_config.h MW_USE_CAMERA).
+#if !MW_USE_CAMERA
 #undef  HAS_CAMERA
 #define HAS_CAMERA 0
 #endif
 // A wallet that cannot exchange files with the PC is of no use.
 #if !MW_USE_SERIAL && !MW_USE_HID && !HAS_SD && !(defined(HAS_CAMERA) && HAS_CAMERA)
-#error "No exchange interface: enable MW_USE_SERIAL, MW_USE_HID, MW_USE_SD (on a board with HAS_SD) or MW_USE_QR (with HAS_CAMERA)"
+#error "No exchange interface: enable MW_USE_SERIAL, MW_USE_HID, MW_USE_SD (on a board with HAS_SD) or MW_USE_CAMERA (with HAS_CAMERA)"
 #endif
 #ifndef SD_CS
 #define SD_CS -1

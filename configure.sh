@@ -38,9 +38,10 @@
 # KIND    release (default) or debug (the core log)
 # LINKS   (2026-11-28) the wallet's links with the PC, each on or off:
 #         serial (mwlink over a USB COM port), hid (USB HID, MoneroPunkSigner),
-#         sd (files on the microSD card), qr (animated QR with the camera,
-#         the view key as a QR). A list like hid,sd,qr (the default: all
-#         but serial). sd and qr need a board with the card slot / camera.
+#         sd (files on the microSD card), camera (animated QR scanned with
+#         the camera, Feather; the address / view key QR codes stay). A list like hid,sd,camera (the default: all
+#         but serial). sd and camera need a board with the card slot / camera.
+#         "qr" is the old name of camera.
 #         The old KIND=hid is release with the default links.
 # USERS   account slots (2026-11-28): 1 up to what the layout holds (16, 8,
 #         8-1slot: 24; 4-1slot: 12; 4: 2), the default that maximum. Every
@@ -152,7 +153,7 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as c
     links=${6:-$CP_LINKS_DEFAULT}
     k=$4; [ "$k" != hid ] || k=release        # the old kind: release, the default links
     links=$(cp_links_norm "$links") && [ -n "$links" ] ||
-        die "unknown links '${6:-}' (a list of serial, hid, sd, qr; e.g. hid,sd,qr)"
+        die "unknown links '${6:-}' (a list of serial, hid, sd, camera; e.g. hid,sd,camera)"
     set -- "$1" "$L" "$3" "$k"
     case "$3" in plain|secure) ;; *) die "unknown type '$3' (plain or secure)" ;; esac
     case "$4" in release|debug) ;; *) die "unknown build '$4' (release or debug)" ;; esac
@@ -191,7 +192,7 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as c
     echo "         Settings -> Update firmware from SD"
 }
 
-# board_links_note BOARD LINKS (2026-11-28): sd / qr on a board without the
+# board_links_note BOARD LINKS (2026-11-28): sd / camera on a board without the
 # card slot / camera, and a build with no usable link (it would not compile).
 board_links_note() {
     f=$(boards | awk -F'|' -v n="$1" '$1 == n { print $2 }')
@@ -201,7 +202,7 @@ board_links_note() {
     [ "$2" != "$CP_LINKS_DEFAULT" ] || q=1    # the default: no notes
     case ",$2," in *,serial,*|*,hid,*) use=1 ;; esac
     case ",$2," in *,sd,*) if [ "$sd" = 1 ]; then use=1; elif [ -z "$q" ]; then echo "NOTE: board $1 has no microSD slot: 'sd' does nothing there."; fi ;; esac
-    case ",$2," in *,qr,*) if [ "$cam" = 1 ]; then use=1; elif [ -z "$q" ]; then echo "NOTE: board $1 has no camera: 'qr' does nothing there."; fi ;; esac
+    case ",$2," in *,camera,*) if [ "$cam" = 1 ]; then use=1; elif [ -z "$q" ]; then echo "NOTE: board $1 has no camera: 'camera' does nothing there."; fi ;; esac
     [ "$use" = 1 ] || echo "WARNING: board $1 gets no working link with these: the build stops (add hid or serial)."
     return 0
 }
@@ -483,10 +484,10 @@ echo "6. Links with the PC (each on or off; at least one)"
 echo "   serial   mwlink over a USB COM port (tools/mwlink --serial)"
 echo "   hid      USB HID, for MoneroPunkSigner (no COM port)"
 echo "   sd       files on the microSD card"
-echo "   qr       animated QR with the camera (Feather), the view key as a QR"
+echo "   camera   animated QR with the camera (Feather offline signing)"
 cur=${CONF_LINKS:-$CP_LINKS_DEFAULT}
 links=
-for x in serial hid sd qr; do
+for x in serial hid sd camera; do
     d=n; case ",$cur," in *",$x,"*) d=y ;; esac
     case "$(ask "   $x (y/n)" "$d")" in
         y|Y|yes|YES|Yes|1) links="${links:+$links,}$x" ;;

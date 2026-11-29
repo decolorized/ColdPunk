@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.6"
+#define MW_FIRMWARE_VERSION      "0.3.7"
 // 2026-11-28 (SD update, docs/sd_update.md): an update from the card must
 // have at least this epoch. Raised by hand after a security fix, so that no
 // firmware from before the fix can be put back from the card, even one of a
@@ -121,9 +121,9 @@
 //                  HAS_SD 1 (ES3C28P, Touch-LCD-2). 0 also gives the
 //                  display its own SPI bus back on shared-bus boards.
 //
-//   MW_USE_QR      animated QR with the wallet app (camera scan, the view
-//                  key as a QR), on boards whose header has HAS_CAMERA 1.
-//                  The receive address QR stays: it is for the payer.
+//   MW_USE_CAMERA  the camera: animated QR scanned from the wallet app
+//                  (Feather), on boards whose header has HAS_CAMERA 1. The
+//                  QR codes the device shows (address, view key) stay.
 //
 // With MW_USE_SERIAL 0 (the default) and "USB CDC On Boot: Disabled" no COM
 // port appears at all; UART0 carries the text log.
@@ -146,8 +146,8 @@
 #ifndef MW_USE_SD
 #define MW_USE_SD     1
 #endif
-#ifndef MW_USE_QR
-#define MW_USE_QR     1
+#ifndef MW_USE_CAMERA
+#define MW_USE_CAMERA 1
 #endif
 
 // TZ 8.4: no networking is ever compiled in.

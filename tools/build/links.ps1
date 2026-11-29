@@ -4,8 +4,8 @@
 #                  KIND=, LAYOUT=, LINKS=, LSUF= lines (ERR= on a bad one)
 #   -Action write  src\config\links_config.h for -Links, as cp_links of
 #                  lib.sh: the MW_USE_* of app_config.h; the default
-#                  (hid,sd,qr) writes nothing. Rewritten only on a change.
-# Links: serial, hid, sd, qr, as one list (hid,sd or hid+sd; cmd splits the
+#                  (hid,sd,camera) writes nothing. Rewritten only on a change.
+# Links: serial, hid, sd, camera ("qr": the old name), as one list (hid,sd or hid+sd; cmd splits the
 # commas, so they also come as separate words). The old kind "hid" alone is
 # the links list "hid" now; KIND=hid in coldpunk.conf is release.
 [CmdletBinding(PositionalBinding = $false)]
@@ -13,12 +13,12 @@ param([string]$Action = 'args', [string]$ConfKind = '', [string]$ConfLayout = ''
       [string]$ConfLinks = '', [string]$Links = '', [string]$Out = '',
       [Parameter(ValueFromRemainingArguments = $true)] $Rest)
 $ErrorActionPreference = 'Stop'
-$Default = 'hid,sd,qr'
-$Names = @('serial', 'hid', 'sd', 'qr')
+$Default = 'hid,sd,camera'
+$Names = @('serial', 'hid', 'sd', 'camera')
 
 # A list with , or + -> the known names in a fixed order; $null for an unknown one.
 function Norm([string]$l) {
-  $p = @($l.ToLower() -split '[,+]' | Where-Object { $_ -ne '' })
+  $p = @($l.ToLower() -split '[,+]' | Where-Object { $_ -ne '' } | ForEach-Object { if ($_ -eq 'qr') { 'camera' } else { $_ } })
   foreach ($x in $p) { if ($Names -notcontains $x) { return $null } }
   return (($Names | Where-Object { $p -contains $_ }) -join ',')
 }
@@ -51,7 +51,7 @@ foreach ($a in @($Rest)) {
   if (@('16', '8ab', '8', '4ab', '4') -contains $s.ToLower()) { $layout = $s.ToLower(); continue }
   $n = Norm $s
   if (-not $n) {
-    Write-Output "ERR=unknown argument '$s' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,qr)"
+    Write-Output "ERR=unknown argument '$s' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera)"
     exit 0
   }
   $la += $n

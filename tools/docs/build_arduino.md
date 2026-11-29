@@ -15,7 +15,7 @@ build.bat              Windows 10 / 11 (build.bat debug, build.bat hid,sd)
 ```
 
 С 2026-11-28 вид сборки (`release` или `debug`) и каналы связи с ПК задаются
-отдельно. Каналы: `serial`, `hid`, `sd`, `qr`, по умолчанию `hid,sd,qr`
+отдельно. Каналы: `serial`, `hid`, `sd`, `camera` (старое имя `qr`), по умолчанию `hid,sd,camera`
 (всё, кроме serial). configure спрашивает каждый (`LINKS=` в
 `coldpunk.conf`); в командной строке они идут в любом порядке вместе с видом
 и раскладкой: `./build.sh debug 8ab serial,hid`. Скрипт пишет
@@ -334,7 +334,7 @@ NVS. Это осознанный компромисс, а не выполнен�
 | `MW_USE_SERIAL` | 0 | протокол mwlink через `Serial`: USB CDC при *CDC On Boot = Enabled*, иначе UART0 | `mwlink --serial`, терминалы |
 | `MW_USE_HID` | 1 | протокол mwlink через USB HID (нужен *USB Mode = USB-OTG*) | MoneroPunkSigner, `mwlink` (по умолчанию) |
 | `MW_USE_SD` | 1 | обмен файлами на microSD — только на платах с `HAS_SD 1` | — |
-| `MW_USE_QR` | 1 | анимированный QR с камерой и ключ просмотра QR-кодом — только на платах с `HAS_CAMERA 1` (QR адреса остаётся) | Feather |
+| `MW_USE_CAMERA` | 1 | камера: анимированный QR, считанный с кошелька на ПК, на платах с `HAS_CAMERA 1` (QR-коды адреса и ключа просмотра остаются в любом случае) | Feather |
 
 Правила:
 
@@ -356,10 +356,10 @@ NVS. Это осознанный компромисс, а не выполнен�
 
 Типовые варианты:
 
-| Вариант | LINKS | SERIAL | HID | SD | QR |
+| Вариант | LINKS | SERIAL | HID | SD | CAMERA |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| По умолчанию, без COM-порта | `hid,sd,qr` | 0 | 1 | 1 | 1 |
-| Всё | `serial,hid,sd,qr` | 1 | 1 | 1 | 1 |
+| По умолчанию, без COM-порта | `hid,sd,camera` | 0 | 1 | 1 | 1 |
+| Всё | `serial,hid,sd,camera` | 1 | 1 | 1 | 1 |
 | Без USB-обмена, только SD-карта | `sd` | 0 | 0 | 1 | 0 |
 | Без SD | `serial,hid` | 1 | 1 | 0 | 0 |
 
