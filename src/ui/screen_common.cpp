@@ -211,6 +211,18 @@ static void page_body_init(mw_page_t* p, const char* title, bool with_status) {
         lv_label_set_text(p->title, title);
     }
 
+    // 0.3.10: a finger still on the glass from the tap that opened this page
+    // must not press what now lies under it. LVGL looks for a new object
+    // under a pressed pointer whose object was deleted, so the [OK] that ends
+    // one PIN pad pressed the [OK] of the next pad at the same spot, and the
+    // repeat came back empty ("PIN не совпадают"). The rest of this press is
+    // ignored; the next tap works as usual.
+    for (lv_indev_t* in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in)) {
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER &&
+            lv_indev_get_state(in) == LV_INDEV_STATE_PRESSED)
+            lv_indev_wait_release(in);
+    }
+
     p->body = lv_obj_create(p->scr);
     lv_obj_remove_style_all(p->body);
     lv_obj_set_width(p->body, lv_pct(100));

@@ -2603,11 +2603,19 @@ static void pin_menu(uint32_t id, const mw_account_keys_t* keys) {
             mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PIN_RULES));
             continue;
         }
-        if (mw_screen_pin_run(TX(XSTR_WL_PIN), TX(XSTR_PIN_REPEAT), again, sizeof(again), true)
-            != MW_OK)
-            break;
+        // 0.3.10: an empty repeat is never a real answer: ask again.
+        mw_err_t re = MW_OK;
+        do {
+            memset(again, 0, sizeof(again));
+            re = mw_screen_pin_run(TX(XSTR_WL_PIN), TX(XSTR_PIN_REPEAT), again, sizeof(again),
+                                   true);
+        } while (re == MW_OK && !again[0] && !mw_ui_lock_requested());
+        if (re != MW_OK || !again[0]) break;
         if (strcmp(pin, again) != 0) {
-            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PIN_MISMATCH));
+            char msg[160];
+            snprintf(msg, sizeof(msg), TX(XSTR_PIN_MISMATCH), (unsigned)strlen(pin),
+                     (unsigned)strlen(again));
+            mw_ui_message(T(STR_ERR_GENERIC), msg);
             continue;
         }
         slow_progress_t sp;
