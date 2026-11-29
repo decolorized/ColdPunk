@@ -208,7 +208,8 @@ void mw_kb_finish(mw_kb_state_t* st, int result) {
     }
     mw_ui_set_button_hook(NULL, NULL);
 
-    if (result == MW_KB_R_OK && !mw_kb_is_dict(st) && st->out && st->out_cap) {
+    if ((result == MW_KB_R_OK || result == MW_KB_R_ALT) && !mw_kb_is_dict(st) &&
+        st->out && st->out_cap) {
         strncpy(st->out, st->text, st->out_cap - 1);
         st->out[st->out_cap - 1] = '\0';
     }
@@ -370,6 +371,44 @@ static void kb_ok_cb(lv_event_t* e) {
     mw_kb_ok(st);
 }
 
+static void kb_alt_cb(lv_event_t* e) {
+    mw_kb_state_t* st = (mw_kb_state_t*)lv_event_get_user_data(e);
+    if (!st) return;
+    mw_kb_finish(st, MW_KB_R_ALT);
+}
+
+int mw_kb_head_n(const mw_kb_state_t* st) {
+    if (!st) return 0;
+    return (st->btn_back ? 1 : 0) + (st->btn_alt ? 1 : 0) + (st->btn_ok ? 1 : 0);
+}
+
+lv_obj_t* mw_kb_head_obj(const mw_kb_state_t* st, int col) {
+    lv_obj_t* v[3];
+    int n = 0;
+    if (st->btn_back) v[n++] = st->btn_back;
+    if (st->btn_alt)  v[n++] = st->btn_alt;
+    if (st->btn_ok)   v[n++] = st->btn_ok;
+    if (n == 0) return NULL;
+    if (col < 0) col = 0;
+    if (col >= n) col = n - 1;
+    return v[col];
+}
+
+void mw_kb_head_activate(mw_kb_state_t* st, int col) {
+    lv_obj_t* h = mw_kb_head_obj(st, col);
+    if (h && h == st->btn_ok)       mw_kb_ok(st);
+    else if (h && h == st->btn_alt) mw_kb_finish(st, MW_KB_R_ALT);
+    else mw_kb_finish(st, st->ctx.allow_back ? MW_KB_R_BACK : MW_KB_R_CANCEL);
+}
+
+void mw_kb_head_move(mw_kb_state_t* st, int d) {
+    const int n = mw_kb_head_n(st);
+    int c = st->head_col + d;
+    if (c >= n) c = n - 1;
+    if (c < 0) c = 0;
+    st->head_col = c;
+}
+
 static lv_obj_t* head_button(mw_kb_state_t* st, lv_obj_t* parent, const char* text,
                              lv_coord_t w, lv_event_cb_t cb) {
     lv_obj_t* b = MW_BTN_CREATE(parent);
@@ -427,7 +466,11 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
     lv_coord_t icon_w = (lv_coord_t)(2 * (m->bar_h + m->bar_h / 3));
     {
         const lv_coord_t row_w = (lv_coord_t)(m->w - 2 * m->pad);
-        const lv_coord_t cap   = (lv_coord_t)((row_w - 2 * m->gap) / 3);
+        // With the [123] key there are three keys and the caption: a quarter
+        // each at most.
+        const bool alt = (st->ctx.mode == MW_KB_MODE_FREE_TEXT && st->ctx.alt_label);
+        const lv_coord_t cap   = alt ? (lv_coord_t)((row_w - 3 * m->gap) / 4)
+                                     : (lv_coord_t)((row_w - 2 * m->gap) / 3);
         if (icon_w > cap) icon_w = cap;
         if (icon_w < m->bar_h) icon_w = m->bar_h;
     }
@@ -452,6 +495,13 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
 
     // [OK]: finish the input (free text) or take the first candidate (seed
     // words), same as the accept / enter key cap.
+    // 0.3.9: [123] (the large digit pad) sits left of [OK]; the pad has
+    // [ABC] on the same spot, so one tap there switches back and forth.
+    if (st->ctx.mode == MW_KB_MODE_FREE_TEXT && st->ctx.alt_label) {
+        st->btn_alt = head_button(st, head, st->ctx.alt_label, icon_w, kb_alt_cb);
+        if (ext > 0) lv_obj_set_ext_click_area(st->btn_alt, ext);
+    }
+
     st->btn_ok = head_button(st, head, LV_SYMBOL_OK, icon_w, kb_ok_cb);
     if (ext > 0) lv_obj_set_ext_click_area(st->btn_ok, ext);
 
@@ -721,7 +771,7 @@ void mw_kb_full_update(mw_kb_state_t* st) {
 static void full_focus_current(mw_kb_state_t* st) {
     const mw_metrics_t* m = mw_metrics();
     if (st->area == MW_KB_AREA_HEADER) {
-        lv_obj_t* h = (st->head_col == 1 && st->btn_ok) ? st->btn_ok : st->btn_back;
+        lv_obj_t* h = mw_kb_head_obj(st, st->head_col);
         if (h) mw_kb_focus(st, h);
         return;
     }
@@ -758,7 +808,7 @@ static bool full_live_cb(int i, void* ctx) {
 // ---- four-button boards: one list of every focusable item ----------------
 // [Back] (if any) - the candidates on this page - the key cells.
 static int full_head_n(const mw_kb_state_t* st) {
-    return (st->btn_back ? 1 : 0) + (st->btn_ok ? 1 : 0);
+    return mw_kb_head_n(st);
 }
 
 static int full_lin_count(const mw_kb_state_t* st) {
@@ -769,7 +819,7 @@ static int full_lin_index(const mw_kb_state_t* st) {
     const mw_metrics_t* m = mw_metrics();
     const int head = full_head_n(st);
     switch (st->area) {
-    case MW_KB_AREA_HEADER: return (st->head_col == 1 && st->btn_ok && st->btn_back) ? 1 : 0;
+    case MW_KB_AREA_HEADER: return (st->head_col < head) ? st->head_col : head - 1;
     case MW_KB_AREA_CAND:   return head + st->cur_row * m->cand_cols + st->cur_col;
     default:                return head + st->cand_n + st->cur_row * st->cols + st->cur_col;
     }
@@ -789,7 +839,7 @@ static void full_lin_set(mw_kb_state_t* st, int i) {
     const int head = full_head_n(st);
     if (i < head) {
         st->area = MW_KB_AREA_HEADER;
-        st->head_col = (st->btn_back && i == 0) ? 0 : 1;
+        st->head_col = i;
         return;
     }
     i -= head;
@@ -809,8 +859,8 @@ static void full_lin_set(mw_kb_state_t* st, int i) {
 static void full_move_2d(mw_kb_state_t* st, mw_button_t b) {
     const mw_metrics_t* m = mw_metrics();
     if (st->area == MW_KB_AREA_HEADER) {
-        if (b == MW_BTN_LEFT && st->btn_back)  st->head_col = 0;
-        if (b == MW_BTN_RIGHT && st->btn_ok)   st->head_col = 1;
+        if (b == MW_BTN_LEFT)  mw_kb_head_move(st, -1);
+        if (b == MW_BTN_RIGHT) mw_kb_head_move(st, 1);
         if (b == MW_BTN_DOWN) {
             st->area = MW_KB_AREA_KEYS;
             const int first = mw_kn_linear_step(st->key_n, st->key_n - 1, 1, full_live_cb, st);
@@ -898,8 +948,7 @@ bool mw_kb_full_button(mw_kb_state_t* st, mw_button_t b, uint32_t hold_ms,
     }
     case MW_KN_ACTIVATE:
         if (st->area == MW_KB_AREA_HEADER) {
-            if (st->head_col == 1 && st->btn_ok) mw_kb_ok(st);
-            else mw_kb_finish(st, st->ctx.allow_back ? MW_KB_R_BACK : MW_KB_R_CANCEL);
+            mw_kb_head_activate(st, st->head_col);
             return true;
         }
         if (st->area == MW_KB_AREA_CAND) {
@@ -948,6 +997,7 @@ static void kb_build_job(void* arg) {
     mw_kn_reset(&st->nav);
     st->btn_back          = NULL;
     st->btn_ok            = NULL;
+    st->btn_alt           = NULL;
     st->head_col          = 0;
     // Four-button boards (no LEFT/RIGHT): UP / DOWN walk everything.
     {
@@ -979,6 +1029,7 @@ mw_err_t mw_kb_run(const mw_kb_ctx_t* ctx, char* out, size_t out_cap) {
     s_kb.out     = out;
     s_kb.out_cap = out_cap;
     out[0] = '\0';
+    if (ctx->alt_hit) *ctx->alt_hit = false;
 
     switch (ctx->mode) {
     case MW_KB_MODE_SEED_LEGACY:   s_kb.wl = mw_wordlist(MW_WL_MONERO_EN);   break;
@@ -1012,6 +1063,9 @@ mw_err_t mw_kb_run(const mw_kb_ctx_t* ctx, char* out, size_t out_cap) {
     case MW_KB_R_OK:      return MW_OK;
     case MW_KB_R_BACK:    return MW_KB_BACK;
     case MW_KB_R_RESTART: return MW_KB_RESTART;
+    case MW_KB_R_ALT:
+        if (ctx->alt_hit) *ctx->alt_hit = true;
+        return MW_OK;
     default:              return MW_ERR_ABORTED;
     }
 }

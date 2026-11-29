@@ -654,7 +654,7 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_KI_LOW_RAM]       = "Мало RAM для key images:\nпоместится ещё около %u.\nКогда RAM кончится, новые\nkey images не добавятся.\nЛучше перевести средства на\nновый кошелёк.",
     [XSTR_KI_FULL_OPEN_RAM] = "Не хватает RAM для новых\nkey images: синхронизируйте\nвыходы (полный export\noutputs) перед каждой\nподписью. Переведите\nсредства на новый кошелёк.",
     // 2026-11-28: PIN in place of the passphrase, the free space page
-    [XSTR_PP_PAD_HINT]      = "PIN или passphrase",
+    [XSTR_PP_PAD_HINT]      = "Passphrase, цифры",
     [XSTR_WL_PIN]           = "PIN вместо passphrase",
     [XSTR_PIN_ENTER]        = "Введите PIN",
     [XSTR_PIN_NEW]          = "Новый PIN (4-16 цифр)",
@@ -1202,7 +1202,7 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_KI_LOW_RAM]       = "Little RAM left for key\nimages: about %u more fit.\nOnce RAM runs out, no new\nkey images are added.\nBetter move the funds to a\nnew wallet.",
     [XSTR_KI_FULL_OPEN_RAM] = "Not enough RAM for new key\nimages: sync the outputs (a\nfull export outputs) before\nevery signing. Move the\nfunds to a new wallet.",
     // 2026-11-28: PIN in place of the passphrase, the free space page
-    [XSTR_PP_PAD_HINT]      = "PIN or passphrase",
+    [XSTR_PP_PAD_HINT]      = "Passphrase, digits",
     [XSTR_WL_PIN]           = "PIN for the passphrase",
     [XSTR_PIN_ENTER]        = "Enter the PIN",
     [XSTR_PIN_NEW]          = "New PIN (4-16 digits)",

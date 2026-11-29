@@ -65,6 +65,12 @@ typedef struct {
     // 0.3.6, free text only: the text the keyboard opens with (back from the
     // "is this the passphrase?" page); NULL = empty.
     const char*     initial;
+    // 0.3.9, free text only: label of an extra header key between the
+    // caption and [OK] ("123": the large digit pad). Pressing it ends the
+    // input like OK does (the text goes to `out`) and sets *alt_hit.
+    // NULL = no such key.
+    const char*     alt_label;
+    bool*           alt_hit;
 } mw_kb_ctx_t;
 
 // Runs one word / one string of input. Returns MW_OK and fills `out`, or

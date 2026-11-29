@@ -140,7 +140,7 @@ void mw_kb_scroll_build(mw_kb_state_t* st) {
 static void scroll_focus_current(mw_kb_state_t* st) {
     switch (st->area) {
     case MW_KB_AREA_HEADER: {
-        lv_obj_t* h = (st->head_col == 1 && st->btn_ok) ? st->btn_ok : st->btn_back;
+        lv_obj_t* h = mw_kb_head_obj(st, st->head_col);
         if (h) mw_kb_focus(st, h);
         break;
     }
@@ -214,7 +214,7 @@ void mw_kb_scroll_update(mw_kb_state_t* st) {
 // ---------------------------------------------------------------------------
 // Four-button boards: [Back] - candidates - letters - specials, as one list.
 static int scroll_head_n(const mw_kb_state_t* st) {
-    return (st->btn_back ? 1 : 0) + (st->btn_ok ? 1 : 0);
+    return mw_kb_head_n(st);
 }
 
 static int scroll_lin_count(const mw_kb_state_t* st) {
@@ -225,7 +225,7 @@ static int scroll_lin_count(const mw_kb_state_t* st) {
 static int scroll_lin_index(const mw_kb_state_t* st) {
     const int head = scroll_head_n(st);
     switch (st->area) {
-    case MW_KB_AREA_HEADER: return (st->head_col == 1 && st->btn_ok && st->btn_back) ? 1 : 0;
+    case MW_KB_AREA_HEADER: return (st->head_col < head) ? st->head_col : head - 1;
     case MW_KB_AREA_CAND:   return head + st->cur_row;
     case MW_KB_AREA_FOOTER: return head + st->cand_n + MW_KB_LETTERS + st->cur_row;
     default:                return head + st->cand_n + st->cur_col;
@@ -247,7 +247,7 @@ static void scroll_lin_set(mw_kb_state_t* st, int i) {
     const int head = scroll_head_n(st);
     if (i < head) {
         st->area = MW_KB_AREA_HEADER;
-        st->head_col = (st->btn_back && i == 0) ? 0 : 1;
+        st->head_col = i;
         return;
     }
     i -= head;
@@ -309,7 +309,7 @@ bool mw_kb_scroll_button(mw_kb_state_t* st, mw_button_t b, uint32_t hold_ms,
     switch (b) {
     case MW_BTN_LEFT:
         if (st->area == MW_KB_AREA_HEADER) {
-            if (st->btn_back) st->head_col = 0;
+            mw_kb_head_move(st, -1);
             scroll_focus_current(st);
             break;
         }
@@ -323,7 +323,7 @@ bool mw_kb_scroll_button(mw_kb_state_t* st, mw_button_t b, uint32_t hold_ms,
 
     case MW_BTN_RIGHT:
         if (st->area == MW_KB_AREA_HEADER) {
-            if (st->btn_ok) st->head_col = 1;
+            mw_kb_head_move(st, 1);
             scroll_focus_current(st);
             break;
         }
@@ -375,8 +375,7 @@ bool mw_kb_scroll_button(mw_kb_state_t* st, mw_button_t b, uint32_t hold_ms,
 
     case MW_BTN_SELECT:
         if (st->area == MW_KB_AREA_HEADER) {
-            if (st->head_col == 1 && st->btn_ok) mw_kb_ok(st);
-            else mw_kb_finish(st, st->ctx.allow_back ? MW_KB_R_BACK : MW_KB_R_CANCEL);
+            mw_kb_head_activate(st, st->head_col);
             return true;
         }
         if (st->area == MW_KB_AREA_CAND) {

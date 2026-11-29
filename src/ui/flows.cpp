@@ -2254,7 +2254,12 @@ static void wallet_balance(uint32_t id) {
         } else if (act == BA_SET) {
             char in[32];
             memset(in, 0, sizeof(in));
-            if (ask_text(TX(XSTR_BAL_ENTER), in, sizeof(in)) != MW_OK || !in[0]) continue;
+            // 0.3.9: the large digit pad with a '.' key.
+            mw_pad_opts_t po;
+            memset(&po, 0, sizeof(po));
+            po.title = TX(XSTR_BAL_ENTER);
+            po.dot   = true;
+            if (mw_screen_pad_run(&po, in, sizeof(in), NULL) != MW_OK || !in[0]) continue;
             uint64_t v = 0;
             if (!parse_xmr(in, &v)) { mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_BAL_BAD)); continue; }
             const mw_err_t e = mw_wallet_set_manual_balance(id, true, v);

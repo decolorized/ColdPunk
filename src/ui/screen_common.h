@@ -531,10 +531,30 @@ mw_err_t mw_screen_pin_run(const char* title, const char* hint, char* out,
                            size_t out_cap, bool mask);
 // 2026-11-28: the same pad with a button `alt_label` (the tiny pad: OK with
 // nothing typed); pressing it returns MW_OK with *alt_out true and `out`
-// empty.
+// holding what was typed so far.
 mw_err_t mw_screen_pin_run_alt(const char* title, const char* hint, char* out,
                                size_t out_cap, bool mask, const char* alt_label,
                                bool* alt_out);
+// 0.3.9: the general large pad.
+//   alt_label  a header key [<] caption [alt] [OK], laid out exactly like the
+//              keyboard header, so the keyboard's [123] and the pad's [ABC]
+//              sit on the same spot (the tiny 128x64 pad: OK with nothing
+//              typed). It returns MW_OK, *alt_out true, `out` = the text so
+//              far.
+//   initial    the text the pad opens with (may be `out` itself); any
+//              characters, digits are appended to it.
+//   dot        a '.' key (one per number) for amounts.
+// Up to out_cap - 1 characters (at most 256).
+typedef struct {
+    const char* title;
+    const char* hint;
+    bool        mask;
+    bool        dot;
+    const char* alt_label;
+    const char* initial;
+} mw_pad_opts_t;
+mw_err_t mw_screen_pad_run(const mw_pad_opts_t* o, char* out, size_t out_cap,
+                           bool* alt_out);
 // The critical-action gate: shows `body`, then a random 4-digit number the
 // user has to type back on the keypad. true only when the number matched.
 bool     mw_ui_confirm_code(const char* title, const char* body);

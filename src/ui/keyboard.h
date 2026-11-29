@@ -59,7 +59,8 @@ enum {
     MW_KB_R_OK      = 1,
     MW_KB_R_CANCEL  = 0,
     MW_KB_R_BACK    = 2,
-    MW_KB_R_RESTART = 3
+    MW_KB_R_RESTART = 3,
+    MW_KB_R_ALT     = 4    // 0.3.9: the [alt] header key, text kept
 };
 
 // Cells 26..29 of the grid. The meaning of cell 27 depends on the mode, which
@@ -123,7 +124,9 @@ struct mw_kb_state {
     lv_obj_t*            keys_cont;
     lv_obj_t*            btn_back;        // [<] Back in the header
     lv_obj_t*            btn_ok;          // [OK] in the header (v6)
-    int                  head_col;        // header focus: 0 = Back, 1 = OK
+    lv_obj_t*            btn_alt;         // 0.3.9: [123] left of OK, or NULL
+    int                  head_col;        // header focus, visual order:
+                                          // Back, [Alt], OK
 
     // full keyboard: 30 cells; scroll keyboard: 26 letters + 4 specials
     lv_obj_t*            key_btn[MW_KB_GRID_CELLS];
@@ -171,6 +174,12 @@ void  mw_kb_accept_candidate(mw_kb_state_t* st, int idx);
 void  mw_kb_finish(mw_kb_state_t* st, int result);
 // [OK] in the header: finish (free text) or take the first candidate.
 void  mw_kb_ok(mw_kb_state_t* st);
+// 0.3.9: the header keys in visual order ([<], [alt] if any, [OK]).
+int       mw_kb_head_n(const mw_kb_state_t* st);
+lv_obj_t* mw_kb_head_obj(const mw_kb_state_t* st, int col);
+// Select on header key `col`; move by `d` within the header (clamped).
+void      mw_kb_head_activate(mw_kb_state_t* st, int col);
+void      mw_kb_head_move(mw_kb_state_t* st, int d);
 bool  mw_kb_letter_live(const mw_kb_state_t* st, char c);
 void  mw_kb_touch_activity(mw_kb_state_t* st);
 const char* mw_kb_layer_chars(mw_kb_layer_t layer);

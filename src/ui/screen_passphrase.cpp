@@ -128,47 +128,59 @@ mw_err_t mw_screen_passphrase_open_run(const char* wallet_name, char* out,
     snprintf(title, sizeof(title), "%s: %s", wallet_name ? wallet_name : "",
              T(STR_PASSPHRASE));
     mw_session_wipe_input();
-    // 2026-11-28 (owner): the entry always starts on the large digit pad - a
-    // PIN or a passphrase of digits opens from there (masked, no review);
-    // "ABC" goes to the full keyboard for a passphrase with letters.
-    {
-        char pad[17];                             // MW_PIN_MAX digits
-        bool letters = false;
-        for (;;) {
-            memset(pad, 0, sizeof(pad));
-            const mw_err_t pe = mw_screen_pin_run_alt(title, TX(XSTR_PP_PAD_HINT), pad,
-                                                      sizeof(pad), true, "ABC", &letters);
+    // 0.3.9 (owner): the entry starts on the letter keyboard. Its header has
+    // [123] left of [OK]; that opens the large digit pad, whose header has
+    // [ABC] on the very same spot. What is typed goes along both ways, so a
+    // passphrase can mix the two. Nothing here knows or shows whether the
+    // wallet has a PIN: the screens are the same for every wallet, and the
+    // caller tries a PIN-shaped entry both ways (mw_wallet_open_pp_or_pin).
+    //   keyboard OK  -> the "is this the passphrase?" review, then open;
+    //   pad OK       -> open at once (the pad is masked: no review that
+    //                   would show the digits); empty -> the review.
+    bool pad = false;
+    for (;;) {
+        bool sw = false;
+        if (pad) {
+            mw_pad_opts_t po;
+            memset(&po, 0, sizeof(po));
+            po.title     = title;
+            po.hint      = TX(XSTR_PP_PAD_HINT);
+            po.mask      = true;
+            po.alt_label = "ABC";
+            po.initial   = out[0] ? out : NULL;
+            const mw_err_t pe = mw_screen_pad_run(&po, out, out_cap, &sw);
             if (pe != MW_OK) {
-                mw_memzero(pad, sizeof(pad));
                 mw_memzero(out, out_cap);
                 return MW_ERR_ABORTED;
             }
-            if (letters) break;
-            if (pad[0]) {
-                snprintf(out, out_cap, "%s", pad);
-                mw_memzero(pad, sizeof(pad));
-                return MW_OK;
+            if (sw) { pad = false; continue; }
+            if (out[0]) return MW_OK;
+        } else {
+            mw_kb_ctx_t kc;
+            memset(&kc, 0, sizeof(kc));
+            kc.initial   = out[0] ? out : NULL;
+            kc.mode      = MW_KB_MODE_FREE_TEXT;
+            kc.type      = mw_ui_settings()->keyboard;
+            kc.title     = title;
+            kc.alt_label = "123";
+            kc.alt_hit   = &sw;
+            const mw_err_t e = mw_kb_run(&kc, sess, sess_cap);
+            if (e != MW_OK) {
+                mw_session_wipe_input();
+                mw_memzero(out, out_cap);
+                return MW_ERR_ABORTED;
             }
-        }
-        mw_memzero(pad, sizeof(pad));
-    }
-    // 0.3.6: what was typed is shown before the slow open - Back returns to
-    // the keyboard with it, Open opens. `out` keeps the text between rounds.
-    for (;;) {
-        mw_err_t e = run_keyboard(title, sess, sess_cap, out[0] ? out : NULL);
-        if (e != MW_OK) {
+            const size_t l = pp_strnlen(sess, sess_cap);
+            const size_t n = l < out_cap ? l : out_cap - 1;
+            memcpy(out, sess, n);
+            out[n] = '\0';
             mw_session_wipe_input();
-            mw_memzero(out, out_cap);
-            return MW_ERR_ABORTED;
+            if (sw) { pad = true; continue; }
         }
-        const size_t l = pp_strnlen(sess, sess_cap);
-        const size_t n = l < out_cap ? l : out_cap - 1;
-        memcpy(out, sess, n);
-        out[n] = '\0';
-        mw_session_wipe_input();
 
         // ASCII quotes (the fonts have no « ») mark spaces at the ends; the length
         // catches the rest.
+        const size_t n = pp_strnlen(out, out_cap);
         static char body[256 + 96];          // MW_KB_TEXT_MAX (keyboard.h) + text
         if (n) snprintf(body, sizeof(body), TX(XSTR_PP_REVIEW), (unsigned)n, out);
         else   snprintf(body, sizeof(body), "%s", TX(XSTR_PP_REVIEW_EMPTY));
