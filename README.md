@@ -804,7 +804,7 @@ build-idf-bootloader, build-secure, make-keys (.bat/.sh)
                       IDF bootloader, secure boot + flash encryption, keys
 lv_conf.h             LVGL configuration
 partitions.csv        flash layout
-res/                  source images (monero.png -> src/ui/img_monero.c)
+res/                  source images (monero-logo-svgrepo-com.svg -> src/ui/img_monero.c)
 src/
   config/             app_config.h - build-wide constants
   crypto/             SHA-2, Keccak, HMAC/PBKDF2, AES-GCM, ChaCha, ed25519, CryptoNight, RNG
@@ -816,9 +816,10 @@ src/
                       SD card file browser logic (sd_files.c)
   hal/                display, touch, buttons, SD (SPI and SDIO), logging, host stubs
   ui/                 LVGL screens, keyboards, flows, i18n, Minesweeper,
-                      img_monero.c (generated logo, 160 px)
+                      img_monero.c (logo outline from the SVG, generated),
+                      logo_raster.c (draws it at any size)
 tools/
-  img2lvgl.py         PNG -> LVGL 9 C image (RGB565A8): regenerates img_monero.c
+  svg2logo.py         SVG -> logo polygons: regenerates img_monero.c/.h
   docs/               design, security, protocol, user guide, testing
   build/              lib.bat, lib.sh - shared code of the build scripts
   bootloader/         ESP-IDF project for the bootloader (sdkconfig.defaults, .secure)

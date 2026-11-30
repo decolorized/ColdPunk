@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.11"
+#define MW_FIRMWARE_VERSION      "0.3.12"
 // 2026-11-28 (SD update, docs/sd_update.md): an update from the card must
 // have at least this epoch. Raised by hand after a security fix, so that no
 // firmware from before the fix can be put back from the card, even one of a

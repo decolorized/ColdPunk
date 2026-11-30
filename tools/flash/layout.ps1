@@ -351,6 +351,25 @@ function FlashId() {
   if ($r.out -match '(?m)^MAC:\s*([0-9a-fA-F:]+)') { $script:ChipMac = $Matches[1] -replace ':', '' }
   return @{ ok = $r.ok; mb = $mb }
 }
+# 2026-11-30: one piece of the backup into $tmp; ok only when esptool says so
+# and the file has exactly $len bytes. why: esptool's last error line.
+function ReadPiece([int64]$off, [int64]$len, [string]$before, [string]$tmp) {
+  Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
+  $r = Tool @('--baud', $script:Baud, '--before', $before, '--after', 'no-reset', 'read-flash', ('0x{0:X}' -f $off), ('0x{0:X}' -f $len), $tmp)
+  if ($r.ok -and (Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -eq $len) { return @{ ok = $true; why = '' } }
+  $why = $r.out -split "`r?`n" | Where-Object { $_ -match 'error|fatal|failed' } | Select-Object -Last 1
+  if (-not $why) { $why = 'esptool failed' }
+  return @{ ok = $false; why = $why.Trim() }
+}
+
+# 2026-11-30: the backup is read in 512 KB pieces, not in one read-flash of
+# 16 MB. Over the native USB (USB-Serial/JTAG) one long read broke off at the
+# same place every time ("No more data to read from the serial port", 0xDA000,
+# at any baud - the baud does nothing on USB-Serial/JTAG): the chip restarts
+# (a watchdog) or the USB link drops. A piece that fails is read again after
+# esptool resets the chip into the download mode (a fresh stub, watchdogs off),
+# twice; then the user puts it there by hand (BOOT + RESET). The pieces that
+# were read stay: it goes on from where it broke off.
 function Dump($si, [int]$mb, [string]$note) {
   if ($si.sdm) { Write-Host 'No backup possible: the chip is in Secure Download Mode (its flash cannot be read).'; return }
   if ($mb -le 0) { return }
@@ -362,12 +381,43 @@ function Dump($si, [int]$mb, [string]$note) {
   if ($note) { $n += "-$note" }
   $f = Join-Path (Resolve-Path -LiteralPath $Backups).Path ($n + '.bin')
   Write-Host "Reading the whole flash into $f ..."
-  $old = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-  $pa = @('--chip', 'esp32s3'); if ($script:Port) { $pa += @('--port', $script:Port) }
-  & $script:Esptool @pa --baud $script:Baud --before no-reset --after no-reset read-flash 0 ([int64]$mb * 1048576) ($f + '.part')
-  $ok = ($LASTEXITCODE -eq 0)
-  $ErrorActionPreference = $old
-  if (-not $ok) { Remove-Item -LiteralPath ($f + '.part') -ErrorAction SilentlyContinue; Fail 'The backup failed (nothing was written): run again, or answer n.' }
+  $total = [int64]$mb * 1048576; $piece = [int64]0x80000
+  $part = $f + '.part'; $tmp = $f + '.piece'
+  $ok = $true; $t0 = Get-Date
+  $fs = [IO.File]::Open($part, [IO.FileMode]::Create, [IO.FileAccess]::Write)
+  try {
+    for ($off = [int64]0; $off -lt $total; $off += $piece) {
+      $len = [Math]::Min($piece, $total - $off)
+      $sec = ((Get-Date) - $t0).TotalSeconds
+      $eta = ''; if ($off -gt 0) { $eta = ', about {0} min left' -f [int][Math]::Ceiling($sec * ($total - $off) / $off / 60) }
+      Write-Host -NoNewline ("`r  {0,3}%  0x{1:X7} of 0x{2:X7}{3}      " -f [int]($off * 100 / $total), $off, $total, $eta)
+      $r = ReadPiece $off $len 'no-reset' $tmp
+      $try = 0
+      while (-not $r.ok) {
+        $try++
+        Write-Host ''
+        Write-Host ("  Reading 0x{0:X} failed: {1}" -f $off, $r.why)
+        if ($try -le 2) {
+          Write-Host ("  esptool resets the board into the download mode and reads from 0x{0:X} again ({1} of 2)..." -f $off, $try)
+          $r = ReadPiece $off $len 'default-reset' $tmp
+        } else {
+          $a = Read-Host '  Hold BOOT, press and release RESET, release BOOT, then Enter to go on from there (n: stop)'
+          if ($a -match '^(n|no)$') { break }
+          $r = ReadPiece $off $len 'no-reset' $tmp
+          if (-not $r.ok) { $r = ReadPiece $off $len 'default-reset' $tmp }
+        }
+      }
+      if (-not $r.ok) { $ok = $false; break }
+      $b = [IO.File]::ReadAllBytes($tmp)
+      $fs.Write($b, 0, $b.Length)
+    }
+  } finally {
+    $fs.Close()
+    Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
+  }
+  Write-Host ''
+  if ($ok) { Write-Host ("  100%  read in {0} min {1} s" -f [int][Math]::Floor(((Get-Date) - $t0).TotalSeconds / 60), ([int]((Get-Date) - $t0).TotalSeconds % 60)) }
+  if (-not $ok) { Remove-Item -LiteralPath $part -ErrorAction SilentlyContinue; Fail 'The backup failed (nothing was written): run again, or answer n.' }
   Move-Item -LiteralPath ($f + '.part') -Destination $f -Force
   $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLower()
   [IO.File]::WriteAllText($f + '.sha256', ("{0}  {1}`n" -f $h, (Split-Path -Leaf $f)))

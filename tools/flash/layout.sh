@@ -442,6 +442,16 @@ saf_one_slot() {
       $1}"
 }
 
+# saf_piece OFF LEN BEFORE FILE (2026-11-30): one piece of the backup; fails
+# unless esptool succeeds and FILE has exactly LEN bytes.
+saf_piece() {
+    rm -f "$4"
+    # shellcheck disable=SC2086
+    "$ESPTOOL" --chip esp32s3 $PORT_ARGS ${BAUD:+--baud $BAUD} --before "$3" --after no-reset \
+        read-flash "$1" "$2" "$4" >/dev/null 2>&1 || return 1
+    [ -f "$4" ] && [ "$(wc -c < "$4" | tr -d ' ')" = "$2" ]
+}
+
 # saf_dump DIR [NOTE] (2026-11-28): the whole flash of the board (BOARD_MB)
 # into DIR before anything is written - asked, Enter = yes. On a chip with
 # flash encryption the dump is ciphertext (still the exact copy to write
@@ -460,10 +470,33 @@ saf_dump() {
     mkdir -p "$1" || lay_die "cannot create $1"
     f="$1/coldpunk-$(date +%Y%m%d-%H%M%S)-${CHIP_MAC:-board}-${BOARD_MB}mb${2:+-$2}.bin"
     echo "Reading the whole flash into $f ..."
-    # shellcheck disable=SC2086
-    "$ESPTOOL" --chip esp32s3 $PORT_ARGS ${BAUD:+--baud $BAUD} --before no-reset --after no-reset \
-        read-flash 0 $((BOARD_MB * 1048576)) "$f.part" ||
-        { rm -f "$f.part"; lay_die "the backup failed (nothing was written): run again, or answer n"; }
+    # 2026-11-30: in 512 KB pieces (as layout.ps1): one long read over the
+    # native USB (USB-Serial/JTAG) broke off at the same place every time;
+    # a piece that fails is read again after a reset into the download mode
+    # (twice), then after BOOT + RESET by hand; what was read stays.
+    total=$((BOARD_MB * 1048576)); piece=$((0x80000)); off=0
+    : > "$f.part" || lay_die "cannot write $f.part"
+    while [ "$off" -lt "$total" ]; do
+        len=$piece; [ $((total - off)) -lt "$len" ] && len=$((total - off))
+        printf '\r  %3d%%  0x%07X of 0x%07X   ' $((off * 100 / total)) "$off" "$total"
+        try=0
+        until saf_piece "$off" "$len" no-reset "$f.piece"; do
+            try=$((try + 1)); echo
+            if [ "$try" -le 2 ]; then
+                printf 'Reading 0x%X failed: esptool resets the board into the download mode and reads it again (%s of 2)...\n' "$off" "$try"
+                saf_piece "$off" "$len" default-reset "$f.piece" && break
+            else
+                printf 'Reading 0x%X failed. Hold BOOT, press and release RESET, release BOOT, then Enter to go on (n: stop): ' "$off"
+                read -r a
+                case "$a" in n|N|no|NO|No) rm -f "$f.part" "$f.piece"; lay_die "the backup failed (nothing was written): run again, or answer n" ;; esac
+                saf_piece "$off" "$len" no-reset "$f.piece" && break
+                saf_piece "$off" "$len" default-reset "$f.piece" && break
+            fi
+        done
+        cat "$f.piece" >> "$f.part" || { rm -f "$f.part" "$f.piece"; lay_die "cannot write $f.part"; }
+        off=$((off + len))
+    done
+    rm -f "$f.piece"; echo; echo "  100%"
     mv "$f.part" "$f"
     if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum "$f" | cut -d' ' -f1); else h=$(shasum -a 256 "$f" | cut -d' ' -f1); fi
     echo "$h  $(basename "$f")" > "$f.sha256"

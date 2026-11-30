@@ -8,10 +8,17 @@
 // ---------------------------------------------------------------------------
 #include "screen_common.h"
 #include "../hal/log.h"
-#include "img_monero.h"
+#include "logo_raster.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(__has_include)
+#  if __has_include(<esp_heap_caps.h>)
+#    include <esp_heap_caps.h>
+#    define MW_LOGO_PSRAM 1
+#  endif
+#endif
 
 // ---------------------------------------------------------------------------
 // One page at a time on top of the root screen (TZ memory rule).
@@ -793,6 +800,62 @@ typedef struct {
 
 static progress_ctx_t s_progress;
 
+// ---- the logo on the progress page ----------------------------------------
+// Rendered by logo_raster.c (polygons from res/monero-logo-svgrepo-com.svg,
+// ~0.4 KB of flash) at the size the page has room for. The pixels (n*n*3
+// bytes, 197 KB at 256 px) live in PSRAM only while the image exists: never
+// in the internal heap, which the crypto task needs while this page is up,
+// and never in LVGL's 48 KB pool. No PSRAM -> no logo.
+#define MW_LOGO_SHOW_MIN 64
+#define MW_LOGO_SHOW_MAX 320
+#if LVGL_VERSION_MAJOR >= 9
+static uint8_t*       s_logo_buf = NULL;
+static lv_image_dsc_t s_logo_dsc;
+
+static void logo_free(void) {
+    if (!s_logo_buf) return;
+#if defined(MW_LOGO_PSRAM)
+    heap_caps_free(s_logo_buf);
+#else
+    free(s_logo_buf);
+#endif
+    s_logo_buf = NULL;
+}
+
+static const lv_image_dsc_t* logo_make(int n) {
+    logo_free();
+    if (n < MW_LOGO_SHOW_MIN || n > MW_LOGO_MAX_PX) return NULL;
+    const size_t need = mw_logo_raster_bytes(n);
+#if defined(MW_LOGO_PSRAM)
+    s_logo_buf = (uint8_t*)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    s_logo_buf = (uint8_t*)malloc(need);                 // host build
+#endif
+    if (!s_logo_buf) {
+        MW_LOGD("ui", "logo: no PSRAM for %d px", n);
+        return NULL;
+    }
+    if (mw_logo_raster(s_logo_buf, n) != 0) { logo_free(); return NULL; }
+    memset(&s_logo_dsc, 0, sizeof(s_logo_dsc));
+    s_logo_dsc.header.magic  = LV_IMAGE_HEADER_MAGIC;
+    s_logo_dsc.header.cf     = LV_COLOR_FORMAT_RGB565A8;
+    s_logo_dsc.header.w      = (uint32_t)n;
+    s_logo_dsc.header.h      = (uint32_t)n;
+    s_logo_dsc.header.stride = (uint32_t)(n * 2);
+    s_logo_dsc.data_size     = (uint32_t)mw_logo_pixel_bytes(n);
+    s_logo_dsc.data          = s_logo_buf;
+    return &s_logo_dsc;
+}
+
+// The image goes with its page. Nothing draws between LVGL refreshes (the
+// software renderer finishes every task before lv_timer_handler returns) and
+// the image cache is off (LV_CACHE_DEF_SIZE 0), so the pixels can go now.
+static void logo_del_cb(lv_event_t* e) {
+    MW_UNUSED(e);
+    logo_free();
+}
+#endif
+
 static void progress_del_cb(lv_event_t* e) {
     MW_UNUSED(e);
     s_progress.open       = false;
@@ -856,25 +919,22 @@ static void progress_job(void* arg) {
             mw_ui_page_set_escape(&c->page, progress_escape, NULL);
         }
 
-        // The largest logo that fits the free room as it is - never scaled
-        // up (a big panel gets the 256 px one at its own size), none at all
-        // on monochrome panels or when even the smallest does not fit.
+        // The Monero logo as large as the free room allows (64..320 px),
+        // drawn from its SVG outline into PSRAM for this page only; none on
+        // monochrome panels, when even 64 px does not fit, or without PSRAM.
 #if LVGL_VERSION_MAJOR >= 9
         if (!m->mono) {
-            // Whatever sizes tools/img2lvgl.py generated (img_monero.h).
-            const lv_image_dsc_t* const* logos = mw_img_monero_all;
             lv_obj_update_layout(c->page.scr);
             lv_coord_t room = lv_obj_get_content_height(area);
             const lv_coord_t wide = lv_obj_get_content_width(area);
             if (wide < room) room = wide;
             room = (lv_coord_t)(room - 2 * m->gap);          // keep a margin
-            const lv_image_dsc_t* pick = NULL;
-            for (int i = 0; i < MW_IMG_MONERO_COUNT; ++i) {
-                if ((lv_coord_t)logos[i]->header.h <= room) pick = logos[i];
-            }
-            if (pick) {
+            if (room > MW_LOGO_SHOW_MAX) room = MW_LOGO_SHOW_MAX;
+            const lv_image_dsc_t* logo = (room >= MW_LOGO_SHOW_MIN) ? logo_make(room) : NULL;
+            if (logo) {
                 lv_obj_t* img = lv_image_create(area);
-                lv_image_set_src(img, pick);
+                lv_image_set_src(img, logo);
+                lv_obj_add_event_cb(img, logo_del_cb, LV_EVENT_DELETE, NULL);
                 lv_obj_center(img);
             }
         }
