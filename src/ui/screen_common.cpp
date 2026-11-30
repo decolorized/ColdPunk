@@ -550,11 +550,54 @@ lv_obj_t* mw_ui_bar(lv_obj_t* parent) {
 //  Blocking helpers of ui.h
 // ===========================================================================
 
-static int count_lines(const char* s) {
-    if (!s) return 0;
-    int n = 1;
-    for (const char* p = s; *p; p++) if (*p == '\n') n++;
-    return n;
+// 0.3.18: a long text shows a scroll bar on the right instead of arrows
+// under it: always visible while there is more text than room (LVGL draws
+// none when it all fits), in the accent colour, a few pixels wide by the
+// panel size, with the text kept clear of it.
+static void scrollbar_style(lv_obj_t* box) {
+    const mw_metrics_t* m = mw_metrics();
+    lv_coord_t w = (lv_coord_t)(m->pad < 3 ? 3 : m->pad);
+    lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_AUTO);
+    const lv_style_selector_t sel[2] = {
+        (lv_style_selector_t)LV_PART_SCROLLBAR,
+        (lv_style_selector_t)LV_PART_SCROLLBAR | LV_STATE_SCROLLED };
+    for (int i = 0; i < 2; i++) {
+        lv_obj_set_style_bg_color(box, mw_palette()->accent, sel[i]);
+        lv_obj_set_style_bg_opa(box, LV_OPA_COVER, sel[i]);
+        lv_obj_set_style_width(box, w, sel[i]);
+        lv_obj_set_style_radius(box, m->mono ? 0 : w / 2, sel[i]);
+        lv_obj_set_style_pad_right(box, 0, sel[i]);
+        lv_obj_set_style_pad_ver(box, 0, sel[i]);
+        lv_obj_set_style_min_height(box, (lv_coord_t)(w * 4), sel[i]);
+    }
+    lv_coord_t room = (lv_coord_t)(w + (m->pad < 2 ? 2 : m->pad));
+    if (lv_obj_get_style_pad_right(box, LV_PART_MAIN) < room)
+        lv_obj_set_style_pad_right(box, room, LV_PART_MAIN);
+}
+
+// Buttons scroll a text box by a page with LEFT/RIGHT, which the footer
+// buttons do not use (UP/DOWN arrive as PREV/NEXT and LVGL moves the focus
+// with them without sending a KEY event to the object).
+static void scroll_keys(lv_event_t* e, lv_obj_t* box, bool pages,
+                        const lv_font_t* font) {
+    if (!box) return;
+    const uint32_t k = lv_event_get_key(e);
+    const int32_t line = 3 * lv_font_get_line_height(font);
+    const int32_t page = lv_obj_get_content_height(box) * 4 / 5;
+    int32_t dy = 0;
+    if (k == LV_KEY_UP || k == LV_KEY_PREV)   dy = line;
+    if (k == LV_KEY_DOWN || k == LV_KEY_NEXT) dy = -line;
+    if (pages && k == LV_KEY_LEFT)  dy = page;
+    if (pages && k == LV_KEY_RIGHT) dy = -page;
+    if (!dy) return;
+    if (dy > 0 && lv_obj_get_scroll_top(box) <= 0) return;
+    if (dy < 0 && lv_obj_get_scroll_bottom(box) <= 0) return;
+    lv_obj_scroll_by_bounded(box, 0, dy, LV_ANIM_ON);
+    lv_event_stop_processing(e);
+}
+static void scroll_keys_pages_cb(lv_event_t* e) {
+    scroll_keys(e, (lv_obj_t*)lv_event_get_user_data(e), true,
+                mw_metrics()->font_body);
 }
 
 static lv_obj_t* make_scroll_body(lv_obj_t* parent, const char* text) {
@@ -569,31 +612,20 @@ static lv_obj_t* make_scroll_body(lv_obj_t* parent, const char* text) {
     lv_obj_set_style_max_height(box, lv_pct(100), LV_PART_MAIN);
     lv_obj_add_flag(box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(box, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_style_pad_all(box, 0, LV_PART_MAIN);
-    MW_OBJ_CLEAR_FLAG(box, LV_OBJ_FLAG_CLICKABLE);
-    // 0.3.17: a column, so the scroll hint (add_scroll_hint_into) lands
-    // under the text. Without a layout both children sat at (0,0) and the
-    // arrows were drawn over the first line.
+    scrollbar_style(box);
+    // 0.3.18: clickable (not focusable), so a finger on the text drags it,
+    // as in the text viewer since 0.3.5.
+    lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
+    MW_OBJ_CLEAR_FLAG(box, LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
 
     lv_obj_t* lbl = mw_ui_label(box, text, NULL);
     lv_obj_set_width(lbl, lv_pct(100));
     lv_obj_set_height(lbl, LV_SIZE_CONTENT);
+    lv_obj_add_flag(lbl, LV_OBJ_FLAG_EVENT_BUBBLE);
 
     return box;
-}
-
-static void add_scroll_hint_into(lv_obj_t* box, const char* text) {
-    const mw_metrics_t* m = mw_metrics();
-    const int limit = m->compact ? 3 : 5;
-    if (count_lines(text) <= limit) return;
-
-    lv_obj_t* hint = mw_ui_label(box, LV_SYMBOL_DOWN "  " LV_SYMBOL_DOWN,
-                                 mw_style_dim());
-    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_width(hint, lv_pct(100));
-    lv_obj_set_height(hint, LV_SIZE_CONTENT);
 }
 
 // ---------------- confirm --------------------------------------------------
@@ -638,7 +670,6 @@ static void confirm_build(void* arg) {
     mw_ui_modal_set_cancel(confirm_cancel_now);
 
     lv_obj_t* box = make_scroll_body(c->page.body, c->body);
-    add_scroll_hint_into(box, c->body);
 
     // 0.3.5: an optional check box under the text (touch: tap it; buttons:
     // it takes the focus like the buttons, SELECT toggles it).
@@ -661,6 +692,9 @@ static void confirm_build(void* arg) {
     lv_obj_t* bo = mw_ui_button(f, c->ok, confirm_ok_cb, c);
     lv_obj_set_flex_grow(bc, 1);
     lv_obj_set_flex_grow(bo, 1);
+    // 0.3.18: left/right on either button scroll a long text by a page.
+    lv_obj_add_event_cb(bc, scroll_keys_pages_cb, LV_EVENT_KEY, box);
+    lv_obj_add_event_cb(bo, scroll_keys_pages_cb, LV_EVENT_KEY, box);
 
     // Only the buttons (and the check box) take the focus. The scrolling
     // text has no action, and a focus on it makes the dialog look like it
@@ -750,13 +784,13 @@ static void message_build(void* arg) {
     mw_ui_modal_set_cancel(message_cancel_now);
 
     lv_obj_t* box = make_scroll_body(c->page.body, c->body);
-    add_scroll_hint_into(box, c->body);
 
     lv_obj_t* f = mw_ui_page_footer(&c->page);
     if (!f) return;
 
     lv_obj_t* b = mw_ui_button(f, TX(XSTR_OK), message_ok_cb, c);
     lv_obj_set_flex_grow(b, 1);
+    lv_obj_add_event_cb(b, scroll_keys_pages_cb, LV_EVENT_KEY, box);  // before the page's
 
     mw_ui_focus_add(&c->page, b);
     lv_group_focus_obj(b);
@@ -1205,7 +1239,7 @@ static void textview_build(void* arg) {
     lv_obj_set_style_max_height(box, lv_pct(100), LV_PART_MAIN);
     lv_obj_add_flag(box, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(box, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_AUTO);
+    scrollbar_style(box);
     // 0.3.5: clickable, or a finger on the text found nothing to drag and the
     // long lists (signed transactions) did not scroll.
     lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);

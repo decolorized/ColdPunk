@@ -966,3 +966,5 @@ Written and reviewed, **never compiled against the real LVGL and never run**:
 - Transactions list: each signed transaction ends with "[awaiting confirmation]", "[in the chain]" or "[not sent]" (nothing for those signed before 0.3.6).
 - Key image export success: notes "Signed here: N inputs in the chain, M not sent (back in the balance)" and "N inputs still await confirmation…".
 - A signed set that could not be delivered (sink error, cancelled QR) puts its inputs straight back.
+
+- Long texts (0.3.18): messages, confirmations and the text viewer show an accent scroll bar on the right while the text does not fit (no more down arrows under it). A finger drags the text; on button boards LEFT/RIGHT scroll it by a page (UP/DOWN move the focus).
