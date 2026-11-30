@@ -49,9 +49,10 @@ goto :init_args
 set "KIND="
 set "LAYOUT="
 set "LINKS="
+set "LOGO="
 set "LSUF="
 set "ERR="
-for /f "usebackq tokens=1,* delims==" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\links.ps1" -Action args -ConfKind "%CONF_KIND%" -ConfLayout "%CONF_LAYOUT%" -ConfLinks "%CONF_LINKS%" %ARGS%`) do set "%%A=%%B"
+for /f "usebackq tokens=1,* delims==" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\links.ps1" -Action args -ConfKind "%CONF_KIND%" -ConfLayout "%CONF_LAYOUT%" -ConfLinks "%CONF_LINKS%" -ConfLogo "%CONF_LOGO%" %ARGS%`) do set "%%A=%%B"
 if defined ERR (
     echo %SCRIPT%: %ERR%
     exit /b 1
@@ -123,7 +124,7 @@ if defined TD_MADE subst %TD% /d >nul 2>nul
 set "TD_MADE="
 exit /b 0
 
-rem ---- :conf: CONF_BOARD, CONF_LAYOUT, CONF_TYPE, CONF_KIND, CONF_USERS, CONF_LINKS from coldpunk.conf
+rem ---- :conf: CONF_BOARD, CONF_LAYOUT, CONF_TYPE, CONF_KIND, CONF_USERS, CONF_LINKS, CONF_LOGO from coldpunk.conf
 rem (configure.bat); empty without the file or for a value it does not know.
 :conf
 set "CONF_BOARD="
@@ -132,6 +133,7 @@ set "CONF_TYPE="
 set "CONF_KIND="
 set "CONF_USERS="
 set "CONF_LINKS="
+set "CONF_LOGO="
 if not exist "%ROOT%\coldpunk.conf" exit /b 0
 for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
     if /i "%%A"=="BOARD"  if not defined CONF_BOARD  set "CONF_BOARD=%%B"
@@ -140,6 +142,7 @@ for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
     if /i "%%A"=="KIND"   if not defined CONF_KIND   for %%V in (release debug hid) do if /i "%%B"=="%%V" set "CONF_KIND=%%V"
     if /i "%%A"=="USERS"  if not defined CONF_USERS  set "CONF_USERS=%%B"
     if /i "%%A"=="LINKS"  if not defined CONF_LINKS  set "CONF_LINKS=%%B"
+    if /i "%%A"=="LOGO"   if not defined CONF_LOGO   for %%V in (auto raw lz4 svg none) do if /i "%%B"=="%%V" set "CONF_LOGO=%%V"
 )
 exit /b 0
 
@@ -242,7 +245,30 @@ rem (USERS= of coldpunk.conf, for the layout configure chose).
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\users_config.ps1" -Users "%CONF_USERS%" -ConfLayout "%CONF_LAYOUT%" -Layout %LAYOUT% -Mb %FLASH_MB% -Ab %AB% -Out "%ROOT%\src\config\users_config.h" || exit /b 1
 rem The links with the PC of this build: src\config\links_config.h.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\links.ps1" -Action write -Links "%LINKS%" -Out "%ROOT%\src\config\links_config.h" || exit /b 1
-"%CLI%" --config-file "%CFG%" compile --profile %PROFILE% --build-path "%BUILD%" --warnings default "%ROOT%" || exit /b 1
+rem 2026-11-30: the Monero logo (src\ui\logo_select.h), LOGO= of coldpunk.conf
+rem or the argument logo=...: raw, lz4, svg, none, or auto (default): raw if
+rem the firmware then leaves 64 KB of app0 free, else lz4 if that does, else
+rem svg - built in that order; a rebuild only recompiles the logo and links.
+set "LOGO_TRY=%LOGO%"
+if /i "%LOGO%"=="auto" set "LOGO_TRY=raw"
+:logo_try
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\logo.ps1" -Action write -Kind %LOGO_TRY% -Out "%ROOT%\src\config\logo_config.h" || exit /b 1
+"%CLI%" --config-file "%CFG%" compile --profile %PROFILE% --build-path "%BUILD%" --warnings default "%ROOT%" && goto :logo_built
+rem Too big for the slot (arduino-cli checks it) or a real error: the smaller
+rem logo builds or shows the error again.
+if /i not "%LOGO%"=="auto" exit /b 1
+if /i "%LOGO_TRY%"=="svg" exit /b 1
+echo Logo %LOGO_TRY%: the build failed - trying a smaller logo.
+goto :logo_next
+:logo_built
+if /i not "%LOGO%"=="auto" goto :logo_done
+if /i "%LOGO_TRY%"=="svg" goto :logo_done
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\logo.ps1" -Action fits -Kind %LOGO_TRY% -Csv "%ROOT%\%PT_CSV%" -Bin "%BUILD%\ColdPunk.ino.bin" -Spare 65536 && goto :logo_done
+:logo_next
+if /i "%LOGO_TRY%"=="raw" (set "LOGO_TRY=lz4") else (set "LOGO_TRY=svg")
+goto :logo_try
+:logo_done
+echo Logo: %LOGO_TRY% ^(LOGO=%LOGO%^)
 rem The build took the layout's partition table, and the firmware fits it.
 fc /b "%BUILD%\partitions.csv" "%ROOT%\%PT_CSV%" >nul 2>nul || (
     echo The build did not take %PT_CSV% as its partition table ^(sketch.yaml profile %PROFILE%^).

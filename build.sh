@@ -9,6 +9,9 @@
 #   ./build.sh debug      core log at Info level ("coldpunk-debug")
 #   ./build.sh hid,sd     the wallet's links with the PC (2026-11-28): any of
 #                         serial, hid, sd, camera; default hid,sd,camera (no serial)
+#   ./build.sh logo=lz4   the Monero logo (2026-11-30): auto (default: the
+#                         uncompressed sticker if the slot has room, else lz4, else svg),
+#                         raw, lz4, svg or none; also LOGO= in coldpunk.conf
 #
 # The flash layout (2026-11, docs/flash_layouts.md) is one more argument:
 #   16 (default)  16 MB, two firmware slots      8ab  8 MB, two slots
@@ -31,7 +34,7 @@
 # Needs: curl (or wget), tar, sha256sum (or shasum).
 set -eu
 cd "$(dirname "$0")"
-case "${1:-}" in -h|--help) sed -n '2,31p' "$0"; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,34p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
 cp_init build.sh "$@"
 

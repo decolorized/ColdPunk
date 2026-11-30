@@ -1,7 +1,9 @@
 # links.ps1 (2026-11-28), called by lib.bat:
 #   -Action args   the build arguments (any order: release|debug, a layout,
-#                  links) with coldpunk.conf filling the rest; prints
-#                  KIND=, LAYOUT=, LINKS=, LSUF= lines (ERR= on a bad one)
+#                  links, logo=auto|raw|lz4|svg|none) with coldpunk.conf
+#                  filling the rest; prints KIND=, LAYOUT=, LINKS=, LOGO=,
+#                  LSUF= lines (ERR= on a bad one). cmd splits "logo=raw"
+#                  into "logo" "raw": both spellings are taken.
 #   -Action write  src\config\links_config.h for -Links, as cp_links of
 #                  lib.sh: the MW_USE_* of app_config.h; the default
 #                  (hid,sd,camera) writes nothing. Rewritten only on a change.
@@ -10,7 +12,7 @@
 # the links list "hid" now; KIND=hid in coldpunk.conf is release.
 [CmdletBinding(PositionalBinding = $false)]
 param([string]$Action = 'args', [string]$ConfKind = '', [string]$ConfLayout = '',
-      [string]$ConfLinks = '', [string]$Links = '', [string]$Out = '',
+      [string]$ConfLinks = '', [string]$ConfLogo = '', [string]$Links = '', [string]$Out = '',
       [Parameter(ValueFromRemainingArguments = $true)] $Rest)
 $ErrorActionPreference = 'Stop'
 $Default = 'hid,sd,camera'
@@ -43,15 +45,26 @@ if ($Action -eq 'write') {
   exit 0
 }
 
-$kind = ''; $layout = ''; $la = @()
+$Logos = @('auto', 'raw', 'lz4', 'svg', 'none')
+$kind = ''; $layout = ''; $la = @(); $logo = ''; $wantLogo = $false
 foreach ($a in @($Rest)) {
   $s = "$a".Trim()
   if ($s -eq '') { continue }
+  if ($wantLogo) {
+    $wantLogo = $false
+    if ($Logos -notcontains $s.ToLower()) { Write-Output "ERR=unknown logo '$s' (auto, raw, lz4, svg or none)"; exit 0 }
+    $logo = $s.ToLower(); continue
+  }
+  if ($s.ToLower() -eq 'logo') { $wantLogo = $true; continue }
+  if ($s.ToLower() -match '^logo=(.*)$') {
+    if ($Logos -notcontains $matches[1]) { Write-Output "ERR=unknown logo '$($matches[1])' (auto, raw, lz4, svg or none)"; exit 0 }
+    $logo = $matches[1]; continue
+  }
   if (@('release', 'debug') -contains $s.ToLower()) { $kind = $s.ToLower(); continue }
   if (@('16', '8ab', '8', '4ab', '4') -contains $s.ToLower()) { $layout = $s.ToLower(); continue }
   $n = Norm $s
   if (-not $n) {
-    Write-Output "ERR=unknown argument '$s' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera)"
+    Write-Output "ERR=unknown argument '$s' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera, logo=auto|raw|lz4|svg|none)"
     exit 0
   }
   $la += $n
@@ -66,9 +79,13 @@ $links = ''
 if ($la.Count -gt 0) { $links = Norm ($la -join ',') }
 if (-not $links -and $ConfLinks) { $links = Norm $ConfLinks }
 if (-not $links) { $links = $Default }
+if ($wantLogo) { Write-Output "ERR=logo= needs a value (auto, raw, lz4, svg or none)"; exit 0 }
+if (-not $logo -and ($Logos -contains $ConfLogo.ToLower())) { $logo = $ConfLogo.ToLower() }
+if (-not $logo) { $logo = 'auto' }
 $lsuf = ''
 if ($links -ne $Default) { $lsuf = '-' + ($links -replace ',', '+') }
 Write-Output "KIND=$kind"
 Write-Output "LAYOUT=$layout"
 Write-Output "LINKS=$links"
+Write-Output "LOGO=$logo"
 Write-Output "LSUF=$lsuf"

@@ -10,6 +10,9 @@
 // one another do not meet inside one pixel, which holds for this logo (the
 // orange and grey parts are 26/256 of the size apart).
 // Coordinates are fixed point 24.8 px.
+#include "logo_select.h"
+#if MW_LOGO_KIND == MW_LOGO_SVG
+
 #include "logo_raster.h"
 #include "img_monero.h"
 
@@ -102,3 +105,5 @@ int mw_logo_raster(uint8_t* buf, int n) {
     }
     return 0;
 }
+
+#endif  // MW_LOGO_KIND == MW_LOGO_SVG

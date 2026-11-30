@@ -1,11 +1,13 @@
-// Monero logo rasteriser (src/ui/logo_raster.c, polygons from
-// tools/svg2logo.py in src/ui/img_monero.c).
+// Monero logo: the vector rasteriser (src/ui/logo_raster.c, polygons from
+// tools/svg2logo.py in src/ui/img_monero.c) and the LZ4 block decoder of
+// the sticker logo (src/ui/lz4_block.c).
 //
 // SPDX-License-Identifier: MIT
 
 #include "test_framework.h"
 #include "ui/logo_raster.h"
 #include "ui/img_monero.h"
+#include "ui/lz4_block.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -30,9 +32,10 @@ static uint8_t al(const uint8_t* b, int n, int x, int y)
     return b[(size_t)n * n * 2 + (size_t)y * n + x];
 }
 
-#define ORANGE 0xFB20      // #FF6600 in RGB565
-#define GREY   0x4A69      // #4C4C4C in RGB565
-#define WHITE  0xFFFF
+// The colours of the old res/monero.png logo (svg2logo.py --fill/--edge).
+#define ORANGE 0xF344      // #F16822 in RGB565
+#define GREY   0x4A69      // #4D4D4D
+#define RIM    0xB263      // #B54E1A, the orange part's darker inner rim
 
 MW_TEST(test_sizes)
 {
@@ -61,10 +64,9 @@ MW_TEST(test_shape_at_every_size)
         // Bottom band: solid grey.
         CHECK_EQ_INT(al(b, n, n / 2, n * 9 / 10), 255);
         CHECK_EQ_INT(px(b, n, n / 2, n * 9 / 10), GREY);
-        // Inside the left stroke of the "M" (x 45..72 of 256): white
-        // (svg2logo.py --backdrop FFFFFF), as in the official symbol.
-        CHECK_EQ_INT(al(b, n, n * 58 / 256, n * 150 / 256), 255);
-        CHECK_EQ_INT(px(b, n, n * 58 / 256, n * 150 / 256), WHITE);
+        // Inside the left stroke of the "M" (x 45..72 of 256): see-through,
+        // as in the old PNG logo.
+        CHECK_EQ_INT(al(b, n, n * 58 / 256, n * 150 / 256), 0);
         // The disc edge is anti-aliased: some partial alpha on row n/2.
         int partial = 0;
         for (int x = 0; x < n / 8; ++x) {
@@ -72,12 +74,13 @@ MW_TEST(test_shape_at_every_size)
             if (a > 0 && a < 255) partial++;
         }
         CHECK(partial >= 1);
-        // No visible light halo from the white disc at the rim: rim pixels
-        // of row n/3 (orange part) are pure orange, only their alpha varies.
-        for (int x = 0; x < n / 8; ++x) {
-            if (al(b, n, x, n / 3) == 0) continue;
-            const uint16_t v = px(b, n, x, n / 3);
-            CHECK_EQ_INT(v, ORANGE);
+        // The outer edge of row n/3 (orange part) is the dark rim: pure rim
+        // colour, only its alpha varies (nothing lighter shows through).
+        for (int x = 0; x < n / 2; ++x) {
+            const uint8_t a = al(b, n, x, n / 3);
+            if (a == 0) continue;
+            CHECK_EQ_INT(px(b, n, x, n / 3), RIM);
+            if (a == 255) break;
         }
         free(b);
     }
@@ -100,10 +103,39 @@ MW_TEST(test_left_right_symmetry)
     free(b);
 }
 
+// One LZ4 block (python: lz4.block.compress(data, store_size=False)) of
+// "ColdPunk " * 6 + bytes 0..19 + 300 zero bytes: literals, an overlapping
+// match and a long match with 255-run length bytes.
+static const uint8_t LZ4_IN[] = { 0x9f,0x43,0x6f,0x6c,0x64,0x50,0x75,0x6e,0x6b,0x20,0x09,0x00,0x1a,0xff,0x06,0x00,0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,0x10,0x11,0x12,0x13,0x00,0x01,0x00,0xff,0x14,0x50,0x00,0x00,0x00,0x00,0x00 };
+
+MW_TEST(test_lz4_block)
+{
+    uint8_t want[374], got[374];
+    size_t k = 0;
+    for (int i = 0; i < 6; ++i) { memcpy(want + k, "ColdPunk ", 9); k += 9; }
+    for (int i = 0; i < 20; ++i) want[k++] = (uint8_t)i;
+    memset(want + k, 0, 300); k += 300;
+    CHECK_EQ_INT(k, sizeof want);
+    CHECK_EQ_INT(mw_lz4_block_decode(LZ4_IN, sizeof LZ4_IN, got, sizeof got), (long)sizeof want);
+    CHECK_EQ_MEM(got, want, sizeof want);
+    // One byte short of room, a cut block, a bad offset: refused.
+    CHECK_EQ_INT(mw_lz4_block_decode(LZ4_IN, sizeof LZ4_IN, got, sizeof got - 1), -1);
+    CHECK_EQ_INT(mw_lz4_block_decode(LZ4_IN, sizeof LZ4_IN - 3, got, sizeof got), -1);
+    uint8_t bad[sizeof LZ4_IN];
+    memcpy(bad, LZ4_IN, sizeof bad);
+    for (size_t i = 0; i < sizeof bad; ++i) {            // never past the buffers
+        bad[i] ^= 0x5A;
+        (void)mw_lz4_block_decode(bad, sizeof bad, got, sizeof got);
+        bad[i] ^= 0x5A;
+    }
+    CHECK_EQ_INT(mw_lz4_block_decode(LZ4_IN, 0, got, sizeof got), 0);
+}
+
 int main(void)
 {
     RUN_TEST(test_sizes);
     RUN_TEST(test_shape_at_every_size);
     RUN_TEST(test_left_right_symmetry);
+    RUN_TEST(test_lz4_block);
     return mw_test_summary();
 }

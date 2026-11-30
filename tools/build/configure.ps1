@@ -137,9 +137,21 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     $un = 0
     if (-not [int]::TryParse($u, [ref]$un) -or $un -lt 1 -or $un -gt $umax) { Fail "layout $shown holds 1 to $umax account slots, not '$u'" }
     Set-Board $b
+    # LOGO= (2026-11-30, src\ui\logo_select.h) is not asked: a value written
+    # into coldpunk.conf by hand is kept, else auto.
+    $logo = 'auto'
+    if (Test-Path -LiteralPath $Conf) {
+        $old = Get-Content -LiteralPath $Conf | Where-Object { $_ -match '^LOGO=' } | Select-Object -First 1
+        if ($old) {
+            $v = ($old -replace '^LOGO=', '').Trim().ToLower()
+            if (@('auto', 'raw', 'lz4', 'svg', 'none') -contains $v) { $logo = $v }
+        }
+    }
     $lines = @('# Written by configure.sh / configure.bat. The board itself is the',
                '# uncommented #define of board_config.h; BOARD here is for reference.',
-               "BOARD=$b", "LAYOUT=$l", "TYPE=$t", "KIND=$k", "USERS=$un", "LINKS=$links")
+               "BOARD=$b", "LAYOUT=$l", "TYPE=$t", "KIND=$k", "USERS=$un", "LINKS=$links",
+               '# Monero logo: auto (raw sticker if the slot has room, else lz4, else svg), raw, lz4, svg, none',
+               "LOGO=$logo")
     [IO.File]::WriteAllText($Conf, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host ''
     Write-Host "Saved: board $b, layout $(Layout-Out $l) (build scripts: $l), type $t, build $k, links $links."

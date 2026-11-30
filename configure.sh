@@ -159,6 +159,10 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as c
     case "$3" in plain|secure) ;; *) die "unknown type '$3' (plain or secure)" ;; esac
     case "$4" in release|debug) ;; *) die "unknown build '$4' (release or debug)" ;; esac
     board_set "$1"
+    # LOGO= (2026-11-30, src/ui/logo_select.h) is not asked: a value written
+    # into coldpunk.conf by hand is kept, else auto.
+    logo=$( { sed -n 's/^LOGO=//p' "$CONF" 2>/dev/null || true; } | head -n 1 | tr -d ' \t\r')
+    case "$logo" in auto|raw|lz4|svg|none) ;; *) logo=auto ;; esac
     {
         echo "# Written by configure.sh / configure.bat. The board itself is the"
         echo "# uncommented #define of board_config.h; BOARD here is for reference."
@@ -168,6 +172,8 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as c
         echo "KIND=$4"
         echo "USERS=$users"
         echo "LINKS=$links"
+        echo "# Monero logo: auto (raw sticker if the slot has room, else lz4, else svg), raw, lz4, svg, none"
+        echo "LOGO=$logo"
     } > "$CONF"
     echo
     echo "Saved: board $1, layout $(layout_out "$2") (build scripts: $2), type $3, build $4, links $links."

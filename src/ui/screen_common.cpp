@@ -8,7 +8,9 @@
 // ---------------------------------------------------------------------------
 #include "screen_common.h"
 #include "../hal/log.h"
+#include "logo_select.h"
 #include "logo_raster.h"
+#include "lz4_block.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -801,14 +803,17 @@ typedef struct {
 static progress_ctx_t s_progress;
 
 // ---- the logo on the progress page ----------------------------------------
-// Rendered by logo_raster.c (polygons from res/monero-logo-svgrepo-com.svg,
-// ~0.4 KB of flash) at the size the page has room for. The pixels (n*n*3
-// bytes, 197 KB at 256 px) live in PSRAM only while the image exists: never
-// in the internal heap, which the crypto task needs while this page is up,
-// and never in LVGL's 48 KB pool. No PSRAM -> no logo.
+// Which logo the build carries: logo_select.h (LOGO= of coldpunk.conf).
+//   raw  the sticker straight from flash, no RAM
+//   lz4  the sticker unpacked (lz4_block.c) into PSRAM while the page is open
+//   svg  the round symbol drawn (logo_raster.c) into PSRAM at the page's size
+// The PSRAM buffers (w*h*3 bytes: 186 KB for the 256 px sticker) never come
+// from the internal heap, which the crypto task needs while this page is up,
+// nor from LVGL's 48 KB pool; no PSRAM -> no logo. A sticker taller than the
+// room is drawn scaled down.
 #define MW_LOGO_SHOW_MIN 64
 #define MW_LOGO_SHOW_MAX 320
-#if LVGL_VERSION_MAJOR >= 9
+#if LVGL_VERSION_MAJOR >= 9 && MW_LOGO_KIND != MW_LOGO_NONE
 static uint8_t*       s_logo_buf = NULL;
 static lv_image_dsc_t s_logo_dsc;
 
@@ -822,29 +827,59 @@ static void logo_free(void) {
     s_logo_buf = NULL;
 }
 
-static const lv_image_dsc_t* logo_make(int n) {
-    logo_free();
-    if (n < MW_LOGO_SHOW_MIN || n > MW_LOGO_MAX_PX) return NULL;
-    const size_t need = mw_logo_raster_bytes(n);
+static uint8_t* logo_alloc(size_t need) {
 #if defined(MW_LOGO_PSRAM)
-    s_logo_buf = (uint8_t*)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return (uint8_t*)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
-    s_logo_buf = (uint8_t*)malloc(need);                 // host build
+    return (uint8_t*)malloc(need);                       // host build
 #endif
+}
+
+static void logo_dsc(int w, int h, const uint8_t* data) {
+    memset(&s_logo_dsc, 0, sizeof(s_logo_dsc));
+    s_logo_dsc.header.magic  = LV_IMAGE_HEADER_MAGIC;
+    s_logo_dsc.header.cf     = LV_COLOR_FORMAT_RGB565A8;
+    s_logo_dsc.header.w      = (uint32_t)w;
+    s_logo_dsc.header.h      = (uint32_t)h;
+    s_logo_dsc.header.stride = (uint32_t)(w * 2);
+    s_logo_dsc.data_size     = (uint32_t)((size_t)w * (size_t)h * 3u);
+    s_logo_dsc.data          = data;
+}
+
+// The logo for a square of `room` px (already capped to SHOW_MAX), or NULL.
+static const lv_image_dsc_t* logo_make(int room) {
+    logo_free();
+    if (room < MW_LOGO_SHOW_MIN) return NULL;
+#if MW_LOGO_KIND == MW_LOGO_RAW
+    logo_dsc(MW_LOGO_W, MW_LOGO_H, mw_logo_sticker_map);
+    return &s_logo_dsc;
+#elif MW_LOGO_KIND == MW_LOGO_LZ4
+    const size_t need = (size_t)MW_LOGO_RAW_BYTES;
+    s_logo_buf = logo_alloc(need);
+    if (!s_logo_buf) {
+        MW_LOGD("ui", "logo: no PSRAM for %u bytes", (unsigned)need);
+        return NULL;
+    }
+    if (mw_lz4_block_decode(mw_logo_sticker_lz4, sizeof(mw_logo_sticker_lz4),
+                            s_logo_buf, need) != (long)need) {
+        MW_LOGD("ui", "logo: bad LZ4 data");
+        logo_free();
+        return NULL;
+    }
+    logo_dsc(MW_LOGO_W, MW_LOGO_H, s_logo_buf);
+    return &s_logo_dsc;
+#else   // MW_LOGO_SVG
+    const int n = room;
+    if (n > MW_LOGO_MAX_PX) return NULL;
+    s_logo_buf = logo_alloc(mw_logo_raster_bytes(n));
     if (!s_logo_buf) {
         MW_LOGD("ui", "logo: no PSRAM for %d px", n);
         return NULL;
     }
     if (mw_logo_raster(s_logo_buf, n) != 0) { logo_free(); return NULL; }
-    memset(&s_logo_dsc, 0, sizeof(s_logo_dsc));
-    s_logo_dsc.header.magic  = LV_IMAGE_HEADER_MAGIC;
-    s_logo_dsc.header.cf     = LV_COLOR_FORMAT_RGB565A8;
-    s_logo_dsc.header.w      = (uint32_t)n;
-    s_logo_dsc.header.h      = (uint32_t)n;
-    s_logo_dsc.header.stride = (uint32_t)(n * 2);
-    s_logo_dsc.data_size     = (uint32_t)mw_logo_pixel_bytes(n);
-    s_logo_dsc.data          = s_logo_buf;
+    logo_dsc(n, n, s_logo_buf);
     return &s_logo_dsc;
+#endif
 }
 
 // The image goes with its page. Nothing draws between LVGL refreshes (the
@@ -919,10 +954,11 @@ static void progress_job(void* arg) {
             mw_ui_page_set_escape(&c->page, progress_escape, NULL);
         }
 
-        // The Monero logo as large as the free room allows (64..320 px),
-        // drawn from its SVG outline into PSRAM for this page only; none on
-        // monochrome panels, when even 64 px does not fit, or without PSRAM.
-#if LVGL_VERSION_MAJOR >= 9
+        // The Monero logo (logo_select.h) as large as the free room allows:
+        // the sticker at its own size or scaled down, the vector symbol at
+        // the room's size (64..320 px). None on monochrome panels, when 64 px
+        // does not fit, or when its PSRAM buffer cannot be had.
+#if LVGL_VERSION_MAJOR >= 9 && MW_LOGO_KIND != MW_LOGO_NONE
         if (!m->mono) {
             lv_obj_update_layout(c->page.scr);
             lv_coord_t room = lv_obj_get_content_height(area);
@@ -930,11 +966,18 @@ static void progress_job(void* arg) {
             if (wide < room) room = wide;
             room = (lv_coord_t)(room - 2 * m->gap);          // keep a margin
             if (room > MW_LOGO_SHOW_MAX) room = MW_LOGO_SHOW_MAX;
-            const lv_image_dsc_t* logo = (room >= MW_LOGO_SHOW_MIN) ? logo_make(room) : NULL;
+            const lv_image_dsc_t* logo = logo_make(room);
             if (logo) {
                 lv_obj_t* img = lv_image_create(area);
                 lv_image_set_src(img, logo);
                 lv_obj_add_event_cb(img, logo_del_cb, LV_EVENT_DELETE, NULL);
+                const lv_coord_t big = (lv_coord_t)(logo->header.w > logo->header.h
+                                                    ? logo->header.w : logo->header.h);
+                if (big > room) {
+                    // Shrink to fit (256 = 1:1). The widget keeps the
+                    // picture's own size, so centring stays right.
+                    lv_image_set_scale(img, (uint32_t)(256 * room / big));
+                }
                 lv_obj_center(img);
             }
         }

@@ -45,7 +45,8 @@ CORE_SRC := $(sort $(wildcard $(SRC)/crypto/*.c) \
                    $(wildcard $(SRC)/ui/game_model.c) \
                    $(wildcard $(SRC)/ui/keyboard_nav.c) \
                    $(wildcard $(SRC)/ui/logo_raster.c) \
-                   $(wildcard $(SRC)/ui/img_monero.c))
+                   $(wildcard $(SRC)/ui/img_monero.c) \
+                   $(wildcard $(SRC)/ui/lz4_block.c))
 
 CORE_OBJ := $(patsubst $(ROOT)/%.c,$(BUILD)/%.o,$(CORE_SRC))
 

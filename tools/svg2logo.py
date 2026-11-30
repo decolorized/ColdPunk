@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """SVG -> filled polygons for the firmware's own logo rasteriser.
 
-    python tools/svg2logo.py res/monero-logo-svgrepo-com.svg src/ui/img_monero mw_logo --backdrop FFFFFF
+    python tools/svg2logo.py res/monero-logo-svgrepo-com.svg src/ui/img_monero mw_logo \
+        --fill F16822,4D4D4D --edge 11:B54E1A,3A3A3A
 
 writes img_monero.c / img_monero.h: every <path> becomes one polygon (Bezier
 curves flattened to short lines) with its fill colour. Coordinates are scaled
@@ -9,11 +10,16 @@ to a square of MW_LOGO_UNITS (4096) units: the viewBox is centred on it, so
 the firmware can draw the logo at any size (src/ui/logo_raster.c). No Pillow,
 no LVGL SVG/ThorVG: the result is a few hundred bytes of flash.
 
---backdrop RRGGBB puts a disc of that colour under the paths (0.5 viewBox
-units inside the rim; logo_raster.c keeps it from showing through edges it
-shares with the paths above). The Monero SVG leaves
-the "M" transparent; the official symbol has it white, so the firmware passes
---backdrop FFFFFF.
+Options (the firmware's colours are those of the old res/monero.png logo:
+orange #F16822 and grey #4D4D4D, each with a darker inner rim, "M" see-through):
+  --fill C1,C2,...    fill colours (RRGGBB) of the paths in order, instead of
+                      the SVG's own (#FF6600 / #4C4C4C here)
+  --edge W:C1,C2,...  an inner rim W viewBox units wide in these colours: the
+                      path is drawn in Ci, then the path shrunk by W (mitred
+                      corners) in its fill colour. Needs shapely
+                      (pip install shapely).
+  --backdrop RRGGBB   a disc of that colour under everything (0.5 units inside
+                      the rim), e.g. FFFFFF for a white "M"
 
 Supports what simple logos use: M L H V C S Q T Z (absolute and relative),
 fill="#RGB"/"#RRGGBB". Arcs (A) and transforms are not supported.
@@ -107,11 +113,23 @@ def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     args = sys.argv[1:]
-    backdrop = None
-    if "--backdrop" in args:
-        k = args.index("--backdrop")
-        backdrop = int(args[k + 1].lstrip("#"), 16)
+    def opt(key):
+        if key not in args:
+            return None
+        k = args.index(key)
+        v = args[k + 1]
         del args[k:k + 2]
+        return v
+    how = " ".join(sys.argv[1:])
+    backdrop = opt("--backdrop")
+    backdrop = int(backdrop.lstrip("#"), 16) if backdrop else None
+    fills = opt("--fill")
+    fills = [int(x.lstrip("#"), 16) for x in fills.split(",")] if fills else None
+    edge = opt("--edge")
+    edge_w, edges = None, None
+    if edge:
+        w, cs = edge.split(":")
+        edge_w, edges = float(w), [int(x.lstrip("#"), 16) for x in cs.split(",")]
     src, out, name = args[0], args[1], args[2]
     root = ET.parse(src).getroot()
     vb = [float(v) for v in re.split(r"[ ,]+", root.get("viewBox").strip())]
@@ -127,24 +145,41 @@ def main():
         circle = [(cx + r * math.cos(2 * math.pi * i / steps), cy + r * math.sin(2 * math.pi * i / steps))
                   for i in range(steps)]
         shapes.append((backdrop, [(int(round((x - dx) * scale)), int(round((y - dy) * scale))) for x, y in circle]))
+    def fixed(poly):
+        q = []                                   # scaled, repeated points dropped
+        for x, y in poly:
+            p = (int(round((x - dx) * scale)), int(round((y - dy) * scale)))
+            if not q or q[-1] != p: q.append(p)
+        if len(q) > 1 and q[0] == q[-1]: q.pop()
+        return q
+
+    k = 0
     for el in root.iter():
         if el.tag.split("}")[-1] != "path": continue
         for poly in parse_path(el.get("d")):
-            # drop repeated points
-            q = []
-            for x, y in poly:
-                p = (int(round((x - dx) * scale)), int(round((y - dy) * scale)))
-                if not q or q[-1] != p: q.append(p)
-            if len(q) > 1 and q[0] == q[-1]: q.pop()
-            if len(q) >= 3: shapes.append((colour(el.get("fill")), q))
+            fill = fills[k] if fills and k < len(fills) else colour(el.get("fill"))
+            if edges:
+                from shapely.geometry import Polygon
+                inner = Polygon(poly).buffer(-edge_w, join_style=2, mitre_limit=4)
+                q = fixed(poly)
+                if len(q) >= 3: shapes.append((edges[min(k, len(edges) - 1)], q))
+                # Shrinking can split a path (thin parts vanish): every piece.
+                for g in (inner.geoms if inner.geom_type == "MultiPolygon" else [inner]):
+                    q = fixed(list(g.exterior.coords)[:-1])
+                    if len(q) >= 3: shapes.append((fill, q))
+            else:
+                q = fixed(poly)
+                if len(q) >= 3: shapes.append((fill, q))
+            k += 1
 
     srcname = src.replace("\\", "/")
     base = out.replace("\\", "/").split("/")[-1]
     up = name.upper()
     total = sum(len(q) for _, q in shapes)
-    how = "%s%s" % (srcname, " --backdrop %06X" % backdrop if backdrop is not None else "")
-    c = ["// Generated by tools/svg2logo.py from %s - do not edit." % how,
-         "// Drawn at any size by logo_raster.c.", '#include "%s.h"' % base, ""]
+    c = ["// Generated by tools/svg2logo.py %s - do not edit." % how,
+         "// Drawn at any size by logo_raster.c; only in LOGO=svg builds (logo_select.h).",
+         '#include "logo_select.h"', "#if MW_LOGO_KIND == MW_LOGO_SVG",
+         '#include "%s.h"' % base, ""]
     c.append("const int16_t %s_points[%s_POINTS][2] = {" % (name, up))
     for _, q in shapes:
         for k in range(0, len(q), 8):
@@ -154,8 +189,8 @@ def main():
     for col, q in shapes:
         c.append("    { 0x%06X, %d, %d }," % (col, off, len(q)))
         off += len(q)
-    c += ["};", ""]
-    h = ["// Generated by tools/svg2logo.py from %s - do not edit." % how,
+    c += ["};", "", "#endif  // MW_LOGO_KIND == MW_LOGO_SVG", ""]
+    h = ["// Generated by tools/svg2logo.py %s - do not edit." % how,
          "#pragma once", "#include <stdint.h>", "", "#ifdef __cplusplus", 'extern "C" {', "#endif", "",
          "// Polygons in a %d x %d square (y down), filled even-odd, drawn in order." % (UNITS, UNITS),
          "#define MW_LOGO_UNITS %d" % UNITS,
