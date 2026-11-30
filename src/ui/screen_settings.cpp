@@ -249,13 +249,33 @@ typedef struct {
 
 static bright_ctx_t s_bright;
 
-static void bright_changed_cb(lv_event_t* e) {
-    MW_UNUSED(e);
-    s_bright.value = (uint8_t)lv_slider_get_value(s_bright.slider);
-    if (s_bright.value < 5) s_bright.value = 5;         // never go fully dark
+#define MW_BRIGHT_MIN  5      // never go fully dark
+#define MW_BRIGHT_STEP 5      // the - / + buttons
+
+static void bright_apply(int v) {
+    if (v < MW_BRIGHT_MIN) v = MW_BRIGHT_MIN;
+    if (v > 100) v = 100;
+    s_bright.value = (uint8_t)v;
     mw_display_backlight(s_bright.value);
     if (s_bright.lbl) lv_label_set_text_fmt(s_bright.lbl, "%d%%",
                                             (int)s_bright.value);
+}
+static void bright_changed_cb(lv_event_t* e) {
+    MW_UNUSED(e);
+    bright_apply((int)lv_slider_get_value(s_bright.slider));
+}
+// 0.3.17: - / + in steps of 5, snapped to the step (63 -> 60 / 65), so the
+// ends are always reachable even where the touch panel cannot report its
+// outermost pixels.
+static void bright_step_cb(lv_event_t* e) {
+    const int dir = (int)(intptr_t)lv_event_get_user_data(e);
+    int v = (int)s_bright.value;
+    v = (dir > 0) ? (v / MW_BRIGHT_STEP + 1) * MW_BRIGHT_STEP
+                  : ((v + MW_BRIGHT_STEP - 1) / MW_BRIGHT_STEP - 1) * MW_BRIGHT_STEP;
+    if (v < MW_BRIGHT_MIN) v = MW_BRIGHT_MIN;
+    if (v > 100) v = 100;
+    lv_slider_set_value(s_bright.slider, v, LV_ANIM_OFF);
+    bright_apply(v);
 }
 static void bright_ok_cb(lv_event_t* e) {
     MW_UNUSED(e);
@@ -280,13 +300,47 @@ static void bright_build(void* arg) {
 
     c->lbl = mw_ui_label(c->page.body, "", NULL);
 
-    c->slider = lv_slider_create(c->page.body);
-    lv_obj_set_width(c->slider, lv_pct(100));
-    lv_slider_set_range(c->slider, 5, 100);
+    // 0.3.17: [-] slider [+] in one row. The slider no longer runs to the
+    // panel edge (its knob stuck out over it and the outermost pixels of
+    // some touch panels never report): the buttons and a gap of about a
+    // knob keep it clear, and a taller click area makes it easy to grab.
+    const mw_metrics_t* m = mw_metrics();
+    lv_coord_t gap = (lv_coord_t)m->btn_h;   // the knob overhangs the bar
+    if (gap < 16) gap = 16;
+    lv_obj_t* row = lv_obj_create(c->page.body);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_height(row, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(row, m->pad, LV_PART_MAIN);
+    lv_obj_set_style_pad_ver(row, (lv_coord_t)(m->btn_h / 4), LV_PART_MAIN);
+    lv_obj_set_style_pad_column(row, gap, LV_PART_MAIN);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_CENTER);
+    MW_OBJ_CLEAR_FLAG(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t* minus = mw_ui_button(row, LV_SYMBOL_MINUS, bright_step_cb,
+                                   (void*)(intptr_t)-1);
+    lv_obj_set_flex_grow(minus, 0);
+    lv_obj_set_width(minus, (lv_coord_t)(m->btn_h * 3 / 2));
+
+    c->slider = lv_slider_create(row);
+    lv_obj_set_width(c->slider, 1);
+    lv_obj_set_flex_grow(c->slider, 1);
+    lv_obj_set_ext_click_area(c->slider, (lv_coord_t)(gap / 2));
+    lv_slider_set_range(c->slider, MW_BRIGHT_MIN, 100);
     lv_slider_set_value(c->slider, c->value, LV_ANIM_OFF);
     lv_obj_add_event_cb(c->slider, bright_changed_cb, LV_EVENT_VALUE_CHANGED,
                         NULL);
+
+    lv_obj_t* plus = mw_ui_button(row, LV_SYMBOL_PLUS, bright_step_cb,
+                                  (void*)(intptr_t)1);
+    lv_obj_set_flex_grow(plus, 0);
+    lv_obj_set_width(plus, (lv_coord_t)(m->btn_h * 3 / 2));
+
+    mw_ui_focus_add(&c->page, minus);
     mw_ui_focus_add(&c->page, c->slider);
+    mw_ui_focus_add(&c->page, plus);
     lv_group_focus_obj(c->slider);
 
     lv_label_set_text_fmt(c->lbl, "%d%%", (int)c->value);

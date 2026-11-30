@@ -522,7 +522,10 @@ scanner (declared in `ui/screen_common.h`).
 The screen is a loop of single modals — pick a row, handle it, rebuild — so
 modals never nest. Every change goes through `mw_ui_settings_store()`, i.e.
 `mw_settings_save()`, and the user is told it was saved. Brightness gets a
-live slider that applies immediately and rolls back on cancel. Touch
+live slider that applies immediately and rolls back on cancel; since 0.3.17 it
+sits between [-] and [+] buttons (steps of 5 %, snapped), a button height
+away from each, with a taller click area, so 5 % and 100 % are reachable on
+panels whose touch does not report the outermost pixels. Touch
 calibration and SD format rows only appear when the board has the hardware.
 Device reset needs two confirmations before `mw_factory_reset()`.
 
@@ -804,7 +807,7 @@ Written and reviewed, **never compiled against the real LVGL and never run**:
 
 ### 10.1 Resolution tiers and landscape
 - Tiers come from the SHORT side: TINY (mono or short<=128), SMALL (240x240), MEDIUM (240x320 and 320x240), LARGE (short<=360, e.g. 320x480), XLARGE (480x480).
-- Fonts small/body/title/mono: TINY 10/12/12/10, SMALL and MEDIUM 12/14/16/12, LARGE 16/20/24/16, XLARGE 18/24/28/24.
+- Fonts small/body/title/mono: TINY 10/12/12/10, SMALL 12/14/16/12, MEDIUM 12/16/18/12, LARGE 16/22/24/16, XLARGE 18/24/28/24 (0.3.17: MEDIUM body 14 -> 16 and LARGE 20 -> 22, because the built-in Montserrat 14 and 20 draw the stem of l/i/r grey; the table above is older).
 - Rows, buttons, keyboard header buttons and seed candidates are at least 40 px on colour panels (32 on 240x240).
 - `mw_metrics()->landscape` is w > h. `mw_theme_button_fixed()` gives the button look at an exact size (key caps, candidates, pad cells).
 - ES3C28P now defaults to landscape 320x240 (rotation 1).

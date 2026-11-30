@@ -572,6 +572,10 @@ static lv_obj_t* make_scroll_body(lv_obj_t* parent, const char* text) {
     lv_obj_set_scrollbar_mode(box, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_set_style_pad_all(box, 0, LV_PART_MAIN);
     MW_OBJ_CLEAR_FLAG(box, LV_OBJ_FLAG_CLICKABLE);
+    // 0.3.17: a column, so the scroll hint (add_scroll_hint_into) lands
+    // under the text. Without a layout both children sat at (0,0) and the
+    // arrows were drawn over the first line.
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
 
     lv_obj_t* lbl = mw_ui_label(box, text, NULL);
     lv_obj_set_width(lbl, lv_pct(100));

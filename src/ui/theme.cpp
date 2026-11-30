@@ -50,6 +50,9 @@ static const lv_font_t* mw_font_montserrat(int px) {
 #if LV_FONT_MONTSERRAT_20
     if (px >= 20) f = &lv_font_montserrat_20;
 #endif
+#if LV_FONT_MONTSERRAT_22
+    if (px >= 22) f = &lv_font_montserrat_22;
+#endif
 #if LV_FONT_MONTSERRAT_24
     if (px >= 24) f = &lv_font_montserrat_24;
 #endif
@@ -184,7 +187,10 @@ static void build_metrics(const mw_hal_caps_t* c) {
         s_m.scroll_visible = 5;
         s_m.kb_footer = false;
         s_m.cand_cols = 3; s_m.cand_rows = 1;
-        f_small = 12; f_body = 14; f_title = 16; f_mono = 12;
+        // 0.3.17: body 14 -> 16, title 16 -> 18. The built-in Montserrat 14
+        // smears the stem of l/i/r over two pixels (they look grey); 16 is
+        // larger and has a solid stem.
+        f_small = 12; f_body = 16; f_title = 18; f_mono = 12;
         break;
 
     case MW_TIER_LARGE:
@@ -192,7 +198,10 @@ static void build_metrics(const mw_hal_caps_t* c) {
         s_m.scroll_visible = 5;
         s_m.kb_footer = false;
         s_m.cand_cols = 3; s_m.cand_rows = 1;
-        f_small = 16; f_body = 20; f_title = 24; f_mono = 16;
+        // 0.3.17: body 20 -> 22. In Montserrat 20 the stem of l/i/r is one
+        // full pixel between two half ones (grey letters); 22 draws it as two
+        // full pixels, like the round letters.
+        f_small = 16; f_body = 22; f_title = 24; f_mono = 16;
         break;
 
     case MW_TIER_XLARGE:
