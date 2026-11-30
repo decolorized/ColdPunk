@@ -12,8 +12,7 @@
 # serial port (/dev/ttyUSB*, ttyACM*, cu.usbserial*, cu.usbmodem*, ...): its
 # flash size, its partition table, the ColdPunk it runs (version, board) and
 # whether its storage holds wallets. Nothing is written; each board found
-# restarts; then it offers a full backup of the board into backups/ (the
-# wallets in it stay sealed with the chip's key). The defaults follow it: that board, and the TWO-SLOT layout for
+# restarts. The defaults follow it: that board, and the TWO-SLOT layout for
 # its flash - unless that layout would cover the wallets of a one-slot table
 # on the board (then it says so and proposes the one-slot layout it has).
 #
@@ -296,16 +295,6 @@ $(printf %s "$found" | sed -n "${pick}p")
 EOF
     [ "$DET_MB" = "?" ] && DET_MB=""
     case "$DET_CUR" in '?'|blank|unknown) DET_CUR="" ;; esac
-    # 2026-11-28: a full backup of that board before anything is chosen
-    # (layout.sh saf_dump; asked, Enter = yes), into backups/.
-    PORT_ARGS="--port $DET_PORT"; BEFORE=default-reset; BAUD=921600
-    if saf_secinfo default-reset 2; then
-        BOARD_MB=""
-        if [ "$SI_SDM" = 0 ]; then lay_read_board || true; fi
-        saf_dump "$ROOT/backups" before-configure
-        # shellcheck disable=SC2086
-        "$ESPTOOL" --chip esp32s3 $PORT_ARGS --before no-reset --after hard-reset chip-id >/dev/null 2>&1 || true
-    fi
     echo
 }
 

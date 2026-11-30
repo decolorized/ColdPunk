@@ -97,15 +97,9 @@ version, the board running slot 2 (after an SD update; the cable flash
 starts slot 1 again). Nothing of the wallets is copied to the computer.
 
 Before writing they print what the board is now (flash, plain or secure,
-table, version, board, account slots) and offer a FULL BACKUP of the flash
-(asked, Enter = yes) into `backups/` of the project (`COLDPUNK_BACKUPS`
-elsewhere): `coldpunk-<date>-<mac>-<MB>mb-<before-...>.bin` and its
-`.sha256`; configure does the same for the board it found, before anything
-is chosen. On a chip with flash encryption the dump is ciphertext, still the
-exact copy to write back (`esptool write-flash --force 0x0 <file>`); in
-Secure Download Mode the ROM reads nothing, so there is no backup. The dump
-holds the wallets sealed with the chip's eFuse key: useless without the
-chip, but keep it like the device. A failed dump stops the flash.
+table, version, board, account slots). The full backup of the flash they
+offered before (2026-11-28) was removed on 2026-11-30: over the native USB
+(USB-Serial/JTAG) it broke off at the same place of the flash every time.
 
 Fewer account slots (2026-11-28): configure says so plainly and asks YES
 (anything else keeps the board's number), flash.sh/.bat ask two codes, and

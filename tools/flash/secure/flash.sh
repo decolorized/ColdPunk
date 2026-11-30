@@ -111,12 +111,8 @@ encrypted and would not start. Nothing was written."
 [ "$SI_DIGESTS" -ge 1 ] || die "no secure boot key digest that is not revoked: the chip would start no
 signed image. Nothing was written."
 echo "Chip: secure boot on, flash encryption on, $SI_DIGESTS signing key digest(s)$( [ "$SI_SDM" = 1 ] && echo ', Secure Download Mode (flash not readable)')."
-# 2026-11-28: a backup first, where the ROM still reads the flash (it is
-# ciphertext then, but the exact copy to write back); in Secure Download Mode
-# it reads nothing.
 BOARD_MB=""
 if [ "$SI_SDM" = 0 ]; then lay_read_board || true; fi
-saf_dump "${COLDPUNK_BACKUPS:-$here/../../backups}" before-flash
 
 # ---- the device registry -------------------------------------------------------
 BL_SHA=$(tr -d ' \r\n' < bootloader_sha256.txt)

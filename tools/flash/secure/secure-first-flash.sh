@@ -88,7 +88,6 @@ fi
 lay_probe
 saf_running
 saf_now
-saf_dump "${COLDPUNK_BACKUPS:-$here/../../backups}" before-secure
 saf_new first/coldpunk.bin
 saf_judge
 lay_decide full "$BOARD_MB" first/coldpunk.bin

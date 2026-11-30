@@ -12,8 +12,6 @@
 #   layout.ps1 -Action ask -Mode app|full -App FILE
 #       a secured chip: the flash size, the table and the version are typed
 #       from Settings -> About on the device
-#   layout.ps1 -Action dump -Esptool EXE -Port COM5 [-Backups DIR] [-Note N]
-#       configure.bat: the full backup of the board taken (asked; it restarts)
 #   layout.ps1 -Action detect -Esptool EXE [-Port COM5]
 #       configure.bat: every serial port (or this one) is asked for an
 #       ESP32-S3; one line "BOARD|port|secure|mb|table|state|version|board|ab|
@@ -28,9 +26,7 @@
 # YES; a table change over an EMPTY storage is allowed. Nothing is written
 # here, and nothing of the wallets is copied to this computer.
 param([string]$Action, [string]$Esptool, [string]$Port, [string]$Before = 'no-reset',
-      [string]$Mode = 'full', [string]$App, [string]$Baud = '921600', [string]$Kind = 'plain',
-      [string]$Backups = '', [string]$Note = '')
-if (-not $Backups) { $Backups = Join-Path $PSScriptRoot '..\..\backups' }
+      [string]$Mode = 'full', [string]$App, [string]$Baud = '921600', [string]$Kind = 'plain')
 $ErrorActionPreference = 'Stop'
 
 function Fail([string]$m) { Write-Host $m; exit 1 }
@@ -337,11 +333,8 @@ function OneSlot([string]$extra) {
 
 # The board on one port for configure (nothing written; the chip restarts
 # afterwards): $null when no ESP32-S3 answers.
-# 2026-11-28: the whole flash into $Backups before anything is written -
-# asked, Enter = yes. With flash encryption it is ciphertext (still the exact
-# copy to write back); in Secure Download Mode the ROM reads nothing. The
-# dump holds the wallets sealed with this chip's eFuse key: useless without
-# the chip, but keep it like the device. A failed dump stops.
+# 2026-11-30: the full backup of the flash (2026-11-28) is gone: over the
+# native USB it broke off at the same place of the flash every time.
 $ChipMac = ''
 function FlashId() {
   $r = Tool @('--before', $script:Before, '--after', 'no-reset', 'flash-id')
@@ -350,139 +343,6 @@ function FlashId() {
   if ($r.ok -and $r.out -match 'Detected flash size:\s*(\d+)\s*MB') { $mb = [int]$Matches[1] }
   if ($r.out -match '(?m)^MAC:\s*([0-9a-fA-F:]+)') { $script:ChipMac = $Matches[1] -replace ':', '' }
   return @{ ok = $r.ok; mb = $mb }
-}
-# 2026-11-30: one piece of the backup into $tmp; ok only when esptool says so
-# and the file has exactly $len bytes. why: esptool's last error line.
-function ReadPiece([int64]$off, [int64]$len, [string]$before, [string]$tmp) {
-  Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue
-  $r = Tool @('--baud', $script:Baud, '--before', $before, '--after', 'no-reset', 'read-flash', ('0x{0:X}' -f $off), ('0x{0:X}' -f $len), $tmp)
-  if ($r.ok -and (Test-Path -LiteralPath $tmp) -and (Get-Item -LiteralPath $tmp).Length -eq $len) { return @{ ok = $true; why = '' } }
-  $why = $r.out -split "`r?`n" | Where-Object { $_ -match 'error|fatal|failed' } | Select-Object -Last 1
-  if (-not $why) { $why = 'esptool failed' }
-  return @{ ok = $false; why = $why.Trim() }
-}
-
-# 2026-11-30: the backup is read in 512 KB pieces, not in one read-flash of
-# 16 MB. Over the native USB (USB-Serial/JTAG) the read broke off at the same
-# place of the flash every time ("No more data to read from the serial port",
-# about 0xDA000, at any baud - the baud does nothing on USB-Serial/JTAG; also
-# right after a reset): something at that place, not a timer. So a piece that
-# does not read is split (64 KB, then 4 KB sectors); a sector that still does
-# not read after a fresh start is SKIPPED: 0xFF in the copy, its range printed
-# and kept in FILE.holes.txt, and the file is named ...-INCOMPLETE.bin. When
-# the board answers nothing at all any more, the user puts it into the
-# download mode by hand (BOOT + RESET) and it goes on from there.
-$DumpBad = $false; $DumpWhy = ''; $DumpHoles = $null; $DumpFs = $null; $DumpTmp = ''
-# One range into $DumpTmp: after a failure the next read resets the chip first.
-function Grab([int64]$off, [int64]$len) {
-  $b = 'no-reset'; if ($script:DumpBad) { $b = 'default-reset' }
-  $r = ReadPiece $off $len $b $script:DumpTmp
-  if (-not $r.ok -and $b -eq 'no-reset') { $r = ReadPiece $off $len 'default-reset' $script:DumpTmp }
-  $script:DumpBad = -not $r.ok; $script:DumpWhy = $r.why
-  return $r.ok
-}
-function Put() { $b = [IO.File]::ReadAllBytes($script:DumpTmp); $script:DumpFs.Write($b, 0, $b.Length) }
-# $false: the board stopped answering and the user stopped.
-function DumpRange([int64]$off, [int64]$len) {
-  if (Grab $off $len) { Put; return $true }
-  if ($len -gt 0x1000) {
-    $sub = [int64]0x1000; if ($len -gt 0x10000) { $sub = [int64]0x10000 }
-    Write-Host ''
-    Write-Host ("  0x{0:X}..0x{1:X} does not read ({2}): in {3} KB steps" -f $off, ($off + $len - 1), $script:DumpWhy, ($sub / 1024))
-    for ($o = $off; $o -lt $off + $len; $o += $sub) {
-      if (-not (DumpRange $o ([Math]::Min($sub, $off + $len - $o)))) { return $false }
-    }
-    return $true
-  }
-  # One sector that does not read: does the board still answer at all?
-  while (-not (Grab 0 0x1000)) {
-    Write-Host ''
-    $a = Read-Host '  The board does not answer any more. Hold BOOT, press and release RESET, release BOOT, then Enter to go on (n: stop)'
-    if ($a -match '^(n|no)$') { return $false }
-  }
-  if (Grab $off $len) { Put; return $true }
-  Write-Host ("  SKIPPED 0x{0:X}..0x{1:X} (4 KB): it does not read ({2}); 0xFF in the copy" -f $off, ($off + $len - 1), $script:DumpWhy)
-  $ff = New-Object byte[] $len
-  for ($i = 0; $i -lt $len; $i++) { $ff[$i] = 0xFF }
-  $script:DumpFs.Write($ff, 0, $ff.Length)
-  $script:DumpHoles.Add(('0x{0:X6} 0x{1:X}' -f $off, $len))
-  return $true
-}
-
-function Dump($si, [int]$mb, [string]$note) {
-  if ($si.sdm) { Write-Host 'No backup possible: the chip is in Secure Download Mode (its flash cannot be read).'; return }
-  if ($mb -le 0) { return }
-  $a = Read-Host ("Save a full backup of the board first ({0} MB, about {1} min)? [Y/n]" -f $mb, ([int]($mb / 4) + 1))
-  if ($a -match '^(n|no)$') { Write-Host 'No backup.'; return }
-  if (-not (Test-Path -LiteralPath $Backups)) { New-Item -ItemType Directory -Path $Backups | Out-Null }
-  $mac = if ($ChipMac) { $ChipMac } else { 'board' }
-  $n = 'coldpunk-{0}-{1}-{2}mb' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $mac, $mb
-  if ($note) { $n += "-$note" }
-  $f = Join-Path (Resolve-Path -LiteralPath $Backups).Path ($n + '.bin')
-  Write-Host "Reading the whole flash into $f ..."
-  $total = [int64]$mb * 1048576; $piece = [int64]0x80000
-  $part = $f + '.part'; $script:DumpTmp = $f + '.piece'
-  $script:DumpHoles = New-Object System.Collections.Generic.List[string]
-  $script:DumpBad = $false
-  $ok = $true; $t0 = Get-Date
-  $script:DumpFs = [IO.File]::Open($part, [IO.FileMode]::Create, [IO.FileAccess]::Write)
-  try {
-    for ($off = [int64]0; $off -lt $total; $off += $piece) {
-      $len = [Math]::Min($piece, $total - $off)
-      $sec = ((Get-Date) - $t0).TotalSeconds
-      $eta = ''; if ($off -gt 0) { $eta = ', about {0} min left' -f [int][Math]::Ceiling($sec * ($total - $off) / $off / 60) }
-      Write-Host -NoNewline ("`r  {0,3}%  0x{1:X7} of 0x{2:X7}{3}      " -f [int]($off * 100 / $total), $off, $total, $eta)
-      if (-not (DumpRange $off $len)) { $ok = $false; break }
-    }
-  } finally {
-    $script:DumpFs.Close()
-    Remove-Item -LiteralPath $script:DumpTmp -ErrorAction SilentlyContinue
-  }
-  Write-Host ''
-  if (-not $ok) { Remove-Item -LiteralPath $part -ErrorAction SilentlyContinue; Fail 'The backup failed (nothing was written): run again, or answer n.' }
-  $s = [int]((Get-Date) - $t0).TotalSeconds
-  Write-Host ("  100%  read in {0} min {1} s" -f [int][Math]::Floor($s / 60), ($s % 60))
-  $holes = $script:DumpHoles
-  if ($holes.Count -gt 0) { $f = Join-Path (Split-Path -Parent $f) ($n + '-INCOMPLETE.bin') }
-  Move-Item -LiteralPath $part -Destination $f -Force
-  $h = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLower()
-  [IO.File]::WriteAllText($f + '.sha256', ("{0}  {1}`n" -f $h, (Split-Path -Leaf $f)))
-  Write-Host "Backup: $f"
-  Write-Host "  SHA-256 $h"
-  Write-Host "  It holds the wallets sealed with this chip's key: keep it like the device."
-  if ($holes.Count -gt 0) {
-    [IO.File]::WriteAllText($f + '.holes.txt', ("# offset length: sectors that did not read, 0xFF in the copy`n" + ($holes -join "`n") + "`n"))
-    Write-Host ''
-    Write-Host ("WARNING: {0} sector(s) of 4 KB did not read and are 0xFF in this copy" -f $holes.Count)
-    Write-Host ("  (listed in {0}.holes.txt):" -f (Split-Path -Leaf $f))
-    foreach ($x in $holes) { Write-Host "    $x" }
-    # The table: from the copy itself (configure has not read it).
-    $tb = $null
-    if (-not ($holes | Where-Object { $_ -like '0x008000 *' })) {
-      $all = [IO.File]::ReadAllBytes($f); $pt = New-Object byte[] 0xC00
-      [Array]::Copy($all, 0x8000, $pt, 0, 0xC00); $tb = Identify $pt; $all = $null
-    }
-    $inSt = $false
-    if ($tb -and $tb.so -ne $null) {
-      if ($tb.a0 -ne $null) { Write-Host ("  The firmware (app0) is at 0x{0:X}, the storage (wallets) at 0x{1:X}..0x{2:X}." -f $tb.a0, $tb.so, ($tb.so + $tb.ss - 1)) }
-      foreach ($x in $holes) { $o = [Convert]::ToInt64(($x -split ' ')[0].Substring(2), 16); if ($o -lt $tb.so + $tb.ss -and $o + 0x1000 -gt $tb.so) { $inSt = $true } }
-      if ($inSt) { Write-Host '  Some are in the STORAGE (the wallets): this copy does not hold all of them.' }
-      else { Write-Host '  None is in the storage: the wallets are whole in this copy.' }
-    }
-    Write-Host '  Do not write this copy back as a whole: the skipped sectors would become 0xFF.'
-    if ($Action -ne 'dump') {
-      $c = Read-Host 'Go on without a complete backup? [y/N]'
-      if ($c -notmatch '^(y|yes)$') { Fail 'Stopped: nothing was written to the board. The incomplete copy is kept.' }
-    }
-    return
-  }
-  if ($si.fe) {
-    Write-Host '  Back onto this same board, by cable (as it is: encrypted):'
-    Write-Host "  esptool --chip esp32s3 write-flash --force 0x0 `"$f`""
-  } else {
-    Write-Host '  Back onto this same board, by cable:'
-    Write-Host "  esptool --chip esp32s3 write-flash 0x0 `"$f`""
-  }
 }
 function Now($si, [int]$mb, $cur, $run) {
   $t = 'plain'; if ($si.sb -or $si.fe) { $t = 'secure (OTP)' }
@@ -540,8 +400,6 @@ switch ($Action) {
     $cur = Identify $bytes
     $run = Running $cur
     Now $si $board $cur $run
-    $dn = 'before-flash'; if ($Kind -eq 'first') { $dn = 'before-secure' }
-    Dump $si $board $dn
     $nw = InfoScan ([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $App).Path))
     $jw = Judge $nw $run $cur
     Decide 'full' $board $cur $App
@@ -561,10 +419,6 @@ switch ($Action) {
     if ($si.digests -lt 1) { Fail "No secure boot key digest that is not revoked: the chip would start no`nsigned image. Nothing was written." }
     $sdm = ''; if ($si.sdm) { $sdm = ', Secure Download Mode (flash not readable)' }
     Write-Host ("Chip: secure boot on, flash encryption on, {0} signing key digest(s){1}." -f $si.digests, $sdm)
-    # 2026-11-28: a backup first, where the ROM still reads the flash.
-    $mb = 0
-    if (-not $si.sdm) { $fi = FlashId; $mb = $fi.mb }
-    Dump $si $mb 'before-flash'
   }
   'ask' {
     Load-New
@@ -620,15 +474,6 @@ switch ($Action) {
       $se = 0; if ($d.stEmpty) { $se = 1 }
       'BOARD|{0}|{1}|{2}|{3}|{4}|{5}|{6}|{7}|{8}|{9}' -f $d.port, $sec, $d.mb, $d.cur, $st, $ver, $bn, $ab, $se, $us
     }
-  }
-  'dump' {
-    $si = SecInfo 'default-reset' 2
-    if (-not $si) { Write-Host '  (the board did not answer again: no backup)'; exit 0 }
-    $mb = 0
-    if (-not $si.sdm) { $fi = FlashId; $mb = $fi.mb }
-    $dn = 'before-configure'; if ($Note) { $dn = $Note }
-    Dump $si $mb $dn
-    $null = Tool @('--before', 'no-reset', '--after', 'hard-reset', 'chip-id')
   }
   'typechange' {
     # secure-first-flash.bat, after SECURE: the type of the firmware changes.

@@ -300,14 +300,7 @@ function Detect-All {
         $x = Ask 'Which board' '1'
         if (-not [int]::TryParse($x, [ref]$pick) -or $pick -lt 1 -or $pick -gt $found.Count) { $pick = 1 }
     }
-    # 2026-11-28: a full backup of that board before anything is chosen
-    # (layout.ps1 -Action dump; asked, Enter = yes), into backups\.
     $sel = $found[$pick - 1]
-    # Start-Process: the child talks to this console itself (its prompt), and
-    # nothing of it lands in this function's output.
-    $al = ('-NoProfile -ExecutionPolicy Bypass -File "{0}" -Action dump -Esptool "{1}" -Port {2} -Backups "{3}"' -f
-           $lp, $Esptool, $sel.port, (Join-Path $Root 'backups'))
-    Start-Process -FilePath 'powershell.exe' -ArgumentList $al -NoNewWindow -Wait
     Write-Host ''
     return $sel
 }

@@ -81,7 +81,6 @@ saf_plain_chip
 lay_probe
 saf_running
 saf_now
-saf_dump "${COLDPUNK_BACKUPS:-$(pwd)/../../backups}" before-flash
 saf_new coldpunk.bin
 saf_judge
 lay_decide full "$BOARD_MB" coldpunk.bin
