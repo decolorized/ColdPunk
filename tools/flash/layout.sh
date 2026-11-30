@@ -452,6 +452,32 @@ saf_piece() {
     [ -f "$4" ] && [ "$(wc -c < "$4" | tr -d ' ')" = "$2" ]
 }
 
+# saf_grab OFF LEN FILE (2026-11-30): saf_piece; after a failure the next
+# read resets the chip into the download mode first.
+saf_grab() {
+    b=no-reset; [ "${SAF_BAD:-0}" = 1 ] && b=default-reset
+    if saf_piece "$1" "$2" "$b" "$3"; then SAF_BAD=0; return 0; fi
+    if [ "$b" = no-reset ] && saf_piece "$1" "$2" default-reset "$3"; then SAF_BAD=0; return 0; fi
+    SAF_BAD=1; return 1
+}
+
+# saf_sector OFF PART TMP: one 4 KB sector onto PART; when it does not read
+# after a fresh start: 0xFF and listed in SAF_HOLES. 1: the board does not
+# answer at all and the user stopped.
+saf_sector() {
+    saf_grab "$1" 4096 "$3" && { cat "$3" >> "$2"; return 0; }
+    until saf_grab 0 4096 "$3"; do
+        printf '\n  The board does not answer any more. Hold BOOT, press and release RESET, release BOOT, then Enter to go on (n: stop): '
+        read -r a
+        case "$a" in n|N|no|NO|No) return 1 ;; esac
+    done
+    saf_grab "$1" 4096 "$3" && { cat "$3" >> "$2"; return 0; }
+    printf '  SKIPPED 0x%X..0x%X (4 KB): it does not read; 0xFF in the copy\n' "$1" $(($1 + 4095))
+    head -c 4096 /dev/zero | tr '\000' '\377' >> "$2"
+    SAF_HOLES="$SAF_HOLES$(printf '0x%06X 0x1000' "$1")
+"
+}
+
 # saf_dump DIR [NOTE] (2026-11-28): the whole flash of the board (BOARD_MB)
 # into DIR before anything is written - asked, Enter = yes. On a chip with
 # flash encryption the dump is ciphertext (still the exact copy to write
@@ -470,39 +496,70 @@ saf_dump() {
     mkdir -p "$1" || lay_die "cannot create $1"
     f="$1/coldpunk-$(date +%Y%m%d-%H%M%S)-${CHIP_MAC:-board}-${BOARD_MB}mb${2:+-$2}.bin"
     echo "Reading the whole flash into $f ..."
-    # 2026-11-30: in 512 KB pieces (as layout.ps1): one long read over the
-    # native USB (USB-Serial/JTAG) broke off at the same place every time;
-    # a piece that fails is read again after a reset into the download mode
-    # (twice), then after BOOT + RESET by hand; what was read stays.
-    total=$((BOARD_MB * 1048576)); piece=$((0x80000)); off=0
+    # 2026-11-30: in 512 KB pieces (as layout.ps1): over the native USB
+    # (USB-Serial/JTAG) the read broke off at the same place of the flash
+    # every time, also right after a reset. A piece that does not read is
+    # split (64 KB, then 4 KB); a sector that still does not read after a
+    # fresh start is SKIPPED (0xFF, listed in FILE.holes.txt, the file is
+    # named ...-INCOMPLETE.bin). When the board answers nothing any more,
+    # BOOT + RESET by hand, and it goes on from there.
+    total=$((BOARD_MB * 1048576)); piece=$((0x80000)); off=0; SAF_BAD=0; SAF_HOLES=""
     : > "$f.part" || lay_die "cannot write $f.part"
     while [ "$off" -lt "$total" ]; do
         len=$piece; [ $((total - off)) -lt "$len" ] && len=$((total - off))
         printf '\r  %3d%%  0x%07X of 0x%07X   ' $((off * 100 / total)) "$off" "$total"
-        try=0
-        until saf_piece "$off" "$len" no-reset "$f.piece"; do
-            try=$((try + 1)); echo
-            if [ "$try" -le 2 ]; then
-                printf 'Reading 0x%X failed: esptool resets the board into the download mode and reads it again (%s of 2)...\n' "$off" "$try"
-                saf_piece "$off" "$len" default-reset "$f.piece" && break
-            else
-                printf 'Reading 0x%X failed. Hold BOOT, press and release RESET, release BOOT, then Enter to go on (n: stop): ' "$off"
-                read -r a
-                case "$a" in n|N|no|NO|No) rm -f "$f.part" "$f.piece"; lay_die "the backup failed (nothing was written): run again, or answer n" ;; esac
-                saf_piece "$off" "$len" no-reset "$f.piece" && break
-                saf_piece "$off" "$len" default-reset "$f.piece" && break
-            fi
-        done
-        cat "$f.piece" >> "$f.part" || { rm -f "$f.part" "$f.piece"; lay_die "cannot write $f.part"; }
+        if saf_grab "$off" "$len" "$f.piece"; then cat "$f.piece" >> "$f.part"
+        else
+            printf '\n  0x%X..0x%X does not read: in 64 KB steps\n' "$off" $((off + len - 1))
+            o=$off
+            while [ "$o" -lt $((off + len)) ]; do
+                l2=65536; [ $((off + len - o)) -lt "$l2" ] && l2=$((off + len - o))
+                if saf_grab "$o" "$l2" "$f.piece"; then cat "$f.piece" >> "$f.part"
+                else
+                    printf '  0x%X..0x%X does not read: in 4 KB steps\n' "$o" $((o + l2 - 1))
+                    s4=$o
+                    while [ "$s4" -lt $((o + l2)) ]; do
+                        saf_sector "$s4" "$f.part" "$f.piece" ||
+                            { rm -f "$f.part" "$f.piece"; lay_die "the backup failed (nothing was written): run again, or answer n"; }
+                        s4=$((s4 + 4096))
+                    done
+                fi
+                o=$((o + l2))
+            done
+        fi
         off=$((off + len))
     done
     rm -f "$f.piece"; echo; echo "  100%"
-    mv "$f.part" "$f"
+    if [ -n "$SAF_HOLES" ]; then
+        fi_=${f%.bin}-INCOMPLETE.bin; mv "$f.part" "$fi_"; f=$fi_
+        { echo "# offset length: sectors that did not read, 0xFF in the copy"; printf '%s' "$SAF_HOLES"; } > "$f.holes.txt"
+    else
+        mv "$f.part" "$f"
+    fi
     if command -v sha256sum >/dev/null 2>&1; then h=$(sha256sum "$f" | cut -d' ' -f1); else h=$(shasum -a 256 "$f" | cut -d' ' -f1); fi
     echo "$h  $(basename "$f")" > "$f.sha256"
     echo "Backup: $f"
     echo "  SHA-256 $h"
     echo "  It holds the wallets sealed with this chip's key: keep it like the device."
+    if [ -n "$SAF_HOLES" ]; then
+        echo
+        echo "WARNING: $(printf '%s' "$SAF_HOLES" | grep -c .) sector(s) of 4 KB did not read and are 0xFF in this copy"
+        echo "  (listed in $(basename "$f").holes.txt):"
+        printf '%s' "$SAF_HOLES" | sed 's/^/    /'
+        if [ -n "${CUR_ST_OFF:-}" ]; then
+            in_st=""
+            for h in $(printf '%s' "$SAF_HOLES" | awk '{ print $1 }'); do
+                [ $((h)) -lt $((CUR_ST_OFF + CUR_ST_SIZE)) ] && [ $((h + 4096)) -gt "$CUR_ST_OFF" ] && in_st=1
+            done
+            if [ -n "$in_st" ]; then echo "  Some are in the STORAGE (the wallets): this copy does not hold all of them."
+            else echo "  None is in the storage: the wallets are whole in this copy."; fi
+        fi
+        echo "  Do not write this copy back as a whole: the skipped sectors would become 0xFF."
+        printf 'Go on without a complete backup? [y/N]: '
+        read -r a
+        case "$a" in y|Y|yes|YES|Yes) return 0 ;; esac
+        lay_die "stopped: nothing was written to the board. The incomplete copy is kept."
+    fi
     echo "  Back onto this same board, by cable$( [ "${SI_FE:-0}" = 1 ] && echo ' (as it is: encrypted)'):"
     echo "  esptool --chip esp32s3 write-flash$( [ "${SI_FE:-0}" = 1 ] && echo ' --force') 0x0 \"$f\""
 }
