@@ -215,6 +215,12 @@ void setup() {
     }
     mw_log_set_debug(g_settings.debug_log);
     mw_display_backlight(g_settings.brightness);
+    // 0.3.11: screen rotation from Settings. Before the UI task starts, so
+    // the first real page is already laid out for it (the boot screen is
+    // rebuilt turned).
+    if (g_settings.rotation && mw_ui_set_rotation(g_settings.rotation) != MW_OK) {
+        MW_LOGE("boot", "screen rotation %d not applied", (int)g_settings.rotation);
+    }
 
     mw_i18n_set(MW_UI_DEFAULT_LANG);
 

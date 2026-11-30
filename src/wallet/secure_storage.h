@@ -34,6 +34,9 @@ typedef struct {
     // at once); on for a device whose settings were saved by older firmware,
     // which always started with the game.
     bool            game;
+    // 0.3.11: screen rotation chosen in Settings, in quarter turns (0..3)
+    // on top of the board's DISPLAY_ROTATION (blob byte 41; 0 = as built).
+    uint8_t         rotation;
     uint8_t         version;
 } mw_settings_t;
 

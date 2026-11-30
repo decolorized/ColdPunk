@@ -64,7 +64,7 @@ enum {
     SET_FORMAT, SET_LANG, SET_NET, SET_DEBUG, SET_PASSWORD, SET_ABOUT,
     SET_EFUSE, SET_RESET, SET_TOUCH_TEST, SET_USER_ADD, SET_USER_DELETE, SET_ACCOUNT,
     SET_BALANCE, SET_LOCK_FLASH, SET_BOOT_ONLY, SET_GAME, SET_FW_CHECK, SET_PT_UPDATE,
-    SET_SPACE, SET_FW_SD
+    SET_SPACE, SET_FW_SD, SET_ROTATE
 };
 
 // The logged-in account's name, read on the crypto task before each build.
@@ -166,6 +166,12 @@ static void settings_build(void* arg) {
     if (c->s.autolock_min == 0) snprintf(buf, sizeof(buf), "%s", TX(XSTR_NO));
     else snprintf(buf, sizeof(buf), TX(XSTR_MINUTES), (int)c->s.autolock_min);
     add(LV_SYMBOL_POWER,    T(STR_SETTINGS_AUTOLOCK),   buf, SET_AUTOLOCK);
+
+    // 0.3.11: screen rotation (not on the 128x64 OLEDs).
+    if (mw_ui_rotation_supported()) {
+        snprintf(buf, sizeof(buf), TX(XSTR_ROT_DEG), 90 * (int)(c->s.rotation & 3));
+        add(LV_SYMBOL_REFRESH, TX(XSTR_ROTATION), buf, SET_ROTATE);
+    }
 
     if (mw_hal_caps()->has_touch) {
         if (mw_touch_needs_calibration())
@@ -301,6 +307,85 @@ static bool brightness_dialog(uint8_t* value) {
     const bool ok = (mw_ui_modal_call(bright_build, &s_bright) == 1);
     if (ok) *value = s_bright.value;
     return ok;
+}
+
+// ---------------------------------------------------------------------------
+//  Screen rotation (0.3.11). The new rotation is applied at once; a page then
+//  asks whether to keep it and counts down. No answer (a touch map that is
+//  off in the new orientation, a panel that shows nothing) puts the old one
+//  back, so a bad choice cannot lock the user out.
+// ---------------------------------------------------------------------------
+#define MW_ROT_KEEP_S 15
+
+typedef struct {
+    mw_page_t   page;
+    lv_obj_t*   lbl;
+    lv_timer_t* timer;
+    int         left;
+    bool        done;
+} rot_keep_ctx_t;
+
+static rot_keep_ctx_t s_rot_keep;
+
+static void rot_keep_close(int32_t result) {
+    rot_keep_ctx_t* c = &s_rot_keep;
+    if (c->done) return;
+    c->done = true;
+    if (c->timer) { lv_timer_delete(c->timer); c->timer = NULL; }
+    mw_ui_page_destroy(&c->page);
+    mw_ui_modal_done(result);
+}
+static void rot_keep_text(rot_keep_ctx_t* c) {
+    if (c->lbl) lv_label_set_text_fmt(c->lbl, TX(XSTR_ROT_KEEP_Q), c->left);
+}
+static void rot_keep_tick(lv_timer_t* t) {
+    MW_UNUSED(t);
+    rot_keep_ctx_t* c = &s_rot_keep;
+    if (c->done) return;
+    if (--c->left <= 0) { rot_keep_close(0); return; }
+    rot_keep_text(c);
+}
+static void rot_keep_yes_cb(lv_event_t* e) { MW_UNUSED(e); rot_keep_close(1); }
+static void rot_keep_no_cb(lv_event_t* e)  { MW_UNUSED(e); rot_keep_close(0); }
+static void rot_keep_escape(void* user)    { MW_UNUSED(user); rot_keep_close(0); }
+static void rot_keep_cancel(void)          { rot_keep_close(0); }
+
+static void rot_keep_build(void* arg) {
+    rot_keep_ctx_t* c = (rot_keep_ctx_t*)arg;
+    c->done  = false;
+    c->left  = MW_ROT_KEEP_S;
+    mw_ui_page_create(&c->page, TX(XSTR_ROTATION), true);
+    mw_ui_page_set_escape(&c->page, rot_keep_escape, c);
+    mw_ui_modal_set_cancel(rot_keep_cancel);
+
+    c->lbl = mw_ui_label(c->page.body, "", NULL);
+    lv_obj_set_width(c->lbl, lv_pct(100));
+    lv_label_set_long_mode(c->lbl, LV_LABEL_LONG_WRAP);
+    rot_keep_text(c);
+
+    lv_obj_t* f  = mw_ui_page_footer(&c->page);
+    lv_obj_t* bn = mw_ui_button(f, TX(XSTR_ROT_UNDO), rot_keep_no_cb,  NULL);
+    lv_obj_t* by = mw_ui_button(f, TX(XSTR_ROT_KEEP), rot_keep_yes_cb, NULL);
+    lv_obj_set_flex_grow(bn, 1);
+    lv_obj_set_flex_grow(by, 1);
+    mw_ui_focus_add(&c->page, bn);
+    mw_ui_focus_add(&c->page, by);
+    lv_group_focus_obj(by);
+    c->timer = lv_timer_create(rot_keep_tick, 1000, c);
+}
+
+// Applies `want` and asks to keep it. True when the user kept it; on any
+// other outcome the rotation is back at `cur`.
+static bool rotation_try(uint8_t cur, uint8_t want) {
+    if (mw_ui_set_rotation(want) != MW_OK) {
+        mw_ui_set_rotation(cur);
+        return false;
+    }
+    memset(&s_rot_keep, 0, sizeof(s_rot_keep));
+    const bool keep = (mw_ui_modal_call(rot_keep_build, &s_rot_keep) == 1);
+    if (!keep) mw_ui_set_rotation(cur);
+    MW_LOGI("settings", "rotation +%d %s", (int)want, keep ? "kept" : "undone");
+    return keep;
 }
 
 // ---------------------------------------------------------------------------
@@ -1229,6 +1314,22 @@ void mw_screen_settings_run(void) {
         case SET_BRIGHT:
             if (brightness_dialog(&s_set.s.brightness)) dirty = true;
             break;
+
+        case SET_ROTATE: {
+            char        labels[4][16];
+            const char* items[4];
+            for (int i = 0; i < 4; i++) {
+                snprintf(labels[i], sizeof(labels[i]), TX(XSTR_ROT_DEG), 90 * i);
+                items[i] = labels[i];
+            }
+            const uint8_t cur = (uint8_t)(s_set.s.rotation & 3);
+            const int i = mw_ui_choose(TX(XSTR_ROTATION), items, 4, (int)cur);
+            if (i >= 0 && (uint8_t)i != cur && rotation_try(cur, (uint8_t)i)) {
+                s_set.s.rotation = (uint8_t)i;
+                dirty = true;
+            }
+            break;
+        }
 
         case SET_AUTOLOCK: {
             static const uint16_t mins[] = { 0, 1, 2, 5, 10, 30 };

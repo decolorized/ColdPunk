@@ -31,6 +31,13 @@ typedef enum {
     MW_SCREEN_MESSAGE
 } mw_screen_id_t;
 
+// 0.3.11: screen rotation, quarter turns on top of the board's own
+// (mw_settings_t::rotation). Applied at once, from any task; the next page
+// that opens is laid out for the new frame. False / MW_ERR_NOT_SUPPORTED on
+// the monochrome OLEDs.
+bool     mw_ui_rotation_supported(void);
+mw_err_t mw_ui_set_rotation(uint8_t quarter_turns);
+
 mw_err_t mw_ui_init(void);
 void     mw_ui_tick(void);                 // call from the LVGL task loop
 void     mw_ui_show(mw_screen_id_t id);

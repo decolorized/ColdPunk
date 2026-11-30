@@ -135,6 +135,14 @@ static uint16_t s_log_w = 0, s_log_h = 0;
 uint16_t mw_display_width(void)  { return s_log_w ? s_log_w : (uint16_t)MW_DISPLAY_EXPECT_W; }
 uint16_t mw_display_height(void) { return s_log_h ? s_log_h : (uint16_t)MW_DISPLAY_EXPECT_H; }
 
+// 0.3.11: rotation chosen in Settings, quarter turns on top of
+// DISPLAY_ROTATION.  The driver runs at (DISPLAY_ROTATION + s_user_rot) & 3.
+static uint8_t s_user_rot = 0;
+static inline uint8_t eff_rotation(void)
+{
+    return (uint8_t)((DISPLAY_ROTATION + s_user_rot) & 3);
+}
+
 #if MW_DISPLAY_RGB_PANEL
 static Arduino_ESP32RGBPanel* s_panel = nullptr;
 static Arduino_RGB_Display*   s_rgb   = nullptr;
@@ -147,6 +155,8 @@ static Arduino_Canvas* s_canvas    = nullptr;
 #endif
 
 Arduino_GFX* mw_display_gfx(void) { return s_gfx; }
+
+static void read_logical_size(void);
 
 static bool mw_gfx_build(void)
 {
@@ -177,7 +187,7 @@ static bool mw_gfx_build(void)
     // controller-) specific.  Set it in board_config.h if the glass differs.
     s_rgb = new Arduino_RGB_Display(
         DISPLAY_WIDTH, DISPLAY_HEIGHT, s_panel,
-        DISPLAY_ROTATION, true /* auto_flush */,
+        eff_rotation(), true /* auto_flush */,
         s_bus, TFT_RST, LCD_ST7701_INIT_OPS, LCD_ST7701_INIT_OPS_LEN);
     s_gfx = s_rgb;
     return s_gfx != nullptr;
@@ -199,7 +209,7 @@ static bool mw_gfx_build(void)
                                         sizeof(LCD_AXS15231B_INIT_OPS));
     if (!s_panel_gfx) return false;
     s_canvas = new Arduino_Canvas(DISPLAY_WIDTH, DISPLAY_HEIGHT, s_panel_gfx,
-                                  0, 0, DISPLAY_ROTATION);
+                                  0, 0, eff_rotation());
     s_gfx = s_canvas;
     return s_gfx != nullptr;
 
@@ -219,16 +229,16 @@ static bool mw_gfx_build(void)
     if (!s_bus) return false;
 
 #if   DISPLAY_DRIVER == DISPLAY_ILI9341
-    s_gfx = new Arduino_ILI9341(s_bus, TFT_RST, DISPLAY_ROTATION,
+    s_gfx = new Arduino_ILI9341(s_bus, TFT_RST, eff_rotation(),
                                 DISPLAY_IPS ? true : false);
 #elif DISPLAY_DRIVER == DISPLAY_ST7789
     // The 240x240 and 240x320 ST7789 modules differ only in the RAM offsets,
     // which board_config.h supplies as ST7789_COL_OFFSET / ST7789_ROW_OFFSET.
-    s_gfx = new Arduino_ST7789(s_bus, TFT_RST, DISPLAY_ROTATION,
+    s_gfx = new Arduino_ST7789(s_bus, TFT_RST, eff_rotation(),
                                DISPLAY_IPS ? true : false,
                                DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                ST7789_COL_OFFSET, ST7789_ROW_OFFSET,
-                               ST7789_COL_OFFSET, ST7789_ROW_OFFSET);
+                               ST7789_COL_OFFSET2, ST7789_ROW_OFFSET2);
 #elif DISPLAY_DRIVER == DISPLAY_ST7735S
     // 128x160 ST7735S over SPI.  Same bus and pixel format as the ST7789,
     // different init table and RAM offsets.  Arduino_GFX's Arduino_ST7735
@@ -236,19 +246,19 @@ static bool mw_gfx_build(void)
     // as Arduino_ST7789, so no glue code is needed beyond the board-level
     // offsets.  ST7735S glass is normally not IPS, so DISPLAY_IPS should be
     // 0 in board_config.h; flip it to 1 if colours come out inverted.
-    s_gfx = new Arduino_ST7735(s_bus, TFT_RST, DISPLAY_ROTATION,
+    s_gfx = new Arduino_ST7735(s_bus, TFT_RST, eff_rotation(),
                                DISPLAY_IPS ? true : false,
                                DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                ST7735S_COL_OFFSET, ST7735S_ROW_OFFSET,
-                               ST7735S_COL_OFFSET, ST7735S_ROW_OFFSET);
+                               ST7735S_COL_OFFSET2, ST7735S_ROW_OFFSET2);
 #elif DISPLAY_DRIVER == DISPLAY_GC9A01
-    s_gfx = new Arduino_GC9A01(s_bus, TFT_RST, DISPLAY_ROTATION,
+    s_gfx = new Arduino_GC9A01(s_bus, TFT_RST, eff_rotation(),
                                DISPLAY_IPS ? true : false);
 #elif DISPLAY_DRIVER == DISPLAY_ILI9488
     // Over SPI the ILI9488 cannot do 16 bpp pixel data, only 18 bpp; the
     // _18bit class does the RGB565 -> RGB666 expansion on the fly.  The plain
     // Arduino_ILI9488 class is for the 8/16-bit parallel wiring.
-    s_gfx = new Arduino_ILI9488_18bit(s_bus, TFT_RST, DISPLAY_ROTATION,
+    s_gfx = new Arduino_ILI9488_18bit(s_bus, TFT_RST, eff_rotation(),
                                       DISPLAY_IPS ? true : false);
 #else
 #error "DISPLAY_DRIVER is not one of the TZ 2.3 panels"
@@ -278,7 +288,21 @@ mw_err_t mw_display_init(void)
 
     if (!mw_gfx_build()) return MW_ERR_MEMORY;
     if (!s_gfx->begin((int32_t)DISPLAY_SPI_HZ)) return MW_ERR_IO;
+    // begin() of some drivers resets the rotation to the constructor's;
+    // set it once more so a rotation chosen before init holds.
+    s_gfx->setRotation(eff_rotation());
+    read_logical_size();
 
+    s_gfx->fillScreen(0x0000);          // dark theme (TZ 4.1) from frame one
+#if MW_DISPLAY_CANVAS
+    s_canvas->flush();
+#endif
+    return MW_OK;
+}
+
+// The logical frame for the current rotation, as the driver reports it.
+static void read_logical_size(void)
+{
     // The logical frame is whatever the driver now says it is: some drivers
     // swap width/height for an odd rotation, some leave the RAM window as it
     // is.  LVGL gets exactly this size (via mw_hal_caps()), so the frame the
@@ -290,18 +314,31 @@ mw_err_t mw_display_init(void)
         s_log_w = (uint16_t)gw;
         s_log_h = (uint16_t)gh;
     } else {
-        s_log_w = (uint16_t)MW_DISPLAY_EXPECT_W;
-        s_log_h = (uint16_t)MW_DISPLAY_EXPECT_H;
+        const bool odd = (eff_rotation() & 1) != 0;
+        s_log_w = (uint16_t)(odd ? DISPLAY_HEIGHT : DISPLAY_WIDTH);
+        s_log_h = (uint16_t)(odd ? DISPLAY_WIDTH : DISPLAY_HEIGHT);
         MW_LOGE("display", "driver reports %dx%d for a %dx%d panel - using %ux%u",
                 (int)gw, (int)gh, (int)DISPLAY_WIDTH, (int)DISPLAY_HEIGHT,
                 (unsigned)s_log_w, (unsigned)s_log_h);
     }
-    MW_LOGI("display", "panel %dx%d rot %d -> logical %ux%u%s",
+    MW_LOGI("display", "panel %dx%d rot %d (+%d) -> logical %ux%u",
             (int)DISPLAY_WIDTH, (int)DISPLAY_HEIGHT, (int)DISPLAY_ROTATION,
-            (unsigned)s_log_w, (unsigned)s_log_h,
-            (s_log_w == MW_DISPLAY_EXPECT_W) ? "" : " (driver keeps the axes)");
+            (int)s_user_rot, (unsigned)s_log_w, (unsigned)s_log_h);
+}
 
-    s_gfx->fillScreen(0x0000);          // dark theme (TZ 4.1) from frame one
+bool    mw_display_rotation_supported(void) { return true; }
+uint8_t mw_display_rotation(void)           { return s_user_rot; }
+
+mw_err_t mw_display_set_rotation(uint8_t quarter_turns)
+{
+    quarter_turns &= 3;
+    if (quarter_turns == s_user_rot) return MW_OK;
+    s_user_rot = quarter_turns;
+    if (!s_gfx) return MW_OK;           // applied by mw_display_init()
+    s_gfx->setRotation(eff_rotation());
+    read_logical_size();
+    // Whatever was drawn in the old orientation is garbage now.
+    s_gfx->fillScreen(0x0000);
 #if MW_DISPLAY_CANVAS
     s_canvas->flush();
 #endif
@@ -372,6 +409,11 @@ void mw_display_wait_dma(void)
 #endif
 uint16_t mw_display_width(void)  { return (uint16_t)DISPLAY_WIDTH; }
 uint16_t mw_display_height(void) { return (uint16_t)DISPLAY_HEIGHT; }
+// 0.3.11: no rotation on the 128x64 OLED - a 64x128 portrait has no room
+// for the UI, and the page writer works in panel order.
+bool     mw_display_rotation_supported(void) { return false; }
+uint8_t  mw_display_rotation(void)           { return 0; }
+mw_err_t mw_display_set_rotation(uint8_t q)  { return (q & 3) ? MW_ERR_NOT_SUPPORTED : MW_OK; }
 
 #define MW_OLED_PAGES   (DISPLAY_HEIGHT / 8)          // 8
 #define MW_OLED_FB_SIZE (DISPLAY_WIDTH * MW_OLED_PAGES)

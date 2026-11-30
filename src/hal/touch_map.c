@@ -40,6 +40,31 @@ void mw_touch_map_point(const mw_touch_geom_t* g, int32_t rx, int32_t ry,
     *y = clamp_u16(ly, mw_touch_logical_h(g));
 }
 
+void mw_touch_turn_point(uint8_t q, uint16_t w, uint16_t h,
+                         uint16_t x, uint16_t y, uint16_t* ox, uint16_t* oy)
+{
+    const int32_t W = w, H = h;
+    int32_t lx, ly;
+    switch (q & 3) {
+    case 1:  lx = y;         ly = W - 1 - x; break;
+    case 2:  lx = W - 1 - x; ly = H - 1 - y; break;
+    case 3:  lx = H - 1 - y; ly = x;         break;
+    default: lx = x;         ly = y;         break;
+    }
+    const bool odd = (q & 1) != 0;
+    *ox = clamp_u16(lx, odd ? h : w);
+    *oy = clamp_u16(ly, odd ? w : h);
+}
+
+void mw_touch_unturn_point(uint8_t q, uint16_t w, uint16_t h,
+                           uint16_t x, uint16_t y, uint16_t* ox, uint16_t* oy)
+{
+    // The inverse of q turns is 4 - q turns of the turned screen.
+    const bool odd = (q & 1) != 0;
+    mw_touch_turn_point((uint8_t)((4u - (q & 3u)) & 3u), odd ? h : w, odd ? w : h,
+                        x, y, ox, oy);
+}
+
 static void cal_eval(const int32_t c[6], int32_t u, int32_t v,
                      int64_t* fx, int64_t* fy)
 {

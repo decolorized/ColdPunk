@@ -712,6 +712,67 @@ void mw_ui_show(mw_screen_id_t id) {
 mw_screen_id_t mw_ui_current(void) { return s_current; }
 
 // ---------------------------------------------------------------------------
+// Screen rotation (0.3.11). Settings stores quarter turns on top of the
+// board's DISPLAY_ROTATION; the shell applies them at boot right after the
+// settings are read, the Settings page when the user picks another one.
+// Everything that depends on the frame follows: the driver (MADCTL or the
+// canvas), the touch map, mw_hal_caps(), the LVGL resolution, the theme
+// metrics (fonts and row heights come from the short side, the keyboard from
+// the width) and the root background. Pages are rebuilt by whoever opens
+// them next, which in Settings is the very next step.
+// ---------------------------------------------------------------------------
+bool mw_ui_rotation_supported(void) {
+#if LVGL_VERSION_MAJOR >= 9
+    return mw_display_rotation_supported();
+#else
+    return false;
+#endif
+}
+
+typedef struct { uint8_t q; mw_err_t res; } rotation_req_t;
+
+static void rotation_job(void* arg) {
+    rotation_req_t* r = (rotation_req_t*)arg;
+#if LVGL_VERSION_MAJOR >= 9
+    const uint8_t q = r->q;
+    r->res = mw_display_set_rotation(q);
+    if (r->res != MW_OK || !s_disp) return;
+    mw_touch_set_rotation(q);
+    mw_hal_caps_refresh();
+    const mw_hal_caps_t* caps = mw_hal_caps();
+    MW_LOGI("ui", "rotation +%d -> %ux%u", (int)q,
+            (unsigned)caps->width, (unsigned)caps->height);
+    lv_display_set_resolution(s_disp, (int32_t)caps->width, (int32_t)caps->height);
+    mw_theme_init(s_disp);
+    // The root background is laid out for the old frame: build it again.
+    if (s_root) {
+        lv_obj_clean(s_root);
+        if (s_current == MW_SCREEN_MAIN_MENU) mw_screen_main_build(s_root);
+        else                                  mw_screen_boot_build(s_root);
+    }
+    lv_obj_invalidate(lv_screen_active());
+#else
+    r->res = MW_ERR_NOT_SUPPORTED;
+#endif
+}
+
+mw_err_t mw_ui_set_rotation(uint8_t quarter_turns) {
+    quarter_turns &= 3;
+    if (!mw_ui_rotation_supported())
+        return quarter_turns ? MW_ERR_NOT_SUPPORTED : MW_OK;
+    if (quarter_turns == mw_display_rotation()) return MW_OK;
+    if (!s_inited) {
+        // Before mw_ui_init(): the display init / LVGL take it from here.
+        mw_err_t e = mw_display_set_rotation(quarter_turns);
+        if (e == MW_OK) { mw_touch_set_rotation(quarter_turns); mw_hal_caps_refresh(); }
+        return e;
+    }
+    rotation_req_t r = { quarter_turns, MW_OK };
+    mw_ui_sync_call(rotation_job, &r);
+    return r.res;
+}
+
+// ---------------------------------------------------------------------------
 // Autolock (task 3): the UI task calls mw_ui_autolock_tick() once a second.
 // When the shell has armed it (device unlocked) and nothing touched the
 // screen or the buttons for the configured time, the lock is requested and

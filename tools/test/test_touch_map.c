@@ -210,6 +210,37 @@ MW_TEST(test_calibration_tag)
     CHECK(mw_touch_cal_tag_ok(t, 0, 480, 480));
 }
 
+// 0.3.11: the Settings rotation turns the mapped point. Turning by q on top
+// of the board's rotation b must land where the map at rotation b+q puts
+// the same raw point (that is what the display does), and unturn undoes it.
+MW_TEST(test_settings_rotation)
+{
+    const uint16_t sizes[3][2] = { { 240, 320 }, { 320, 480 }, { 480, 480 } };
+    for (int k = 0; k < 3; ++k) {
+        const uint16_t W0 = sizes[k][0], H0 = sizes[k][1];
+        for (int b = 0; b < 4; ++b) {
+            for (int q = 0; q < 4; ++q) {
+                mw_touch_geom_t gb = { W0, H0, (uint8_t)b, false, false, false };
+                mw_touch_geom_t gq = { W0, H0, (uint8_t)((b + q) & 3), false, false, false };
+                const uint16_t bw = mw_touch_logical_w(&gb), bh = mw_touch_logical_h(&gb);
+                const int32_t pts[4][2] = { { 0, 0 }, { 17, 5 },
+                                            { W0 - 1, H0 - 1 }, { W0 / 3, H0 / 2 } };
+                for (int i = 0; i < 4; ++i) {
+                    uint16_t x, y, tx, ty, ex, ey, ux, uy;
+                    mw_touch_map_point(&gb, pts[i][0], pts[i][1], &x, &y);
+                    mw_touch_turn_point((uint8_t)q, bw, bh, x, y, &tx, &ty);
+                    mw_touch_map_point(&gq, pts[i][0], pts[i][1], &ex, &ey);
+                    CHECK_EQ_INT(tx, ex);
+                    CHECK_EQ_INT(ty, ey);
+                    mw_touch_unturn_point((uint8_t)q, bw, bh, tx, ty, &ux, &uy);
+                    CHECK_EQ_INT(ux, x);
+                    CHECK_EQ_INT(uy, y);
+                }
+            }
+        }
+    }
+}
+
 int main(void)
 {
     RUN_TEST(test_rotations_round_trip);
@@ -219,5 +250,6 @@ int main(void)
     RUN_TEST(test_clamp);
     RUN_TEST(test_calibration_solve_and_check);
     RUN_TEST(test_calibration_tag);
+    RUN_TEST(test_settings_rotation);
     return mw_test_summary();
 }

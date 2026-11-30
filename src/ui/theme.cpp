@@ -353,6 +353,20 @@ static void build_styles(void) {
 // ---------------------------------------------------------------------------
 void mw_theme_init(mw_lv_disp_t* disp) {
     const mw_hal_caps_t* caps = mw_hal_caps();
+    if (s_ready) {
+        // 0.3.11: called again after a screen rotation. lv_style_init() on a
+        // style that has properties would leak them: reset first. Objects
+        // keep pointing at the same lv_style_t, so they pick up the new
+        // values after lv_obj_report_style_change() below.
+        lv_style_t* const all[] = {
+            &s_st_page, &s_st_card, &s_st_title, &s_st_dim, &s_st_mono,
+            &s_st_key, &s_st_key_dead, &s_st_focus, &s_st_pressed,
+            &s_st_seed_current
+        };
+        for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
+            lv_style_reset(all[i]);
+    }
+    const bool again = s_ready;
     build_palette(caps->monochrome);
     build_metrics(caps);
     build_styles();
@@ -365,6 +379,7 @@ void mw_theme_init(mw_lv_disp_t* disp) {
 #else
     MW_UNUSED(disp);
 #endif
+    if (again) lv_obj_report_style_change(NULL);
 }
 
 const mw_metrics_t* mw_metrics(void) { return &s_m; }

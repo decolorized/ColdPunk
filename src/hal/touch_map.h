@@ -42,6 +42,16 @@ uint16_t mw_touch_logical_h(const mw_touch_geom_t* g);
 void mw_touch_map_point(const mw_touch_geom_t* g, int32_t rx, int32_t ry,
                         uint16_t* x, uint16_t* y);
 
+// 0.3.11: Settings rotation on top of the mapped point.  A point (x, y) of
+// a w x h logical screen turned by q quarter turns, the same way the display
+// turns (rotation q of the table above, with w x h as W0 x H0).  For odd q
+// the result is on an h x w screen.  unturn is the inverse: (x, y) on the
+// turned screen back to the w x h one.
+void mw_touch_turn_point(uint8_t q, uint16_t w, uint16_t h,
+                         uint16_t x, uint16_t y, uint16_t* ox, uint16_t* oy);
+void mw_touch_unturn_point(uint8_t q, uint16_t w, uint16_t h,
+                           uint16_t x, uint16_t y, uint16_t* ox, uint16_t* oy);
+
 // Affine calibration, Q16.16: x = (c0*u + c1*v + c2) >> 16, y likewise.
 // Result is clamped to w x h.
 void mw_touch_cal_apply(const int32_t c[6], int32_t u, int32_t v,

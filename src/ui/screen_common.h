@@ -252,6 +252,8 @@ typedef enum {
     // One firmware slot: the update over the running one (2026-11-29)
     XSTR_FWU_INPLACE_GO, XSTR_FWU_INPLACE_LAST, XSTR_FWU_INPLACE_READ,
     XSTR_FWU_INPLACE_WRITING, XSTR_FWU_INPLACE_NOMEM, XSTR_FWU_INPLACE_BATT,
+    // Screen rotation in Settings (0.3.11)
+    XSTR_ROTATION, XSTR_ROT_DEG, XSTR_ROT_KEEP_Q, XSTR_ROT_KEEP, XSTR_ROT_UNDO,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -315,6 +317,7 @@ lv_group_t* mw_ui_group_current(void);
 const mw_settings_t* mw_ui_settings(void);
 void                 mw_ui_settings_reload(void);
 mw_err_t             mw_ui_settings_store(const mw_settings_t* s);
+// 0.3.11: mw_ui_rotation_supported / mw_ui_set_rotation are in ui.h.
 
 // ===========================================================================
 //  Per-screen focus memory

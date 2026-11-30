@@ -411,6 +411,15 @@
 #ifndef ST7789_ROW_OFFSET
 #define ST7789_ROW_OFFSET 0
 #endif
+// 0.3.11: offsets for rotations 2 and 3 (Arduino_GFX col/row_offset2).  The
+// Settings rotation reaches them, so a 240x240 module on a 240x320 RAM may
+// need ST7789_ROW_OFFSET2 80 (the picture is shifted by 80 rows at 180/270).
+#ifndef ST7789_COL_OFFSET2
+#define ST7789_COL_OFFSET2 ST7789_COL_OFFSET
+#endif
+#ifndef ST7789_ROW_OFFSET2
+#define ST7789_ROW_OFFSET2 ST7789_ROW_OFFSET
+#endif
 
 // ST7735S RAM offsets.  Panels vary: some map the 128x160 visible area at
 // column 0 / row 0, others at 0/32 or 2/1 depending on the module.  Boards
@@ -418,8 +427,14 @@
 #ifndef ST7735S_COL_OFFSET
 #define ST7735S_COL_OFFSET 0
 #endif
+#ifndef ST7735S_COL_OFFSET2
+#define ST7735S_COL_OFFSET2 ST7735S_COL_OFFSET
+#endif
 #ifndef ST7735S_ROW_OFFSET
 #define ST7735S_ROW_OFFSET 0
+#endif
+#ifndef ST7735S_ROW_OFFSET2
+#define ST7735S_ROW_OFFSET2 ST7735S_ROW_OFFSET
 #endif
 
 
@@ -505,6 +520,19 @@ void     mw_buttons_poll(void);
 // above the HAL takes the size from mw_hal_caps(), which is filled from here.
 uint16_t mw_display_width(void);
 uint16_t mw_display_height(void);
+// 0.3.11: screen rotation from Settings, in quarter turns on top of the
+// board's DISPLAY_ROTATION.  Set before mw_display_init() it is used by the
+// init; after it the driver turns at once, the panel is cleared and
+// mw_display_width/height() report the new logical size.  Whoever calls it
+// after init owns the rest: LVGL resolution, touch map, theme (lvgl_port.cpp
+// mw_ui_set_rotation does all of it).  Mono OLEDs: not supported, only 0.
+bool     mw_display_rotation_supported(void);
+uint8_t  mw_display_rotation(void);
+mw_err_t mw_display_set_rotation(uint8_t quarter_turns);
+// Touch map for that rotation (touch.cpp; a no-op without touch).
+void     mw_touch_set_rotation(uint8_t quarter_turns);
+// Re-reads the logical size into mw_hal_caps() after a rotation.
+void     mw_hal_caps_refresh(void);
 // Fills the whole panel with one RGB565 colour without allocating a frame.
 void     mw_display_fill(uint16_t rgb565);
 // 1 when the panel is monochrome and mw_display_blit() thresholds to 1 bpp.

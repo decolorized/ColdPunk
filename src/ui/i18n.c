@@ -714,6 +714,11 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_FWU_INPLACE_WRITING] = "ИДЕТ ЗАПИСЬ.\nНЕ ВЫКЛЮЧАЙТЕ ПИТАНИЕ.\nЭкран не меняется до\nперезапуска (около\nминуты).",
     [XSTR_FWU_INPLACE_NOMEM] = "Не хватило памяти\n(PSRAM) для копии\nпрошивки. Ничего не\nзаписано.",
     [XSTR_FWU_INPLACE_BATT] = "Заряд %d%%: для записи\nповерх прошивки нужно\nне меньше 50%% или USB.",
+    [XSTR_ROTATION] = "Поворот экрана",
+    [XSTR_ROT_DEG] = "%d град.",
+    [XSTR_ROT_KEEP_Q] = "Оставить так?\nБез ответа вернётся\nпрежний через %d с.",
+    [XSTR_ROT_KEEP] = "Оставить",
+    [XSTR_ROT_UNDO] = "Вернуть",
 };
 
 static const char* const X_EN[XSTR_COUNT] = {
@@ -1262,6 +1267,11 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_FWU_INPLACE_WRITING] = "WRITING.\nDO NOT CUT THE POWER.\nThe screen stays like\nthis until the restart\n(about a minute).",
     [XSTR_FWU_INPLACE_NOMEM] = "Not enough memory (PSRAM)\nfor the firmware copy.\nNothing was written.",
     [XSTR_FWU_INPLACE_BATT] = "Battery %d%%: writing\nover the firmware needs\nat least 50%% or USB.",
+    [XSTR_ROTATION] = "Screen rotation",
+    [XSTR_ROT_DEG] = "%d deg",
+    [XSTR_ROT_KEEP_Q] = "Keep it like this?\nWithout an answer the\nold one returns in %d s.",
+    [XSTR_ROT_KEEP] = "Keep",
+    [XSTR_ROT_UNDO] = "Undo",
 };
 
 /* ------------------------------------------------------------------ */

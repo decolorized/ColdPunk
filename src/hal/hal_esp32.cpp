@@ -201,7 +201,7 @@ static void caps_fill(void)
     // display_drivers.h), the expected value before that.
     s_caps.width       = mw_display_width();
     s_caps.height      = mw_display_height();
-    s_caps.rotation    = DISPLAY_ROTATION;
+    s_caps.rotation    = (uint8_t)((DISPLAY_ROTATION + mw_display_rotation()) & 3);
     s_caps.monochrome  = MW_DISPLAY_MONO ? true : false;
     s_caps.has_touch   = (HAS_TOUCH && TOUCH_DRIVER != TOUCH_NONE);
     s_caps.has_buttons = (HAS_BUTTONS != 0);
@@ -214,6 +214,12 @@ static void caps_fill(void)
     s_caps.psram_size_mb = (uint32_t)(ESP.getPsramSize() / (1024u * 1024u));
     s_caps.board_name  = BOARD_NAME;
     s_caps_ready = true;
+}
+
+void mw_hal_caps_refresh(void)
+{
+    s_caps_ready = false;
+    caps_fill();
 }
 
 const mw_hal_caps_t* mw_hal_caps(void)

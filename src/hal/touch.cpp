@@ -40,6 +40,7 @@ bool     mw_touch_read(mw_touch_state_t* out)
 }
 mw_err_t mw_touch_calibrate(int32_t coeffs[6]) { (void)coeffs;
                                                  return MW_ERR_NOT_SUPPORTED; }
+void     mw_touch_set_rotation(uint8_t quarter_turns) { (void)quarter_turns; }
 
 #else   // ================= a touch panel is fitted =========================
 
@@ -54,8 +55,12 @@ mw_err_t mw_touch_calibrate(int32_t coeffs[6]) { (void)coeffs;
 static int32_t s_cal[6];
 static bool    s_ready = false;
 
+// 0.3.11: Settings rotation (quarter turns on top of DISPLAY_ROTATION).
+static uint8_t s_user_rot = 0;
+
 #if TOUCH_DRIVER != TOUCH_XPT2046
-static const mw_touch_geom_t s_geom = {
+// Not const since 0.3.11: .rotation follows the Settings rotation.
+static mw_touch_geom_t s_geom = {
     (uint16_t)TOUCH_NATIVE_W, (uint16_t)TOUCH_NATIVE_H,
     (uint8_t)(DISPLAY_ROTATION & 3),
     TOUCH_SWAP_XY != 0, TOUCH_MIRROR_X != 0, TOUCH_MIRROR_Y != 0
@@ -81,6 +86,30 @@ static const char* driver_name(void)
 #endif
 }
 
+// Logical size at the board's own rotation (Settings rotation 0).  The
+// XPT2046 calibration is taken and stored in this frame, so it survives a
+// change of the Settings rotation.
+#if TOUCH_DRIVER == TOUCH_XPT2046
+static uint16_t base_w(void)
+{
+    return (s_user_rot & 1) ? mw_display_height() : mw_display_width();
+}
+static uint16_t base_h(void)
+{
+    return (s_user_rot & 1) ? mw_display_width() : mw_display_height();
+}
+#endif
+
+void mw_touch_set_rotation(uint8_t quarter_turns)
+{
+    s_user_rot = (uint8_t)(quarter_turns & 3);
+#if TOUCH_DRIVER != TOUCH_XPT2046
+    // Same composition as the display: rotation (DISPLAY_ROTATION + q) of
+    // the glass is rotation q on top of rotation DISPLAY_ROTATION.
+    s_geom.rotation = (uint8_t)((DISPLAY_ROTATION + s_user_rot) & 3);
+#endif
+}
+
 // --------------------------------------------------------------------------
 // Default (uncalibrated) map of the resistive XPT2046
 // --------------------------------------------------------------------------
@@ -91,8 +120,8 @@ static void cal_defaults(void)
 #if TOUCH_DRIVER == TOUCH_XPT2046
     const int32_t raw_lo = 200, raw_hi = 3900;
     const int32_t span   = raw_hi - raw_lo;
-    int32_t sx = (int32_t)(((int64_t)mw_display_width()  * MW_Q16) / span);
-    int32_t sy = (int32_t)(((int64_t)mw_display_height() * MW_Q16) / span);
+    int32_t sx = (int32_t)(((int64_t)base_w() * MW_Q16) / span);
+    int32_t sy = (int32_t)(((int64_t)base_h() * MW_Q16) / span);
 #if TOUCH_SWAP_XY
     s_cal[0] = 0;  s_cal[1] = sx; s_cal[2] = -sx * raw_lo;
     s_cal[3] = sy; s_cal[4] = 0;  s_cal[5] = -sy * raw_lo;
@@ -110,7 +139,10 @@ static void cal_defaults(void)
 static void to_screen(int32_t u, int32_t v, uint16_t* x, uint16_t* y)
 {
 #if TOUCH_DRIVER == TOUCH_XPT2046
-    mw_touch_cal_apply(s_cal, u, v, mw_display_width(), mw_display_height(), x, y);
+    // Calibration -> board frame, then the Settings rotation.
+    uint16_t bx, by;
+    mw_touch_cal_apply(s_cal, u, v, base_w(), base_h(), &bx, &by);
+    mw_touch_turn_point(s_user_rot, base_w(), base_h(), bx, by, x, y);
 #else
     mw_touch_map_point(&s_geom, u, v, x, y);
 #endif
@@ -393,7 +425,7 @@ mw_err_t mw_touch_init(void)
     if (mw_settings_load(&st) == MW_OK && st.touch_calibrated) {
 #if TOUCH_DRIVER == TOUCH_XPT2046
         if (mw_touch_cal_tag_ok(st.touch_cal_tag, DISPLAY_ROTATION & 3,
-                                mw_display_width(), mw_display_height())) {
+                                base_w(), base_h())) {
             memcpy(s_cal, st.touch_calib, sizeof(s_cal));
             cal = "loaded";
         } else {
@@ -577,9 +609,19 @@ mw_err_t mw_touch_calibrate(int32_t coeffs[6])
     }
     mw_display_fill(0x0000);
 
+    // The targets were drawn on the turned screen; the matrix maps raw
+    // counts to the board frame (Settings rotation 0), so it stays valid
+    // when the rotation changes.
+    int32_t bxs[4], bys[4];
+    for (int i = 0; i < 4; ++i) {
+        uint16_t bx, by;
+        mw_touch_unturn_point(s_user_rot, base_w(), base_h(),
+                              (uint16_t)tx[i], (uint16_t)ty[i], &bx, &by);
+        bxs[i] = bx; bys[i] = by;
+    }
     int32_t c[6];
-    if (mw_touch_cal_solve(u, v, tx, ty, c) != 0) return MW_ERR_RANGE;
-    const int32_t err = mw_touch_cal_error(c, u[3], v[3], tx[3], ty[3]);
+    if (mw_touch_cal_solve(u, v, bxs, bys, c) != 0) return MW_ERR_RANGE;
+    const int32_t err = mw_touch_cal_error(c, u[3], v[3], bxs[3], bys[3]);
     if (err > MW_TOUCH_CAL_MAX_ERR_PX) {
         MW_LOGE("touch", "calibration rejected: check point off by %d px", (int)err);
         return MW_ERR_RANGE;
@@ -594,7 +636,7 @@ mw_err_t mw_touch_calibrate(int32_t coeffs[6])
     memcpy(st.touch_calib, s_cal, sizeof(st.touch_calib));
     st.touch_calibrated = true;
     mw_touch_cal_tag_make(st.touch_cal_tag, DISPLAY_ROTATION & 3,
-                          mw_display_width(), mw_display_height());
+                          base_w(), base_h());
     return mw_settings_save(&st);
 }
 
