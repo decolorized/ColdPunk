@@ -5,6 +5,7 @@
 
 #include "test_framework.h"
 #include "ui/logo_raster.h"
+#include "ui/img_monero.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,11 +32,12 @@ static uint8_t al(const uint8_t* b, int n, int x, int y)
 
 #define ORANGE 0xFB20      // #FF6600 in RGB565
 #define GREY   0x4A69      // #4C4C4C in RGB565
+#define WHITE  0xFFFF
 
 MW_TEST(test_sizes)
 {
     CHECK_EQ_INT(mw_logo_pixel_bytes(96), 96 * 96 * 3);
-    CHECK_EQ_INT(mw_logo_raster_bytes(96), 96 * 96 * 3 + 96 * 2);
+    CHECK_EQ_INT(mw_logo_raster_bytes(96), 96 * 96 * 3 + 96 * 2 * MW_LOGO_SHAPES);
     CHECK_EQ_INT(mw_logo_raster(NULL, 96), -1);
     uint8_t one[16];
     CHECK_EQ_INT(mw_logo_raster(one, 4), -1);
@@ -59,8 +61,10 @@ MW_TEST(test_shape_at_every_size)
         // Bottom band: solid grey.
         CHECK_EQ_INT(al(b, n, n / 2, n * 9 / 10), 255);
         CHECK_EQ_INT(px(b, n, n / 2, n * 9 / 10), GREY);
-        // Inside the left stroke of the "M" (x 45..72 of 256): see-through.
-        CHECK_EQ_INT(al(b, n, n * 58 / 256, n * 150 / 256), 0);
+        // Inside the left stroke of the "M" (x 45..72 of 256): white
+        // (svg2logo.py --backdrop FFFFFF), as in the official symbol.
+        CHECK_EQ_INT(al(b, n, n * 58 / 256, n * 150 / 256), 255);
+        CHECK_EQ_INT(px(b, n, n * 58 / 256, n * 150 / 256), WHITE);
         // The disc edge is anti-aliased: some partial alpha on row n/2.
         int partial = 0;
         for (int x = 0; x < n / 8; ++x) {
@@ -68,6 +72,13 @@ MW_TEST(test_shape_at_every_size)
             if (a > 0 && a < 255) partial++;
         }
         CHECK(partial >= 1);
+        // No visible light halo from the white disc at the rim: rim pixels
+        // of row n/3 (orange part) are pure orange, only their alpha varies.
+        for (int x = 0; x < n / 8; ++x) {
+            if (al(b, n, x, n / 3) == 0) continue;
+            const uint16_t v = px(b, n, x, n / 3);
+            CHECK_EQ_INT(v, ORANGE);
+        }
         free(b);
     }
 }

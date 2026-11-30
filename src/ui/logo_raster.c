@@ -1,9 +1,15 @@
 // Scanline rasteriser for the Monero logo polygons (see logo_raster.h).
 //
-// Per pixel row: for each shape, 4 sub-scanlines cross the polygon edges;
-// even-odd spans add their exact horizontal coverage (1/256 px) to a scratch
-// row (full pixel = 4 * 64 = 256). The shape is then composited "over" what
-// earlier shapes left in that row. Coordinates are fixed point 24.8 px.
+// Per pixel row: every shape gets its own coverage row: 4 sub-scanlines cross
+// the polygon edges and even-odd spans add their exact horizontal coverage
+// (1/256 px; full pixel = 4 * 64 = 256). The shapes are then mixed top-down,
+// each one taking only the coverage the shapes above it have not claimed.
+// That keeps a shape underneath from showing through an edge it shares with
+// a shape above (the white backdrop disc at the orange rim): plain "over"
+// compositing would leave a light seam there. It assumes the shapes above
+// one another do not meet inside one pixel, which holds for this logo (the
+// orange and grey parts are 26/256 of the size apart).
+// Coordinates are fixed point 24.8 px.
 #include "logo_raster.h"
 #include "img_monero.h"
 
@@ -17,7 +23,7 @@ size_t mw_logo_pixel_bytes(int n) {
 }
 
 size_t mw_logo_raster_bytes(int n) {
-    return (n > 0) ? mw_logo_pixel_bytes(n) + (size_t)n * 2u : 0;
+    return (n > 0) ? mw_logo_pixel_bytes(n) + (size_t)n * 2u * MW_LOGO_SHAPES : 0;
 }
 
 // Point k scaled to an n px square, 1/256 px units.
@@ -62,39 +68,36 @@ int mw_logo_raster(uint8_t* buf, int n) {
     if (!buf || n < 8 || n > MW_LOGO_MAX_PX) return -1;
     uint8_t*  colour = buf;                                   // n*n*2
     uint8_t*  alpha  = buf + (size_t)n * n * 2u;              // n*n
-    uint16_t* cov    = (uint16_t*)(void*)(buf + mw_logo_pixel_bytes(n));
+    uint16_t* cov    = (uint16_t*)(void*)(buf + mw_logo_pixel_bytes(n));   // SHAPES rows
     memset(buf, 0, mw_logo_pixel_bytes(n));
 
     for (int row = 0; row < n; ++row) {
+        memset(cov, 0, (size_t)n * 2u * MW_LOGO_SHAPES);
+        for (int si = 0; si < MW_LOGO_SHAPES; ++si) {
+            shape_row(&mw_logo_shapes[si], n, row, cov + (size_t)si * n);
+        }
         uint8_t* crow = colour + (size_t)row * n * 2u;
         uint8_t* arow = alpha + (size_t)row * n;
-        for (int si = 0; si < MW_LOGO_SHAPES; ++si) {
-            const mw_logo_shape_t* s = &mw_logo_shapes[si];
-            memset(cov, 0, (size_t)n * 2u);
-            shape_row(s, n, row, cov);
-            const uint32_t sr = (s->rgb >> 16) & 0xFF, sg = (s->rgb >> 8) & 0xFF, sb = s->rgb & 0xFF;
-            for (int x = 0; x < n; ++x) {
-                uint32_t a = cov[x] >= 256 ? 255u : cov[x];
-                if (!a) continue;
-                uint32_t r = sr, g = sg, b = sb;
-                const uint32_t da = arow[x];
-                uint32_t oa = a;
-                if (da && a < 255) {                 // "over" an earlier shape's edge
-                    const uint16_t v = (uint16_t)(crow[2 * x] | (crow[2 * x + 1] << 8));
-                    const uint32_t dr = ((v >> 11) & 0x1F) * 255 / 31;
-                    const uint32_t dg = ((v >> 5) & 0x3F) * 255 / 63;
-                    const uint32_t db = (v & 0x1F) * 255 / 31;
-                    const uint32_t dw = da * (255 - a) / 255;
-                    oa = a + dw;
-                    r = (sr * a + dr * dw) / oa;
-                    g = (sg * a + dg * dw) / oa;
-                    b = (sb * a + db * dw) / oa;
-                }
-                const uint16_t v = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
-                crow[2 * x]     = (uint8_t)(v & 0xFF);
-                crow[2 * x + 1] = (uint8_t)(v >> 8);
-                arow[x] = (uint8_t)(oa > 255 ? 255 : oa);
+        for (int x = 0; x < n; ++x) {
+            uint32_t used = 0, r = 0, g = 0, b = 0;           // weights of 256
+            for (int si = MW_LOGO_SHAPES - 1; si >= 0 && used < 256; --si) {
+                uint32_t c = cov[(size_t)si * n + x];
+                if (c > 256) c = 256;
+                if (c <= used) continue;
+                uint32_t w = c - used;
+                if (w > 256 - used) w = 256 - used;
+                const uint32_t rgb = mw_logo_shapes[si].rgb;
+                r += ((rgb >> 16) & 0xFF) * w;
+                g += ((rgb >> 8) & 0xFF) * w;
+                b += (rgb & 0xFF) * w;
+                used += w;
             }
+            if (!used) continue;
+            r /= used; g /= used; b /= used;
+            const uint16_t v = (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+            crow[2 * x]     = (uint8_t)(v & 0xFF);
+            crow[2 * x + 1] = (uint8_t)(v >> 8);
+            arow[x] = (uint8_t)(used >= 256 ? 255 : used);
         }
     }
     return 0;

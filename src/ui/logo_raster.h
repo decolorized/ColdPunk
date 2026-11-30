@@ -13,7 +13,7 @@ extern "C" {
 #define MW_LOGO_MAX_PX 512
 
 // Bytes the caller must provide for an n x n logo: the RGB565A8 pixels
-// (n*n*3, what LVGL reads) plus a scratch row of n*2 bytes after them.
+// (n*n*3, what LVGL reads) plus scratch rows (n*2 bytes per shape) after them.
 size_t mw_logo_raster_bytes(int n);
 
 // Size of the pixel data alone (lv_image_dsc_t.data_size).
