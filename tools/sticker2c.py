@@ -12,9 +12,10 @@ by the build scripts from the room in the firmware slot), so only one array
 ever reaches the flash. Prints the sizes.
 
 The colours are mapped into the app theme (dark palette of
-src/ui/theme.cpp) before scaling: brightness is kept, orange areas go to an
-accent ramp (around 0xFF7A1A), everything else to the theme greys (bg ..
-surface .. border .. text_dim .. text). Texture and alpha are unchanged.
+src/ui/theme.cpp) before scaling, by brightness: orange areas go to an
+accent ramp (their median brightness lands on the accent 0xFF7A1A itself),
+everything else to the theme greys (bg .. surface .. border .. text_dim ..
+text, the dark median on surface 0x2A2A32). Texture and alpha are kept.
 --no-theme keeps the picture's own colours. Change THEME_* below together
 with theme.cpp.
 
@@ -46,7 +47,16 @@ THEME_ACCENT = [(0.00, _hex(0x16161B)),
                 (0.65, _hex(0xC85A12)),
                 (0.85, _hex(0xFF7A1A)),  # accent
                 (1.00, _hex(0xFFB27A))]  # pressed accent
-ACCENT_GAIN = 1.6       # orange areas are darker than they look: lift them
+# Where the orange part of the picture lands on THEME_ACCENT: its median
+# brightness on the accent itself (0.85), its darker/lighter 10 % on these.
+# The picture's own orange is much darker (median ~#99450E) than the flat
+# accent of buttons and focus, so it is re-levelled, not just recoloured.
+ACCENT_AT_MEDIAN = 0.85
+ACCENT_AT_P10 = 0.68
+ACCENT_AT_P90 = 0.95
+# Same for the dark part: its median brightness lands on surface (0.25 of
+# THEME_GREY), like the buttons and cards, white stays white.
+GREY_AT_MEDIAN = 0.25
 
 
 def _lerp(a, b, t):
@@ -61,21 +71,46 @@ def _ramp(stops, t):
     return stops[-1][1]
 
 
+def _orangeness(r, g, b):
+    """0..1: how much a pixel belongs to the coloured (orange) part."""
+    _, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
+    return min(1.0, max(0.0, (s * min(1.0, 4 * min(l, 1 - l)) - 0.1) / 0.5))
+
+
+def _lum(r, g, b):
+    return (0.299 * r + 0.587 * g + 0.114 * b) / 255
+
+
 def themed(im):
     """Gradient-map the picture into the theme colours, keeping alpha."""
     im = im.copy()
     px = im.load()
-    for y in range(im.height):
-        for x in range(im.width):
-            r, g, b, a = px[x, y]
-            if a == 0:
-                continue
-            _, l, s = colorsys.rgb_to_hls(r / 255, g / 255, b / 255)
-            lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255
-            # How "coloured" the pixel is: saturated and not near black/white.
-            w = min(1.0, max(0.0, (s * min(1.0, 4 * min(l, 1 - l)) - 0.1) / 0.5))
-            c = _lerp(_ramp(THEME_GREY, lum), _ramp(THEME_ACCENT, lum * ACCENT_GAIN), w)
-            px[x, y] = (int(c[0] + .5), int(c[1] + .5), int(c[2] + .5), a)
+    pts = [(x, y) for y in range(im.height) for x in range(im.width) if px[x, y][3]]
+    ls = sorted(_lum(*px[x, y][:3]) for x, y in pts if _orangeness(*px[x, y][:3]) > 0.5)
+    if ls:
+        p10, med, p90 = ls[len(ls) // 10], ls[len(ls) // 2], ls[len(ls) * 9 // 10]
+    else:
+        p10, med, p90 = 0.3, 0.5, 0.7
+    gs = sorted(l for l in (_lum(*px[x, y][:3]) for x, y in pts
+                            if _orangeness(*px[x, y][:3]) < 0.5) if l < 0.9)
+    gmed = min(0.9, max(0.01, gs[len(gs) // 2])) if gs else GREY_AT_MEDIAN
+
+    def grey_t(lum):
+        if lum <= gmed:
+            return GREY_AT_MEDIAN * lum / gmed
+        return GREY_AT_MEDIAN + (1 - GREY_AT_MEDIAN) * (lum - gmed) / (1 - gmed)
+
+    def accent_t(lum):
+        if lum <= med:
+            return ACCENT_AT_MEDIAN - (ACCENT_AT_MEDIAN - ACCENT_AT_P10) * (med - lum) / max(med - p10, 1e-3)
+        return ACCENT_AT_MEDIAN + (ACCENT_AT_P90 - ACCENT_AT_MEDIAN) * (lum - med) / max(p90 - med, 1e-3)
+
+    for x, y in pts:
+        r, g, b, a = px[x, y]
+        lum = _lum(r, g, b)
+        w = _orangeness(r, g, b)
+        c = _lerp(_ramp(THEME_GREY, grey_t(lum)), _ramp(THEME_ACCENT, accent_t(lum)), w)
+        px[x, y] = (int(c[0] + .5), int(c[1] + .5), int(c[2] + .5), a)
     return im
 
 
