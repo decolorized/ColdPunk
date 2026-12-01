@@ -51,6 +51,7 @@
 #include "../wallet/flash_layout.h"
 #include "../wallet/fw_update.h"
 #include "../wallet/dev_backup.h"
+#include "../wallet/efuse_counter.h"
 #include "../wallet/session.h"
 #include "../crypto/random.h"
 #include "../crypto/memzero.h"
@@ -69,7 +70,8 @@ enum {
     SET_SPACE, SET_FW_SD, SET_ROTATE, SET_LOGO,
     SET_WIPE_PW,                                       // 0.3.22
     SET_WIPE_LIMIT,                                    // 0.3.22
-    SET_BACKUP                                         // 0.3.27
+    SET_BACKUP,                                        // 0.3.27
+    SET_EFC                                            // 0.3.28
 };
 
 // 0.3.20: the logos of the progress page, in the order Settings lists them.
@@ -96,6 +98,11 @@ static bool s_flash_locked;
 static bool s_boot_only;
 // 2026-11: the old single-slot partition table can be updated here.
 static bool s_pt_update;
+// 0.3.28: the eFuse counter's state, read on the crypto task (the first
+// read scans the bootloader).
+static mw_efc_state_t s_efc_state;
+static unsigned       s_efc_why;
+static int            s_efc_left;
 
 typedef struct {
     mw_page_t     page;
@@ -119,7 +126,7 @@ static int set_group_of(int action) {
         return SETG_SCREEN;
     case SET_KB: case SET_LAYOUT: case SET_LANG:
         return SETG_INPUT;
-    case SET_PASSWORD: case SET_WIPE_PW: case SET_WIPE_LIMIT: case SET_AUTOLOCK: case SET_GAME: case SET_EFUSE:
+    case SET_PASSWORD: case SET_WIPE_PW: case SET_WIPE_LIMIT: case SET_EFC: case SET_AUTOLOCK: case SET_GAME: case SET_EFUSE:
     case SET_BOOT_ONLY: case SET_LOCK_FLASH:
         return SETG_SECURITY;
     case SET_ACCOUNT: case SET_USER_ADD: case SET_USER_DELETE: case SET_BALANCE:
@@ -286,6 +293,16 @@ static void settings_build(void* arg) {
         add(LV_SYMBOL_TRASH, TX(XSTR_WIPE_PW), NULL, SET_WIPE_PW);
     snprintf(buf, sizeof(buf), "%d", mw_device_auth_wipe_limit());
     add(LV_SYMBOL_WARNING, TX(XSTR_WIPE_LIMIT), buf, SET_WIPE_LIMIT);
+    if (!(s_efc_why & MW_EFC_WHY_HW)) {                              // 0.3.28
+        const char* v;
+        switch (s_efc_state) {
+        case MW_EFC_ACTIVE:  snprintf(buf, sizeof(buf), TX(XSTR_EFC_ST_ON), s_efc_left); v = buf; break;
+        case MW_EFC_OFFERED: v = TX(XSTR_OFF); break;
+        case MW_EFC_OFF:     v = TX(XSTR_EFC_ST_OFF); break;
+        default:             v = TX(XSTR_EFC_ST_NA); break;
+        }
+        add(LV_SYMBOL_WARNING, TX(XSTR_EFC_TITLE), v, SET_EFC);
+    }
     add(LV_SYMBOL_EDIT,     TX(XSTR_ACCOUNT_NAME), s_account, SET_ACCOUNT);
     add(LV_SYMBOL_PLUS,     TX(XSTR_USER_ADD), NULL, SET_USER_ADD);
     add(LV_SYMBOL_CLOSE,    TX(XSTR_USER_DELETE), NULL, SET_USER_DELETE);
@@ -964,6 +981,121 @@ static void wipe_password(void) {
     mw_memzero(pw, sizeof(pw));
     mw_memzero(again, sizeof(again));
     mw_session_wipe_input();
+}
+
+// ---------------------------------------------------------------------------
+//  0.3.28: the eFuse counter of wrong-password series (efuse_counter.h).
+//  Enabling and turning off burn eFuse bits: power check, the on-screen code
+//  and the password, in that order. Turning off can be forced after a login
+//  (mw_settings_efc_force_off): then nothing but turning off leads on.
+// ---------------------------------------------------------------------------
+static void efc_error(mw_err_t e) {
+    char msg[160];
+    if (e == MW_ERR_RANGE) {
+        mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_EFC_POWER));
+    } else if (e == MW_ERR_IO) {
+        snprintf(msg, sizeof(msg), TX(XSTR_EFC_IO), mw_err_str(e));
+        mw_ui_message(T(STR_ERR_GENERIC), msg);
+    } else {
+        show_auth_error(e);
+    }
+}
+
+// One round: code, password, burn. MW_ERR_ABORTED when the user backed out
+// (or a delay after wrong passwords is running; shown here).
+static mw_err_t efc_round(bool enable) {
+    char pw[MW_DEVICE_PW_MAX + 1];
+    memset(pw, 0, sizeof(pw));
+    const bool burns = enable || !mw_efc_arb();
+    if (burns && !mw_efc_power_ok()) return MW_ERR_RANGE;
+    const uint32_t wait_ms = mw_device_auth_lockout_ms();
+    if (wait_ms) {                         // a delay after wrong passwords
+        show_auth_error(MW_ERR_ABORTED);
+        return MW_ERR_ABORTED;
+    }
+    if (!mw_ui_confirm_code(TX(XSTR_EFC_TITLE), TX(enable ? XSTR_EFC_ENABLE_Q : XSTR_EFC_OFF_Q)))
+        return MW_ERR_ABORTED;
+    if (ask_password(TX(XSTR_PW_OLD), pw, sizeof(pw)) != MW_OK) return MW_ERR_ABORTED;
+    mw_ui_progress(TX(XSTR_EFC_TITLE), 0, TX(XSTR_PW_STAGE_CHECK));
+    mw_flow_auth_progress_on(TX(XSTR_EFC_TITLE));
+    const mw_err_t e = enable ? mw_device_auth_efc_enable(pw) : mw_device_auth_efc_off(pw);
+    mw_flow_auth_progress_off();
+    mw_ui_progress_close();
+    mw_memzero(pw, sizeof(pw));
+    mw_session_wipe_input();
+    return e;
+}
+
+static void efc_unavailable(unsigned why) {
+    char msg[640];
+    static const struct { unsigned bit; mw_xstr_id_t s; } R[] = {
+        { MW_EFC_WHY_NO_SB, XSTR_EFC_R_SB }, { MW_EFC_WHY_NO_FE, XSTR_EFC_R_FE },
+        { MW_EFC_WHY_ARB, XSTR_EFC_R_ARB },  { MW_EFC_WHY_USED, XSTR_EFC_R_USED },
+        { MW_EFC_WHY_WRDIS, XSTR_EFC_R_WRDIS }, { MW_EFC_WHY_HW, XSTR_EFC_R_HW },
+    };
+    snprintf(msg, sizeof(msg), "%s", TX(XSTR_EFC_NA));
+    for (size_t i = 0; i < sizeof(R) / sizeof(R[0]); ++i) {
+        if (!(why & R[i].bit)) continue;
+        const size_t n = strlen(msg);
+        snprintf(msg + n, sizeof(msg) - n, "\n%s", TX(R[i].s));
+    }
+    mw_ui_message(TX(XSTR_EFC_TITLE), msg);
+}
+
+void mw_settings_efuse_counter(void) {
+    unsigned why = 0;
+    char msg[900];
+    const mw_efc_state_t st = mw_efc_state(&why);
+    if (st == MW_EFC_UNAVAILABLE) { efc_unavailable(why); return; }
+    if (st == MW_EFC_OFF) { mw_ui_message(TX(XSTR_EFC_TITLE), TX(XSTR_EFC_OFF_TEXT)); return; }
+    if (st == MW_EFC_OFFERED) {
+        snprintf(msg, sizeof(msg), TX(XSTR_EFC_ABOUT), MW_EFC_SERIES, MW_EFC_FORCE_LEFT);
+        if (!mw_ui_confirm(TX(XSTR_EFC_TITLE), msg, TX(XSTR_EFC_ENABLE), T(STR_CANCEL))) return;
+        const mw_err_t e = efc_round(true);
+        if (e == MW_OK) {
+            MW_LOGI("settings", "eFuse counter enabled");
+            snprintf(msg, sizeof(msg), TX(XSTR_EFC_ENABLED), MW_EFC_SERIES);
+            mw_ui_message(T(STR_SUCCESS), msg);
+        } else if (e != MW_ERR_ABORTED) {
+            efc_error(e);
+        }
+        return;
+    }
+    snprintf(msg, sizeof(msg), TX(XSTR_EFC_ACTIVE), mw_efc_left(), MW_EFC_SERIES);
+    if (!mw_ui_confirm(TX(XSTR_EFC_TITLE), msg, TX(XSTR_EFC_TURN_OFF), T(STR_BACK))) return;
+    const mw_err_t e = efc_round(false);
+    if (e == MW_OK) {
+        MW_LOGI("settings", "eFuse counter turned off");
+        mw_ui_message(T(STR_SUCCESS), TX(XSTR_EFC_OFF_DONE));
+    } else if (e != MW_ERR_ABORTED) {
+        efc_error(e);
+    }
+}
+
+// After a login (flows.cpp): no way on until the counter is off. Only a
+// fault that no retry can fix (the burn or the record failing, not a wrong
+// password, a delay or low power) lets the owner go on; the question then
+// comes again after the next login.
+void mw_settings_efc_force_off(void) {
+    char msg[600];
+    for (;;) {
+        if (!mw_efc_must_turn_off()) return;
+        if (mw_efc_arb()) snprintf(msg, sizeof(msg), "%s", TX(XSTR_EFC_FORCE_ARB));
+        else              snprintf(msg, sizeof(msg), TX(XSTR_EFC_FORCE_FEW), mw_efc_left());
+        MW_LOGE("settings", "eFuse counter must be turned off (%s)", mw_efc_arb() ? "anti-rollback" : "few left");
+        mw_ui_message(TX(XSTR_EFC_TITLE), msg);
+        const mw_err_t e = efc_round(false);
+        if (e == MW_OK) {
+            mw_ui_message(T(STR_SUCCESS), TX(XSTR_EFC_OFF_DONE));
+            return;
+        }
+        if (e == MW_ERR_ABORTED) continue;          // backed out, or a delay
+        efc_error(e);
+        if (e == MW_ERR_IO || e == MW_ERR_NOT_SUPPORTED) {
+            MW_LOGE("settings", "eFuse counter could not be turned off: %s", mw_err_str(e));
+            return;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1930,6 +2062,8 @@ void mw_screen_settings_run(void) {
         s_flash_locked = mw_secure_flashing_locked();
         s_boot_only = s_flash_locked || mw_secure_boot_only_locked();
         s_pt_update = mw_pt_update_available();
+        s_efc_state = mw_efc_state(&s_efc_why);
+        s_efc_left  = mw_efc_left();
         const int32_t action = mw_ui_modal_call(settings_build, &s_set);
         bool dirty = false;
 
@@ -2167,6 +2301,10 @@ void mw_screen_settings_run(void) {
             else            mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e));
             break;
         }
+
+        case SET_EFC:                                    // 0.3.28
+            mw_settings_efuse_counter();
+            break;
 
         case SET_USER_ADD:
             add_user();

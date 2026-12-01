@@ -60,6 +60,7 @@
 #include "../transfer/sd_files.h"
 #include "../hal/display_drivers.h"
 #include "../wallet/device_auth.h"
+#include "../wallet/efuse_counter.h"
 #include "../wallet/device_id.h"
 #include "../wallet/file_store.h"
 #include "../wallet/flash_layout.h"
@@ -258,9 +259,28 @@ static void auth_report(mw_err_t e) {
         const uint32_t ms = mw_device_auth_lockout_ms();
         mw_ui_lockout_text(ms, msg, sizeof(msg));
         mw_ui_message_timeout(T(STR_ERR_GENERIC), msg, ms ? ms : 1000u);
+    } else if (e == MW_ERR_RANGE) {               // 0.3.28: eFuse step, no power
+        mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_EFC_POWER));
+    } else if (e == MW_ERR_IO && mw_efc_state(NULL) == MW_EFC_ACTIVE) {
+        snprintf(msg, sizeof(msg), TX(XSTR_EFC_IO), mw_err_str(e));
+        mw_ui_message(T(STR_ERR_GENERIC), msg);
     } else {
         ui_err(e);
     }
+}
+
+// 0.3.28: the next attempt burns an eFuse step (efuse_counter.h): say so
+// and ask the on-screen code, so that a child pressing keys cannot use the
+// steps up. Without enough power nothing is tried. false: back out.
+static bool efc_gate(void) {
+    if (!mw_efc_next_burns(mw_device_auth_failed_attempts())) return true;
+    if (!mw_efc_power_ok()) {
+        mw_ui_message(TX(XSTR_PW_TITLE), TX(XSTR_EFC_POWER));
+        return false;
+    }
+    char body[400];
+    snprintf(body, sizeof(body), TX(XSTR_EFC_NEXT), mw_efc_left());
+    return mw_ui_confirm_code(TX(XSTR_PW_TITLE), body);
 }
 
 // NVS mark of a wipe in progress: a power cut before the NVS erase (which
@@ -524,6 +544,7 @@ static bool device_auth(void) {
             }
             if (!child_pin_gate()) break;           // back to the game
             if (!attempts_warn_gate()) break;       // 0.3.21
+            if (!efc_gate()) break;                 // 0.3.28
             // Cancel or the input timeout: back to the game. A factory reset
             // from here is only the reset phrase (MW_RESET_PHRASE) - the way
             // out when no password opens anything any more.
@@ -571,6 +592,9 @@ static bool device_auth(void) {
     mw_memzero(again, sizeof(again));
     mw_session_wipe_input();
     MW_LOGI("auth", ok ? "device unlocked" : "password entry left");
+    // 0.3.28: few eFuse steps left, or anti-rollback seen: the counter is
+    // turned off before anything else (no way around it).
+    if (ok) mw_settings_efc_force_off();
     return ok;
 }
 

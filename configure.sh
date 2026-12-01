@@ -58,6 +58,7 @@ case "${1:-}" in -h|--help) sed -n '2,47p' "$0"; exit 0 ;; esac
 . tools/build/lib.sh
 SCRIPT=configure.sh
 ROOT=$(pwd)
+cp_no_antirollback                      # 0.3.28, docs/efuse_counter.md
 CONF="$ROOT/coldpunk.conf"
 BC="$ROOT/board_config.h"
 

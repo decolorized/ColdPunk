@@ -292,6 +292,12 @@ typedef enum {
     XSTR_BK_RESTORE_CODE, XSTR_BK_RESTORED, XSTR_BK_RESTORE_FAIL, XSTR_BK_WIPE_Q,
     XSTR_BK_WIPED, XSTR_BK_BEFORE_FWU, XSTR_BK_MAKE, XSTR_BK_SKIP,
     XSTR_BK_INFO, XSTR_BK_INFO_TEXT,
+    // 0.3.28: the eFuse counter of wrong-password series
+    XSTR_EFC_TITLE, XSTR_EFC_ST_ON, XSTR_EFC_ST_OFF, XSTR_EFC_ST_NA, XSTR_EFC_ABOUT,
+    XSTR_EFC_NA, XSTR_EFC_R_SB, XSTR_EFC_R_FE, XSTR_EFC_R_ARB, XSTR_EFC_R_USED,
+    XSTR_EFC_R_WRDIS, XSTR_EFC_R_HW, XSTR_EFC_ENABLE, XSTR_EFC_ENABLE_Q, XSTR_EFC_ENABLED,
+    XSTR_EFC_ACTIVE, XSTR_EFC_TURN_OFF, XSTR_EFC_OFF_Q, XSTR_EFC_OFF_DONE, XSTR_EFC_OFF_TEXT,
+    XSTR_EFC_POWER, XSTR_EFC_IO, XSTR_EFC_FORCE_FEW, XSTR_EFC_FORCE_ARB, XSTR_EFC_NEXT,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -653,6 +659,11 @@ void mw_settings_firmware_check(bool recovery);
 void mw_settings_fw_sd_update(void);
 // 0.3.27: device backup to the SD card (Settings > Firmware, recovery menu).
 void mw_settings_backup(void);
+// 0.3.28: the eFuse counter of wrong-password series (efuse_counter.h):
+// Settings > Security, and the screen after a login that does not let the
+// owner go on until the counter is off (mw_efc_must_turn_off()).
+void mw_settings_efuse_counter(void);
+void mw_settings_efc_force_off(void);
 // Makes a copy after asking; true when a verified copy is on the card.
 bool mw_settings_backup_create(void);
 // TZ 8.1: the one-shot, IRREVERSIBLE eFuse HMAC key burn, behind a double

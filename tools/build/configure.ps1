@@ -20,6 +20,14 @@ $DefRe = '^\s*(//)?\s*#define\s+MW_BOARD_([A-Za-z0-9_]+)(.*)$'
 
 function Fail([string]$m) { Write-Host "configure: $m"; exit 1 }
 
+# 0.3.28 (docs/efuse_counter.md): ESP-IDF anti-rollback uses eFuse
+# SECURE_VERSION, which holds the wrong-password counter: never turned on.
+foreach ($f in (Get-ChildItem (Join-Path $Root 'tools\bootloader') -Filter 'sdkconfig*' -File -ErrorAction SilentlyContinue)) {
+    if (Select-String -Path $f.FullName -Pattern '^\s*CONFIG_(BOOTLOADER_)?APP_ANTI_ROLLBACK\s*=\s*y' -Quiet) {
+        Fail "$($f.FullName) turns on anti-rollback (CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK). It shares eFuse SECURE_VERSION with the wrong-password counter (tools/docs/efuse_counter.md): remove that line."
+    }
+}
+
 # The names configure shows (two slots are the plain sizes) <-> the layout
 # names of the build scripts (sketch.yaml, layouts.txt, firmware folders).
 function Layout-In([string]$v) {

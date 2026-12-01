@@ -53,7 +53,9 @@
 //   password clears it (v0.3.1). Delay: none up to MW_PW_FREE_TRIES, then
 //   MW_PW_FIRST_DELAY_MS doubling up to MW_PW_MAX_DELAY_MS - but at most
 //   MW_PW_DELAY_AFTER_LOGIN_MS once an account has logged in since power-on.
-//   The delay runs again in full after a reboot. At MW_PW_WIPE_AT wrong
+//   The delay runs again in full after a reboot. 0.3.28: with the eFuse
+//   counter on (efuse_counter.c) an attempt after a wrong one first burns
+//   that series' eFuse bit; no bit left erases the device. At MW_PW_WIPE_AT wrong
 //   passwords in a row the wipe hook erases everything; a counter left at
 //   that value (power cut during the last check or the wipe) wipes at the
 //   next start.
@@ -84,6 +86,7 @@
 #include "device_auth.h"
 #include "secure_storage.h"
 #include "wallet_store.h"
+#include "efuse_counter.h"
 #include "../crypto/hash.h"
 #include "../crypto/memzero.h"
 #include "../crypto/random.h"
@@ -375,6 +378,7 @@ static void attempt_ok(attempt_t a, bool unlock) {
     if (unlock) g_logged_since_boot = true;
     if (g_rec.fails) MW_LOGI("auth", "failed-attempt counter cleared");
     g_rec.fails = 0;
+    mw_efc_attempt_ok();                  // 0.3.28: the eFuse series is over
     g_next_allowed_ms = 0;
     (void)rec_commit();
 }
@@ -902,6 +906,20 @@ mw_err_t mw_device_auth_verify(const char* password) {
     if (mw_device_auth_lockout_ms() > 0) return MW_ERR_ABORTED;
 
     if (g_rec.fails >= wipe_at()) { wipe_if_due(); return MW_ERR_ABORTED; }
+    // 0.3.28: the eFuse counter (efuse_counter.h). An attempt after a wrong
+    // one takes the series' eFuse bit first, before it is counted and
+    // checked; without the bit nothing is checked.
+    e = mw_efc_before_attempt(g_rec.fails);
+    if (e == MW_ERR_TOO_MANY) {
+        // No series left: erased like at the attempt limit. The counter is
+        // stored at the limit first, so a power cut repeats it at the start.
+        MW_LOGE("auth", "eFuse counter used up: erasing the device");
+        if (g_rec.fails < wipe_at()) g_rec.fails = (uint8_t)wipe_at();
+        (void)rec_commit();
+        wipe_if_due();
+        return MW_ERR_ABORTED;
+    }
+    if (e != MW_OK) return e;
     // Counted before the check; a success may clear it again below.
     const attempt_t before = attempt_begin();
 
@@ -1173,6 +1191,29 @@ mw_err_t mw_device_auth_check(const char* password) {
     uint8_t key[32];
     const mw_err_t e = session_check(password, key);
     mw_memzero(key, sizeof key);
+    return e;
+}
+
+// ---- eFuse counter (0.3.28, efuse_counter.h) --------------------------------
+// Both burn eFuse bits for good: the logged-in account's password first,
+// checked and counted like mw_device_auth_check().
+mw_err_t mw_device_auth_efc_enable(const char* password) {
+    uint8_t key[32];
+    if (mw_efc_state(NULL) != MW_EFC_OFFERED) return MW_ERR_NOT_SUPPORTED;
+    if (!mw_efc_power_ok()) return MW_ERR_RANGE;
+    mw_err_t e = session_check(password, key);
+    mw_memzero(key, sizeof key);
+    if (e == MW_OK) e = mw_efc_enable();
+    return e;
+}
+
+mw_err_t mw_device_auth_efc_off(const char* password) {
+    uint8_t key[32];
+    if (mw_efc_state(NULL) != MW_EFC_ACTIVE) return MW_ERR_NOT_SUPPORTED;
+    if (!mw_efc_arb() && !mw_efc_power_ok()) return MW_ERR_RANGE;
+    mw_err_t e = session_check(password, key);
+    mw_memzero(key, sizeof key);
+    if (e == MW_OK) e = mw_efc_turn_off();
     return e;
 }
 

@@ -22,6 +22,19 @@ IDF_NINJA=1.12.1
 
 die() { echo "$SCRIPT: $*" >&2; exit 1; }
 
+# cp_no_antirollback [SDKCONFIG...] (0.3.28, docs/efuse_counter.md): ESP-IDF
+# anti-rollback uses eFuse SECURE_VERSION, which holds the wrong-password
+# counter; a bootloader with it would refuse the firmware once bits are
+# burned. Refused in tools/bootloader/sdkconfig* and in the files given.
+cp_no_antirollback() {
+    for f in "$ROOT"/tools/bootloader/sdkconfig* "$@"; do
+        [ -f "$f" ] || continue
+        if grep -Eq '^[[:space:]]*CONFIG_(BOOTLOADER_)?APP_ANTI_ROLLBACK[[:space:]]*=[[:space:]]*y' "$f"; then
+            die "$f turns on anti-rollback (CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK). It shares eFuse SECURE_VERSION with the wrong-password counter (tools/docs/efuse_counter.md): remove that line."
+        fi
+    done
+}
+
 # cp_init SCRIPT [release|debug] [16|8ab|8|4ab|4] [LINKS]: ROOT, TC,
 # PROFILE, SUFFIX, LINKS, the flash layout (LAYOUT, FLASH_MB, AB, PT_CSV;
 # 2026-11, docs/flash_layouts.md), host packages. Any order, any left out
@@ -54,6 +67,7 @@ cp_init() {
     shift
     ROOT=$(pwd)
     TC="$ROOT/toolchain"
+    cp_no_antirollback
     # What configure.sh chose (coldpunk.conf) fills what the arguments leave out.
     cp_conf
     kind=; LAYOUT=; LINKS=; la=; LOGO=
@@ -411,6 +425,11 @@ cp_idf_bootloader() {
         die "the bootloader build failed"
     BL_BIN="$out/bootloader/bootloader.bin"
     [ -f "$BL_BIN" ] || die "no bootloader.bin after the build"
+    # 0.3.28: what the build really used, and the mark the firmware looks for
+    # before it offers the eFuse counter (bootloader_components/cp_mark).
+    cp_no_antirollback "$out/sdkconfig"
+    grep -aq 'CPBLMARK:ARB=0;' "$BL_BIN" ||
+        die "the bootloader has no ColdPunk mark (tools/bootloader/bootloader_components/cp_mark missing?)"
 }
 
 # ---- keys -----------------------------------------------------------------------

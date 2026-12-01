@@ -188,6 +188,19 @@ mw_err_t mw_device_auth_wipe_clear(const char* password);
 // installs one that hides the erase behind the password check.
 void     mw_device_auth_set_duress_hook(mw_device_auth_wipe_fn fn);
 
+// ---- eFuse counter of wrong-password series (0.3.28, efuse_counter.h) -------
+// Enable / turn off for good, after re-checking the logged-in account's
+// `password` (counted like mw_device_auth_check()). Both burn eFuse bits;
+// the shell asks the on-screen code and checks the power before.
+//   MW_ERR_NOT_SUPPORTED  not offered / not active (mw_efc_state())
+//   MW_ERR_RANGE          power too low for a burn
+//   MW_ERR_DECRYPT        wrong password
+//   MW_ERR_IO             the burn (or the off record) failed
+// verify() may also return MW_ERR_RANGE / MW_ERR_IO: a series bit was due
+// and could not be burned; the password was not checked and not counted.
+mw_err_t mw_device_auth_efc_enable(const char* password);
+mw_err_t mw_device_auth_efc_off(const char* password);
+
 // Drops the in-RAM user key (power-off, "lock device").
 void     mw_device_auth_forget(void);
 

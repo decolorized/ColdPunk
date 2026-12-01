@@ -34,6 +34,8 @@ set "IDF_GCC=esp-14.2.0_20260121"
 set "IDF_CMAKE=3.30.2"
 set "IDF_NINJA=1.12.1"
 set "TC=%ROOT%\toolchain"
+rem 0.3.28 (docs\efuse_counter.md): never anti-rollback.
+call :no_antirollback || exit /b 1
 
 rem What configure.bat chose (coldpunk.conf) fills what the arguments leave out.
 call :conf
@@ -378,6 +380,26 @@ set "BL_BIN=%BL_OUT%\bootloader\bootloader.bin"
 if not exist "%BL_BIN%" (
     echo No bootloader.bin after the build.
     exit /b 1
+)
+rem 0.3.28: what the build really used, and the mark the firmware looks for
+rem before it offers the eFuse counter (bootloader_components\cp_mark).
+call :no_antirollback "%BL_OUT%\sdkconfig" || exit /b 1
+findstr /m /c:"CPBLMARK:ARB=0;" "%BL_BIN%" >nul 2>nul || (
+    echo The bootloader has no ColdPunk mark ^(tools\bootloader\bootloader_components\cp_mark missing?^).
+    exit /b 1
+)
+exit /b 0
+
+rem ---- :no_antirollback [SDKCONFIG...] (0.3.28, docs\efuse_counter.md) ------
+rem ESP-IDF anti-rollback uses eFuse SECURE_VERSION, which holds the
+rem wrong-password counter; such a bootloader would refuse the firmware once
+rem bits are burned. Refused in tools\bootloader\sdkconfig* and the files given.
+:no_antirollback
+for %%F in ("%ROOT%\tools\bootloader\sdkconfig*" %*) do (
+    findstr /r /i /c:"^ *CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK *= *y" /c:"^ *CONFIG_APP_ANTI_ROLLBACK *= *y" "%%~F" >nul 2>nul && (
+        echo %SCRIPT%: %%~F turns on anti-rollback ^(CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK^). It shares eFuse SECURE_VERSION with the wrong-password counter ^(tools\docs\efuse_counter.md^): remove that line.
+        exit /b 1
+    )
 )
 exit /b 0
 
