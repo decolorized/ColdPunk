@@ -268,6 +268,9 @@ typedef enum {
     // Wipe password, warning before the last attempts (0.3.21)
     XSTR_WIPE_PW, XSTR_WIPE_HINT, XSTR_WIPE_SET, XSTR_WIPE_CLEAR, XSTR_WIPE_NEW,
     XSTR_WIPE_DONE, XSTR_WIPE_CLEARED, XSTR_WIPE_TAKEN, XSTR_PW_WARN_LEFT, XSTR_PW_WARN_GO,
+    // Masked wipe, wipe limit in Settings (0.3.22)
+    XSTR_FAULT_TITLE, XSTR_FAULT_RESTART, XSTR_FAULT_FINAL, XSTR_FAULT_L1, XSTR_FAULT_L2,
+    XSTR_FAULT_L3, XSTR_FAULT_L4, XSTR_FAULT_L5, XSTR_WIPE_LIMIT, XSTR_WIPE_LIMIT_Q,
     // Logo of the progress page in Settings (0.3.20)
     XSTR_LOGO, XSTR_LOGO_STICKER, XSTR_LOGO_HEART, XSTR_LOGO_COIN,
     // The device's own logo (0.3.21, logo_custom.cpp)

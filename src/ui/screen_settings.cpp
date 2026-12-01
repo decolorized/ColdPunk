@@ -66,7 +66,8 @@ enum {
     SET_EFUSE, SET_RESET, SET_TOUCH_TEST, SET_USER_ADD, SET_USER_DELETE, SET_ACCOUNT,
     SET_BALANCE, SET_LOCK_FLASH, SET_BOOT_ONLY, SET_GAME, SET_FW_CHECK, SET_PT_UPDATE,
     SET_SPACE, SET_FW_SD, SET_ROTATE, SET_LOGO,
-    SET_WIPE_PW                                        // 0.3.21
+    SET_WIPE_PW,                                       // 0.3.22
+    SET_WIPE_LIMIT                                     // 0.3.22
 };
 
 // 0.3.20: the logos of the progress page, in the order Settings lists them.
@@ -113,7 +114,7 @@ static int set_group_of(int action) {
         return SETG_SCREEN;
     case SET_KB: case SET_LAYOUT: case SET_LANG:
         return SETG_INPUT;
-    case SET_PASSWORD: case SET_WIPE_PW: case SET_AUTOLOCK: case SET_GAME: case SET_EFUSE:
+    case SET_PASSWORD: case SET_WIPE_PW: case SET_WIPE_LIMIT: case SET_AUTOLOCK: case SET_GAME: case SET_EFUSE:
     case SET_BOOT_ONLY: case SET_LOCK_FLASH:
         return SETG_SECURITY;
     case SET_ACCOUNT: case SET_USER_ADD: case SET_USER_DELETE: case SET_BALANCE:
@@ -278,6 +279,8 @@ static void settings_build(void* arg) {
     // 0.3.21: no "set / not set" on the row: nothing shows whether one exists.
     if (mw_device_auth_users_possible())
         add(LV_SYMBOL_TRASH, TX(XSTR_WIPE_PW), NULL, SET_WIPE_PW);
+    snprintf(buf, sizeof(buf), "%d", mw_device_auth_wipe_limit());
+    add(LV_SYMBOL_WARNING, TX(XSTR_WIPE_LIMIT), buf, SET_WIPE_LIMIT);
     add(LV_SYMBOL_EDIT,     TX(XSTR_ACCOUNT_NAME), s_account, SET_ACCOUNT);
     add(LV_SYMBOL_PLUS,     TX(XSTR_USER_ADD), NULL, SET_USER_ADD);
     add(LV_SYMBOL_CLOSE,    TX(XSTR_USER_DELETE), NULL, SET_USER_DELETE);
@@ -1793,9 +1796,27 @@ void mw_screen_settings_run(void) {
             change_password();
             break;
 
-        case SET_WIPE_PW:                                // 0.3.21
+        case SET_WIPE_PW:                                // 0.3.22
             wipe_password();
             break;
+
+        case SET_WIPE_LIMIT: {                           // 0.3.22
+            static const int n[] = { 3, 5, 10, 20, 30, 50, 100, 200 };
+            static const char* const items[] = { "3", "5", "10", "20", "30", "50", "100", "200" };
+            const int cur = mw_device_auth_wipe_limit();
+            int at = 5;
+            for (int k = 0; k < 8; k++) if (n[k] == cur) at = k;
+            char q[256];
+            snprintf(q, sizeof(q), TX(XSTR_WIPE_LIMIT_Q), cur);
+            mw_ui_message(TX(XSTR_WIPE_LIMIT), q);
+            const int i = mw_ui_choose(TX(XSTR_WIPE_LIMIT), items, 8, at);
+            if (i < 0 || n[i] == cur) break;
+            if (!mw_ui_confirm_code(TX(XSTR_WIPE_LIMIT), q)) break;
+            const mw_err_t e = mw_device_auth_set_wipe_limit(n[i]);
+            if (e == MW_OK) mw_ui_message_timeout(T(STR_MAIN_SETTINGS), TX(XSTR_SETTINGS_SAVED), 1500);
+            else            mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e));
+            break;
+        }
 
         case SET_USER_ADD:
             add_user();

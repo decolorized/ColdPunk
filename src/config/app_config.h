@@ -77,11 +77,17 @@
 #ifndef MW_PW_CHILD_AT
 #define MW_PW_CHILD_AT           (MW_PW_WIPE_AT - 5)
 #endif
-// 0.3.21: from this many attempts left the login warns and asks before
-// every password (until MW_PW_CHILD_AT takes over with its random number).
+// 0.3.22: from this many attempts left the login warns and asks before
+// every password (until the random number of MW_PW_CHILD_AT takes over).
 #ifndef MW_PW_WARN_LEFT
-#define MW_PW_WARN_LEFT          10
+#define MW_PW_WARN_LEFT          5
 #endif
+// 0.3.22: the owner chooses the wipe limit in Settings (the default stays
+// MW_PW_WIPE_AT). The random-number gate only exists for limits from
+// MW_PW_CHILD_MIN_LIMIT on (the last MW_PW_WIPE_AT - MW_PW_CHILD_AT ones).
+#define MW_PW_LIMIT_MIN          3
+#define MW_PW_LIMIT_MAX          250
+#define MW_PW_CHILD_MIN_LIMIT    15
 #define MW_PW_FREE_TRIES         10
 #define MW_PW_FIRST_DELAY_MS     (60u * 1000u)
 #define MW_PW_MAX_DELAY_MS       (8u * 60u * 60u * 1000u)

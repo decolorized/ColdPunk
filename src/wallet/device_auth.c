@@ -21,7 +21,9 @@
 //     176 16   wipe tag (0.3.21): HMAC(key of the wipe password, WIPE_TAG)
 //              or random bytes when none is set - see "Wipe password"
 //              (zero in records of older firmware: none set)
-//     192  1   0 (v0.3.0 kept an account mark in 176..192; unused since 0.3.1)
+//     192  1   wrong passwords before the wipe (0.3.22): MW_PW_LIMIT_MIN..
+//              MW_PW_LIMIT_MAX, 0 = MW_PW_WIPE_AT (older records; v0.3.0
+//              kept an account mark in 176..192, unused since 0.3.1)
 //
 // Derivation (version 2)
 //   PBKDF2-HMAC-SHA256, MW_DEVICE_PW_ROUNDS rounds in total. The PBKDF2 work is split into MW_DEVICE_PW_HW_STEPS chunks; between the
@@ -45,7 +47,7 @@
 //   the re-key is resumed and the change completed. Nothing is ever sealed
 //   under a key whose password the record does not know.
 //
-// Wrong passwords (v0.3)
+// Wrong passwords (v0.3; 0.3.22: the wipe limit is the record's, see wipe_at())
 //   One counter for the device, shared by every account, counted before the
 //   check (cutting the power at the right moment saves nothing). Any correct
 //   password clears it (v0.3.1). Delay: none up to MW_PW_FREE_TRIES, then
@@ -133,6 +135,7 @@ typedef struct {
     uint8_t  wrap_new[32];
     uint8_t  wrap_old[32];
     uint8_t  wipe_tag[WIPE_TAG_LEN];     // see "Wipe password"
+    uint8_t  limit;                      // byte 192; 0 = MW_PW_WIPE_AT
 } rec_t;
 
 static rec_t    g_rec;
@@ -193,6 +196,7 @@ static mw_err_t rec_save(void) {
     }
     b[175] = 0;
     memcpy(b + WIPE_OFF, g_rec.wipe_tag, WIPE_TAG_LEN);
+    b[WIPE_OFF + WIPE_TAG_LEN] = g_rec.limit;
     mw_err_t e = mw_store_blob_write(REC_KEY, b, sizeof b);
     mw_memzero(b, sizeof b);
     return e;
@@ -228,7 +232,13 @@ static mw_err_t rec_load(void) {
         memcpy(g_rec.cur.salt, b + 9, SALT_LEN);
         memcpy(g_rec.cur.verifier, b + 25, VERIFIER_LEN);
         g_rec.fails    = b[57];
-        if (len == REC_LEN) memcpy(g_rec.wipe_tag, b + WIPE_OFF, WIPE_TAG_LEN);
+        if (len == REC_LEN) {
+            memcpy(g_rec.wipe_tag, b + WIPE_OFF, WIPE_TAG_LEN);
+            const uint8_t lim = b[WIPE_OFF + WIPE_TAG_LEN];
+            // An out-of-range value (the account mark of v0.3.0) reads as
+            // the default.
+            g_rec.limit = (lim >= MW_PW_LIMIT_MIN && lim <= MW_PW_LIMIT_MAX) ? lim : 0;
+        }
         g_rec.changing = (fl & FLAG_CHANGING) != 0;
         if (g_rec.changing) {
             g_rec.pend.version  = 2;
@@ -334,9 +344,19 @@ static void attempt_back(attempt_t a) {
     (void)rec_commit();
 }
 
-// Erases everything once the counter has reached MW_PW_WIPE_AT.
+// 0.3.22: wrong passwords before the wipe, chosen in Settings (record byte
+// 192), and where the random-number gate starts: as many before the end as
+// with the default (MW_PW_WIPE_AT - MW_PW_CHILD_AT), only for limits of
+// MW_PW_CHILD_MIN_LIMIT and more (with a few attempts the warning asks).
+static int wipe_at(void) { return g_rec.limit ? g_rec.limit : MW_PW_WIPE_AT; }
+static int child_at(void) {
+    const int n = wipe_at();
+    return n >= MW_PW_CHILD_MIN_LIMIT ? n - (MW_PW_WIPE_AT - MW_PW_CHILD_AT) : 256;
+}
+
+// Erases everything once the counter has reached wipe_at().
 static void wipe_if_due(void) {
-    if (g_rec.present && g_rec.fails >= MW_PW_WIPE_AT && g_wipe_fn) {
+    if (g_rec.present && g_rec.fails >= wipe_at() && g_wipe_fn) {
         MW_LOGE("auth", "%u wrong passwords: erasing the device", (unsigned)g_rec.fails);
         g_wipe_fn();
     }
@@ -706,11 +726,11 @@ uint8_t mw_device_auth_failed_attempts(void) {
 
 int mw_device_auth_attempts_left(void) {
     if (ensure_loaded() != MW_OK) return MW_PW_WIPE_AT;
-    return g_rec.fails >= MW_PW_WIPE_AT ? 0 : MW_PW_WIPE_AT - g_rec.fails;
+    return g_rec.fails >= wipe_at() ? 0 : wipe_at() - g_rec.fails;
 }
 
 bool mw_device_auth_child_pin_due(void) {
-    return ensure_loaded() == MW_OK && g_rec.present && g_rec.fails >= MW_PW_CHILD_AT;
+    return ensure_loaded() == MW_OK && g_rec.present && g_rec.fails >= child_at();
 }
 
 void mw_device_auth_set_wipe_hook(mw_device_auth_wipe_fn fn) {
@@ -718,7 +738,27 @@ void mw_device_auth_set_wipe_hook(mw_device_auth_wipe_fn fn) {
 }
 
 bool mw_device_auth_wipe_due(void) {
-    return ensure_loaded() == MW_OK && g_rec.present && g_rec.fails >= MW_PW_WIPE_AT;
+    return ensure_loaded() == MW_OK && g_rec.present && g_rec.fails >= wipe_at();
+}
+
+int mw_device_auth_wipe_limit(void) {
+    return ensure_loaded() == MW_OK ? wipe_at() : MW_PW_WIPE_AT;
+}
+
+mw_err_t mw_device_auth_set_wipe_limit(int n) {
+    mw_err_t e = ensure_loaded();
+    if (e != MW_OK) return e;
+    if (!g_rec.present || !mw_secure_user_key_present()) return MW_ERR_NOT_SUPPORTED;
+    if (n < MW_PW_LIMIT_MIN || n > MW_PW_LIMIT_MAX) return MW_ERR_INVALID_ARG;
+    // Never at or below the attempts already used (a login clears them, so
+    // inside a session this is normally 0).
+    if (n <= g_rec.fails) return MW_ERR_INVALID_ARG;
+    const uint8_t old = g_rec.limit;
+    g_rec.limit = (uint8_t)n;
+    e = rec_commit();
+    if (e != MW_OK) g_rec.limit = old;
+    else MW_LOGI("auth", "wipe after %d wrong passwords", n);
+    return e;
 }
 
 void mw_device_auth_wipe_check(void) {
@@ -861,7 +901,7 @@ mw_err_t mw_device_auth_verify(const char* password) {
     if (!password || !password[0]) return MW_ERR_INVALID_ARG;
     if (mw_device_auth_lockout_ms() > 0) return MW_ERR_ABORTED;
 
-    if (g_rec.fails >= MW_PW_WIPE_AT) { wipe_if_due(); return MW_ERR_ABORTED; }
+    if (g_rec.fails >= wipe_at()) { wipe_if_due(); return MW_ERR_ABORTED; }
     // Counted before the check; a success may clear it again below.
     const attempt_t before = attempt_begin();
 
@@ -987,7 +1027,7 @@ static mw_err_t session_check(const char* password, uint8_t key[32]) {
     if (!g_rec.present) return MW_ERR_NOT_SUPPORTED;
     if (!password || !password[0]) return MW_ERR_INVALID_ARG;
     if (mw_secure_user_key_copy(cur) != MW_OK) return MW_ERR_NOT_SUPPORTED;
-    if (mw_device_auth_lockout_ms() > 0 || g_rec.fails >= MW_PW_WIPE_AT) {
+    if (mw_device_auth_lockout_ms() > 0 || g_rec.fails >= wipe_at()) {
         mw_memzero(cur, sizeof cur);
         wipe_if_due();
         return MW_ERR_ABORTED;

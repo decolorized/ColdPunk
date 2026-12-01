@@ -114,6 +114,12 @@ uint32_t mw_device_auth_lockout_ms(void);
 uint8_t  mw_device_auth_failed_attempts(void);
 // Wrong passwords left before the device erases itself.
 int      mw_device_auth_attempts_left(void);
+// 0.3.22: how many wrong passwords in a row erase the device (Settings,
+// stored in the password record, the same for every account). Setting it
+// needs someone logged in; MW_PW_LIMIT_MIN..MW_PW_LIMIT_MAX and more than
+// the attempts already used, else MW_ERR_INVALID_ARG.
+int      mw_device_auth_wipe_limit(void);
+mw_err_t mw_device_auth_set_wipe_limit(int n);
 // From MW_PW_CHILD_AT on, a random PIN shown on screen is asked before every
 // password (the shell does it; a wrong PIN is not an attempt).
 bool     mw_device_auth_child_pin_due(void);

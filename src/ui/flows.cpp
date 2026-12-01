@@ -280,9 +280,27 @@ extern "C" void mw_shell_wipe_device(void) {
     mw_factory_reset();                       // NVS (password record last); restarts
 }
 
-// 0.3.21: the wipe password typed at the login. The same erase, but the
-// screen keeps showing the password check (title and stage as before), so
-// someone looking over the owner's shoulder sees a check, then a restart.
+// 0.3.22: the wipe password, and the wipe after the last allowed wrong
+// password (also one a power cut interrupted). Owner's rule: nobody looking
+// should understand what happened. The screen keeps showing the password
+// check, then a storage error and a restart; the next start (RTC memory
+// survives a software restart, not a power cut) shows a long run of storage
+// errors before the device comes up empty, like a broken flash.
+#define QWIPE_MARK  "fswipeq"           // NVS: a masked wipe was cut short
+#define FAULT_MAGIC 0x5AFE0E22u
+#if defined(ARDUINO) && !defined(MW_HOST_BUILD)
+#include "esp_attr.h"
+static RTC_NOINIT_ATTR uint32_t s_fault_note;
+#else
+static uint32_t s_fault_note;
+#endif
+
+static uint32_t rnd32(void) {
+    uint32_t v = 0;
+    mw_random_bytes(&v, sizeof v);
+    return v;
+}
+
 static void quiet_fs_progress(int permille) {
     mw_ui_progress(TX(XSTR_PW_TITLE), 600 + permille * 3 / 10, TX(XSTR_PW_STAGE_CHECK));
 }
@@ -293,11 +311,38 @@ extern "C" void mw_shell_wipe_device_quiet(void) {
     mw_fstore_set_progress(quiet_fs_progress);
     mw_ui_progress(TX(XSTR_PW_TITLE), 600, TX(XSTR_PW_STAGE_CHECK));
     const uint8_t one = 1;
-    (void)mw_store_blob_write(WIPE_MARK, &one, 1);
+    (void)mw_store_blob_write(QWIPE_MARK, &one, 1);
     mw_secure_user_key_clear();
     (void)mw_fstore_wipe_all();
-    mw_ui_progress(TX(XSTR_PW_TITLE), 950, TX(XSTR_PW_STAGE_CHECK));
+    mw_ui_progress_close();
+    char msg[160];
+    snprintf(msg, sizeof(msg), TX(XSTR_FAULT_RESTART), (unsigned)(0x100u + (rnd32() & 0xFFu)));
+    mw_ui_message_timeout(TX(XSTR_FAULT_TITLE), msg, 4000);
+    s_fault_note = FAULT_MAGIC;
     mw_factory_reset();                       // NVS (password record last); restarts
+}
+
+// The start after a masked wipe: ~45 s of made-up storage errors, then a
+// final error; after that the device starts as a new one.
+static void fault_show(void) {
+    static const mw_xstr_id_t lines[] = { XSTR_FAULT_L1, XSTR_FAULT_L2, XSTR_FAULT_L3,
+                                          XSTR_FAULT_L4, XSTR_FAULT_L5 };
+    char line[96];
+    int pm = 0;
+    for (int i = 0; i < 30; i++) {
+        const uint32_t r = rnd32();
+        snprintf(line, sizeof(line), TX(lines[r % 5]),
+                 (unsigned)(0x410000u + ((r >> 8) & 0x3FFu) * 0x1000u), (int)((r >> 20) & 0x3F) + 1);
+        pm += (int)((r >> 4) % 90);
+        if ((r & 7) == 0) pm /= 3;            // starts over now and then
+        if (pm > 980) pm = 980 - (int)((r >> 12) % 400);
+        mw_ui_progress(TX(XSTR_FAULT_TITLE), pm, line);
+        mw_delay_ms(1200 + (r >> 16) % 900);
+    }
+    mw_ui_progress_close();
+    char msg[160];
+    snprintf(msg, sizeof(msg), TX(XSTR_FAULT_FINAL), (unsigned)(0x8000u + (rnd32() & 0x0FFFu)));
+    mw_ui_message(TX(XSTR_FAULT_TITLE), msg);
 }
 
 // The reset phrase typed into the password field (MW_RESET_PHRASE).
@@ -3132,10 +3177,16 @@ extern "C" void mw_shell_run(void) {
     (void)mw_fstore_init();                   // may finish an interrupted conversion
     // A factory reset or wipe cut short by a power loss: finished first.
     if (mw_store_blob_exists(WIPE_MARK) == 1) mw_shell_wipe_device();
+    if (mw_store_blob_exists(QWIPE_MARK) == 1) mw_shell_wipe_device_quiet();
+    if (s_fault_note == FAULT_MAGIC) {        // after a masked wipe (0.3.22)
+        s_fault_note = 0;
+        fault_show();
+    }
     // The wipe after MW_PW_WIPE_AT wrong passwords; also finishes one a
     // power cut interrupted.
-    mw_device_auth_set_wipe_hook(mw_shell_wipe_device);
-    mw_device_auth_set_duress_hook(mw_shell_wipe_device_quiet);   // 0.3.21
+    // 0.3.22: both erase masked as a storage fault (owner's rule).
+    mw_device_auth_set_wipe_hook(mw_shell_wipe_device_quiet);
+    mw_device_auth_set_duress_hook(mw_shell_wipe_device_quiet);
     mw_device_auth_wipe_check();
     if (mw_fstore_migration_lost()) mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_FS_LOST));
     if (mw_fstore_adopted()) mw_ui_message(TX(XSTR_FS_ADOPT_TITLE), TX(XSTR_FS_ADOPTED));
