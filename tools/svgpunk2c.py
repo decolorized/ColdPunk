@@ -10,7 +10,9 @@ Made for that one file (pixel art: flat filled paths, no gradients):
   * colours as the other logos have them (tools/sticker2c.py THEME_*, the
     heart of tools/svgheart2c.py): the orange on the accent 0xFF7A1A, the
     light grey and the dark grey where the sticker's colour map puts them
-    (PALETTE below); any other colour is refused.
+    (PALETTE below); any other colour is refused;
+  * the lower half of the face (group id="brick-socket", the dark grey P)
+    is light grey like the upper half (owner, 0.3.26; RECOLOUR below).
 Writes img_punk.h / img_punk.c in the format of img_heart.c (same types,
 polygons in a 4096 square, the picture centred); src/ui/heart_raster.c
 draws both (mw_punk_raster()). Prints the size of the data.
@@ -34,6 +36,11 @@ PALETTE = {
     (0x5B, 0x5B, 0x5B): (0x42, 0x42, 0x4D),   # dark grey, likewise
 }
 
+# Groups drawn in another colour than the SVG gives them.
+RECOLOUR = {
+    "brick-socket": (0xD5, 0xD2, 0xCD),       # the lower face as the upper one
+}
+
 
 def main():
     if len(sys.argv) != 3:
@@ -50,6 +57,10 @@ def main():
         if t in ("defs", "clipPath") or e.get("id") == "background":
             return
         fill = e.get("fill") or fill
+        if e.get("id") in RECOLOUR:
+            fill = "#%02x%02x%02x" % RECOLOUR[e.get("id")]
+            for c in e.iter():
+                c.attrib.pop("fill", None)
         if t == "path":
             shapes.append((geom(e.get("d")), fill))
             return

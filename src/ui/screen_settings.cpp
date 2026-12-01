@@ -50,6 +50,7 @@
 #include "../wallet/secure_storage.h"
 #include "../wallet/flash_layout.h"
 #include "../wallet/fw_update.h"
+#include "../wallet/dev_backup.h"
 #include "../wallet/session.h"
 #include "../crypto/random.h"
 #include "../crypto/memzero.h"
@@ -67,7 +68,8 @@ enum {
     SET_BALANCE, SET_LOCK_FLASH, SET_BOOT_ONLY, SET_GAME, SET_FW_CHECK, SET_PT_UPDATE,
     SET_SPACE, SET_FW_SD, SET_ROTATE, SET_LOGO,
     SET_WIPE_PW,                                       // 0.3.22
-    SET_WIPE_LIMIT                                     // 0.3.22
+    SET_WIPE_LIMIT,                                    // 0.3.22
+    SET_BACKUP                                         // 0.3.27
 };
 
 // 0.3.20: the logos of the progress page, in the order Settings lists them.
@@ -123,7 +125,7 @@ static int set_group_of(int action) {
     case SET_ACCOUNT: case SET_USER_ADD: case SET_USER_DELETE: case SET_BALANCE:
     case SET_SPACE:
         return SETG_ACCOUNT;
-    case SET_ABOUT: case SET_FW_CHECK: case SET_FW_SD: case SET_PT_UPDATE:
+    case SET_ABOUT: case SET_FW_CHECK: case SET_FW_SD: case SET_PT_UPDATE: case SET_BACKUP:
         return SETG_FIRMWARE;
     default:
         return SETG_SYSTEM;
@@ -295,6 +297,8 @@ static void settings_build(void* arg) {
     add(LV_SYMBOL_OK,       TX(XSTR_FW_CHECK), NULL, SET_FW_CHECK);
     if (mw_hal_caps()->has_sd)                                       // 2026-11-28
         add(LV_SYMBOL_DOWNLOAD, TX(XSTR_FWU_TITLE), NULL, SET_FW_SD);
+    if (mw_hal_caps()->has_sd)                                       // 0.3.27
+        add(LV_SYMBOL_SD_CARD, TX(XSTR_BK_TITLE), NULL, SET_BACKUP);
     if (s_pt_update)
         add(LV_SYMBOL_WARNING, TX(XSTR_PT_UPDATE), NULL, SET_PT_UPDATE);
 
@@ -1414,6 +1418,11 @@ void mw_settings_fw_sd_update(void) {
         if (!mw_ui_confirm(TX(XSTR_FWU_TITLE), msg, TX(XSTR_FWU_INPLACE_GO), T(STR_CANCEL)))
             return;
     }
+    // 0.3.27 (owner): a copy of the whole device first is recommended.
+    if (mw_ui_confirm(TX(XSTR_FWU_TITLE), TX(XSTR_BK_BEFORE_FWU), TX(XSTR_BK_MAKE),
+                      TX(XSTR_BK_SKIP))) {
+        if (!mw_settings_backup_create()) return;
+    }
     if (mw_sd_ensure() != MW_OK) {
         mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
         mw_sd_release();
@@ -1545,6 +1554,334 @@ void mw_settings_fw_sd_update(void) {
     mw_ui_message(T(STR_ERR_GENERIC),
                   TX(e == MW_ERR_MEMORY && inplace ? XSTR_FWU_INPLACE_NOMEM
                      : e == MW_ERR_CHECKSUM ? XSTR_FWU_FAIL_CHECK : XSTR_FWU_FAIL_IO));
+}
+
+
+// ---------------------------------------------------------------------------
+//  Device backup (0.3.27, tools/docs/device_backup.md): the whole flash raw
+//  to the SD card, checked after a remount; list, check, restore (recovery
+//  mode only), remove with overwriting.
+// ---------------------------------------------------------------------------
+static int s_bk_stage = -1, s_bk_pm = -1;
+static void bk_prog(int stage, int pm) {
+    pm = pm / 10 * 10;                            // the page only when it moves
+    if (stage == s_bk_stage && pm == s_bk_pm) return;
+    s_bk_stage = stage;
+    s_bk_pm = pm;
+    mw_xstr_id_t t = XSTR_BK_ST_READ;
+    switch (stage) {
+    case MW_BK_ST_VERIFY: t = XSTR_BK_ST_VERIFY; break;
+    case MW_BK_ST_CHECK:  t = XSTR_BK_ST_CHECK;  break;
+    case MW_BK_ST_SCAN:   t = XSTR_BK_ST_SCAN;   break;
+    case MW_BK_ST_WRITE:  t = XSTR_BK_ST_WRITE;  break;
+    case MW_BK_ST_WIPE:   t = XSTR_BK_ST_WIPE;   break;
+    default: break;
+    }
+    mw_ui_progress(TX(XSTR_BK_TITLE), pm, TX(t));
+}
+static void bk_prog_start(void) {
+    s_bk_stage = s_bk_pm = -1;
+    bk_prog(MW_BK_ST_READ, 0);
+}
+
+static unsigned bk_mb(void) { return (unsigned)(mw_bk_flash_bytes() >> 20); }
+
+// The account's password, checked and counted like any other check.
+static bool bk_password(void) {
+    if (lockout_note()) return false;
+    char pw[MW_DEVICE_PW_MAX + 1];
+    memset(pw, 0, sizeof(pw));
+    mw_err_t e = ask_password(TX(XSTR_PW_ENTER), pw, sizeof(pw));
+    if (e == MW_OK) {
+        mw_ui_progress(TX(XSTR_BK_TITLE), 0, TX(XSTR_PW_STAGE_CHECK));
+        mw_flow_auth_progress_on(TX(XSTR_BK_TITLE));
+        e = mw_device_auth_check(pw);
+        mw_flow_auth_progress_off();
+        mw_ui_progress_close();
+        if (e != MW_OK) show_auth_error(e);
+    }
+    mw_memzero(pw, sizeof(pw));
+    mw_session_wipe_input();
+    return e == MW_OK;
+}
+
+static void bk_why_text(mw_bk_why_t w, const mw_bk_meta_t* m, char* out, size_t cap) {
+    switch (w) {
+    case MW_BK_OK:           snprintf(out, cap, "%s", TX(XSTR_BK_WHY_OK)); break;
+    case MW_BK_OTHER_DEVICE: snprintf(out, cap, "%s", TX(XSTR_BK_WHY_OTHER)); break;
+    case MW_BK_NO_KEY:       snprintf(out, cap, "%s", TX(XSTR_BK_WHY_NO_KEY)); break;
+    case MW_BK_DAMAGED:      snprintf(out, cap, "%s", TX(XSTR_BK_WHY_DAMAGED)); break;
+    case MW_BK_FLASH_SIZE:   snprintf(out, cap, TX(XSTR_BK_WHY_SIZE), (unsigned)(m->flash_bytes >> 20),
+                                      bk_mb()); break;
+    case MW_BK_SECURITY:     snprintf(out, cap, "%s", TX(XSTR_BK_WHY_SECURITY)); break;
+    case MW_BK_LAYOUT:       snprintf(out, cap, "%s", TX(XSTR_BK_WHY_LAYOUT)); break;
+    case MW_BK_EPOCH:        snprintf(out, cap, "%s", TX(XSTR_BK_WHY_EPOCH)); break;
+    case MW_BK_DATA_FMT:     snprintf(out, cap, TX(XSTR_BK_WHY_FMT), m->version,
+                                      mw_fw_self_info()->version); break;
+    case MW_BK_SAME:         snprintf(out, cap, "%s", TX(XSTR_BK_WHY_SAME)); break;
+    case MW_BK_BOOT_BAD:     snprintf(out, cap, "%s", TX(XSTR_BK_WHY_BOOT_BAD)); break;
+    default:                 snprintf(out, cap, "%s", TX(XSTR_BK_WHY_NOT)); break;
+    }
+}
+
+// Makes a copy (asks first). true: a verified copy is on the card.
+bool mw_settings_backup_create(void) {
+    char q[900];
+    snprintf(q, sizeof(q), TX(XSTR_BK_CREATE_Q), bk_mb());
+    if (!mw_ui_confirm(TX(XSTR_BK_TITLE), q, TX(XSTR_BK_NEW), T(STR_CANCEL))) return false;
+    if (!bk_password()) return false;
+    if (mw_sd_ensure() != MW_OK) {
+        mw_sd_release();
+        mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
+        return false;
+    }
+    static mw_bk_file_t f;
+    mw_bk_made_t made;
+    bk_prog_start();
+    const mw_err_t e = mw_bk_dev_create(bk_prog, &f, &made);
+    mw_ui_progress_close();
+    mw_sd_release();
+    char msg[600];
+    switch (e) {
+    case MW_OK:
+        snprintf(msg, sizeof(msg), TX(XSTR_BK_DONE), f.name);
+        mw_ui_message(T(STR_SUCCESS), msg);
+        return true;
+    case MW_ERR_RANGE:
+        snprintf(msg, sizeof(msg), TX(XSTR_BK_NO_ROOM), bk_mb() + 1);
+        break;
+    case MW_ERR_TOO_MANY:
+        snprintf(msg, sizeof(msg), "%s", TX(XSTR_BK_TOO_MANY));
+        break;
+    case MW_ERR_CHECKSUM:
+        snprintf(msg, sizeof(msg), TX(XSTR_BK_VERIFY_FAIL), (unsigned)made.bad_addr);
+        break;
+    default:
+        snprintf(msg, sizeof(msg), TX(XSTR_BK_FAIL_IO), mw_err_str(e));
+        break;
+    }
+    mw_ui_message(T(STR_ERR_GENERIC), msg);
+    return false;
+}
+
+static void bk_check(const mw_bk_file_t* f) {
+    static mw_bk_meta_t m;
+    mw_bk_why_t why = MW_BK_NOT_BACKUP;
+    bk_prog_start();
+    const mw_err_t e = mw_bk_dev_check(f, bk_prog, &m, &why);
+    mw_ui_progress_close();
+    char msg[400];
+    if (e != MW_OK) snprintf(msg, sizeof(msg), TX(XSTR_BK_FAIL_IO), mw_err_str(e));
+    else bk_why_text(why, &m, msg, sizeof(msg));
+    mw_ui_message(f->name, msg);
+}
+
+static void bk_wipe(const mw_bk_file_t* f) {
+    char q[500];
+    snprintf(q, sizeof(q), TX(XSTR_BK_WIPE_Q), f->name, MW_BK_WIPE_PASSES);
+    if (!mw_ui_confirm(TX(XSTR_BK_TITLE), q, TX(XSTR_BK_WIPE), T(STR_CANCEL))) return;
+    s_bk_stage = s_bk_pm = -1;
+    bk_prog(MW_BK_ST_WIPE, 0);
+    const mw_err_t e = mw_bk_dev_wipe(f, bk_prog);
+    mw_ui_progress_close();
+    char msg[300];
+    if (e == MW_OK) {
+        snprintf(msg, sizeof(msg), TX(XSTR_BK_WIPED), f->name);
+        mw_ui_message(T(STR_SUCCESS), msg);
+    } else {
+        snprintf(msg, sizeof(msg), TX(XSTR_BK_FAIL_IO), mw_err_str(e));
+        mw_ui_message(T(STR_ERR_GENERIC), msg);
+    }
+}
+
+static const char* bk_part_name(const mw_bk_meta_t* m, int i) {
+    return (i >= 0 && i < m->nparts) ? m->part[i].label : "?";
+}
+
+static const char* bk_slot_ver(const mw_bk_meta_t* m, uint32_t addr) {
+    for (int i = 0; i < m->nslots && i < 2; i++)
+        if (m->slot[i].addr == addr && m->slot[i].has_info) return m->slot[i].version;
+    return "?";
+}
+
+static void bk_restore(const mw_bk_file_t* f) {
+    if (!mw_fw_recovery()) {
+        // Nothing else may use the flash while it is written: recovery mode.
+        if (!mw_ui_confirm(TX(XSTR_BK_TITLE), TX(XSTR_BK_NEED_RCV), TX(XSTR_BK_RCV_GO),
+                           T(STR_CANCEL)))
+            return;
+        mw_sd_release();
+        const mw_err_t e = mw_fw_start_recovery_here();
+        if (e != MW_OK) {
+            char m2[160];
+            snprintf(m2, sizeof(m2), TX(XSTR_BK_FAIL_IO), mw_err_str(e));
+            mw_ui_message(T(STR_ERR_GENERIC), m2);
+            return;
+        }
+        mw_ui_message_timeout(TX(XSTR_RCV_TITLE), TX(XSTR_RCV_RESTARTING), 1200);
+        mw_reboot();
+        return;
+    }
+    static mw_bk_meta_t m;
+    static mw_bk_plan_t plan;
+    mw_bk_why_t why = MW_BK_NOT_BACKUP;
+    char msg[1200];
+    // 1. The copy: this device's, whole, undamaged.
+    bk_prog_start();
+    mw_err_t e = mw_bk_dev_check(f, bk_prog, &m, &why);
+    // 2. This device now, and what would change.
+    if (e == MW_OK && why == MW_BK_OK) e = mw_bk_dev_plan(&m, bk_prog, &plan);
+    mw_ui_progress_close();
+    if (e != MW_OK) {
+        snprintf(msg, sizeof(msg), TX(XSTR_BK_FAIL_IO), mw_err_str(e));
+        mw_ui_message(T(STR_ERR_GENERIC), msg);
+        return;
+    }
+    if (why == MW_BK_OK) why = plan.why;
+    if (why != MW_BK_OK) {
+        bk_why_text(why, &m, msg, sizeof(msg));
+        mw_ui_message(f->name, msg);
+        return;
+    }
+    // 3. What happens, said in full.
+    char parts[160];
+    size_t o = 0;
+    parts[0] = 0;
+    for (int k = 0; k < plan.norder && o + 20 < sizeof(parts); k++)
+        o += (size_t)snprintf(parts + o, sizeof(parts) - o, "%s%s", k ? ", " : "",
+                              bk_part_name(&m, plan.order[k]));
+    const char* starts = plan.boot_check ? bk_slot_ver(&m, m.boot_addr)
+                                         : mw_fw_self_info()->version;
+    int n = snprintf(msg, sizeof(msg), TX(XSTR_BK_PLAN), f->name, m.version, parts,
+                     (unsigned)((plan.write_bytes + 1023) / 1024), starts);
+    if (plan.run_kept && n > 0 && (size_t)n < sizeof(msg))
+        n += snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_BK_PLAN_RUN),
+                      mw_fw_self_info()->version);
+    if (plan.boot_differs && n > 0 && (size_t)n < sizeof(msg))
+        n += snprintf(msg + n, sizeof(msg) - (size_t)n, "%s", TX(XSTR_BK_PLAN_BOOT));
+    if (n > 0 && (size_t)n < sizeof(msg))
+        snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_BK_RESTORE_W), f->name);
+    if (!mw_ui_confirm(TX(XSTR_BK_TITLE), msg, TX(XSTR_BK_RESTORE), T(STR_CANCEL))) return;
+    const int batt = mw_battery_percent();
+    if (batt >= 0 && batt < 50 && !mw_usb_connected()) {
+        snprintf(msg, sizeof(msg), TX(XSTR_FWU_INPLACE_BATT), batt);
+        mw_ui_message(TX(XSTR_BK_TITLE), msg);
+        return;
+    }
+    if (!mw_ui_confirm_code(TX(XSTR_BK_TITLE), TX(XSTR_BK_RESTORE_CODE))) return;
+    if (!bk_password()) return;
+    if (mw_sd_ensure() != MW_OK) {         // the password page may have taken a while
+        mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
+        return;
+    }
+    // 4. Written partition by partition; restart afterwards.
+    int failed = -1;
+    s_bk_stage = s_bk_pm = -1;
+    bk_prog(MW_BK_ST_WRITE, 0);
+    e = mw_bk_dev_restore(f, &m, &plan, bk_prog, &failed);
+    mw_ui_progress_close();
+    mw_sd_release();
+    if (e == MW_OK) {
+        mw_ui_message(T(STR_SUCCESS), TX(XSTR_BK_RESTORED));
+        mw_reboot();
+        return;
+    }
+    if (e == MW_ERR_SIGNATURE) {
+        snprintf(msg, sizeof(msg), "%s", TX(XSTR_BK_WHY_BOOT_BAD));
+    } else {
+        snprintf(msg, sizeof(msg), TX(XSTR_BK_RESTORE_FAIL), bk_part_name(&m, failed),
+                 mw_err_str(e), f->name);
+    }
+    mw_ui_message(T(STR_ERR_GENERIC), msg);
+}
+
+static void bk_file_menu(const mw_bk_file_t* f) {
+    int focus = 0;
+    for (;;) {
+        enum { B_CHECK, B_RESTORE, B_WIPE };
+        const char* items[3];
+        const char* icons[3];
+        bool danger[3] = { false, false, true };
+        int act[3], n = 0;
+        if (f->ours) {
+            items[n] = TX(XSTR_BK_CHECK);   icons[n] = LV_SYMBOL_OK;      danger[n] = false; act[n++] = B_CHECK;
+            items[n] = TX(XSTR_BK_RESTORE); icons[n] = LV_SYMBOL_REFRESH; danger[n] = false; act[n++] = B_RESTORE;
+        }
+        items[n] = TX(XSTR_BK_WIPE); icons[n] = LV_SYMBOL_TRASH; danger[n] = true; act[n++] = B_WIPE;
+        static char sub[300];
+        if (f->ours) snprintf(sub, sizeof(sub), TX(XSTR_BK_FILE_SUB), f->version,
+                              (unsigned)(f->size >> 20));
+        else         snprintf(sub, sizeof(sub), "%s", TX(XSTR_BK_WHY_OTHER));
+        mw_menu_t mm;
+        memset(&mm, 0, sizeof(mm));
+        mm.title = f->name;
+        mm.subtitle = sub;
+        mm.items = items;
+        mm.icons = icons;
+        mm.danger = danger;
+        mm.count = n;
+        mm.initial = focus < n ? focus : 0;
+        mm.back = true;
+        mm.with_status = true;
+        const int r = mw_ui_menu_run(&mm);
+        if (r < 0) return;
+        focus = r;
+        if (mw_sd_ensure() != MW_OK) {
+            mw_sd_release();
+            mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
+            return;
+        }
+        switch (act[r]) {
+        case B_CHECK:   bk_check(f);   break;
+        case B_RESTORE: bk_restore(f); break;
+        case B_WIPE:    bk_wipe(f); mw_sd_release(); return;
+        }
+        mw_sd_release();
+    }
+}
+
+void mw_settings_backup(void) {
+    int focus = 0;
+    for (;;) {
+        if (mw_sd_ensure() != MW_OK) {
+            mw_sd_release();
+            mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
+            return;
+        }
+        static mw_bk_file_t files[MW_BK_MAX];
+        const int nf = mw_bk_list(files, MW_BK_MAX);
+        mw_sd_release();
+        static char labels[MW_BK_MAX][64];
+        const char* items[MW_BK_MAX + 1];
+        const char* icons[MW_BK_MAX + 1];
+        int n = 0;
+        items[n] = TX(XSTR_BK_NEW); icons[n++] = LV_SYMBOL_PLUS;
+        for (int i = 0; i < nf; i++) {
+            if (files[i].ours)
+                snprintf(labels[i], sizeof(labels[i]), "%s  %s", files[i].name, files[i].version);
+            else
+                snprintf(labels[i], sizeof(labels[i]), TX(XSTR_BK_FOREIGN), files[i].name);
+            items[n] = labels[i];
+            icons[n++] = files[i].ours ? LV_SYMBOL_SD_CARD : LV_SYMBOL_WARNING;
+        }
+        static char sub[720];   // the Russian text is about 450 bytes
+        snprintf(sub, sizeof(sub), TX(XSTR_BK_SUB), bk_mb());
+        mw_menu_t mm;
+        memset(&mm, 0, sizeof(mm));
+        mm.title = TX(XSTR_BK_TITLE);
+        mm.subtitle = sub;
+        mm.items = items;
+        mm.icons = icons;
+        mm.count = n;
+        mm.initial = focus < n ? focus : 0;
+        mm.back = true;
+        mm.with_status = true;
+        const int r = mw_ui_menu_run(&mm);
+        if (r < 0) return;
+        focus = r;
+        if (r == 0) (void)mw_settings_backup_create();
+        else bk_file_menu(&files[r - 1]);
+    }
 }
 
 // Burning the eFuses that lock JTAG and the download modes (v0.3).
@@ -1893,6 +2230,10 @@ void mw_screen_settings_run(void) {
 
         case SET_FW_SD:
             mw_settings_fw_sd_update();
+            break;
+
+        case SET_BACKUP:
+            mw_settings_backup();
             break;
 
         case SET_EFUSE:

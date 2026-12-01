@@ -9,10 +9,8 @@ const mw_heart_shape_t mw_punk_shapes[MW_PUNK_SHAPES] = {
     {0, 2, 0, 1, 0, 0, 198, 1522},
     {2, 1, 1, 1, 0, 0, 1045, 1522},
     {3, 4, 2, 1, 0, 0, 1662, 2293},
-    {7, 1, 3, 1, 0, 0, 1655, 2188},
-    {8, 2, 4, 1, 0, 0, 2188, 3057},
-    {10, 8, 5, 1, 0, 0, 3309, 3897},
-    {18, 6, 6, 1, 0, 0, 3295, 3813},
+    {7, 11, 3, 1, 0, 0, 1655, 3897},
+    {18, 6, 4, 1, 0, 0, 3295, 3813},
 };
 
 const mw_heart_ring_t mw_punk_rings[MW_PUNK_RINGS] = {
@@ -23,7 +21,7 @@ const mw_heart_ring_t mw_punk_rings[MW_PUNK_RINGS] = {
 
 const mw_heart_stop_t mw_punk_stops[MW_PUNK_STOPS] = {
     {0,255,0xFF,0x7A,0x1A}, {0,255,0xBD,0xBD,0xC8}, {0,255,0xFF,0x7A,0x1A}, {0,255,0xBD,0xBD,0xC8},
-    {0,255,0x42,0x42,0x4D}, {0,255,0xBD,0xBD,0xC8}, {0,255,0xFF,0x7A,0x1A},
+    {0,255,0xFF,0x7A,0x1A},
 };
 
 const int16_t mw_punk_points[MW_PUNK_POINTS][2] = {

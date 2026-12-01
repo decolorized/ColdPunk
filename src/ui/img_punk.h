@@ -8,11 +8,11 @@ extern "C" {
 
 // Polygons in a 4096 x 4096 square (y down), as img_heart.h.
 #define MW_PUNK_UNITS 4096
-#define MW_PUNK_SHAPES 7
+#define MW_PUNK_SHAPES 5
 #define MW_PUNK_RINGS 24
 #define MW_PUNK_POINTS 388
-#define MW_PUNK_STOPS 7
-#define MW_PUNK_MAX_EDGES 154   // of one shape
+#define MW_PUNK_STOPS 5
+#define MW_PUNK_MAX_EDGES 194   // of one shape
 
 extern const mw_heart_shape_t mw_punk_shapes[MW_PUNK_SHAPES];
 extern const mw_heart_ring_t  mw_punk_rings[MW_PUNK_RINGS];

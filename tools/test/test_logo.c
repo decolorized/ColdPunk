@@ -176,10 +176,10 @@ MW_TEST(test_punk_at_every_size)
     uint8_t one[16];
     CHECK_EQ_INT(mw_punk_raster(one, 4), -1);
     CHECK_EQ_INT(mw_punk_raster(one, MW_HEART_MAX_PX + 1), -1);
-    // RGB565 of the three colours of tools/svgpunk2c.py PALETTE.
+    // RGB565 of the colours of tools/svgpunk2c.py PALETTE (0.3.26: the dark
+    // grey is no longer used, the lower face is light grey too).
     const uint16_t accent = (uint16_t)(((0xFF & 0xF8) << 8) | ((0x7A & 0xFC) << 3) | (0x1A >> 3));
     const uint16_t light  = (uint16_t)(((0xBD & 0xF8) << 8) | ((0xBD & 0xFC) << 3) | (0xC8 >> 3));
-    const uint16_t dark   = (uint16_t)(((0x42 & 0xF8) << 8) | ((0x42 & 0xFC) << 3) | (0x4D >> 3));
     static const int sizes[] = { 64, 96, 97, 160, 256, 320, MW_HEART_MAX_PX };
     for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
         const int n = sizes[k];
@@ -193,8 +193,8 @@ MW_TEST(test_punk_at_every_size)
         CHECK_EQ_INT(al(b, n, n - 1, n - 1), 0);
         CHECK_EQ_INT(al(b, n, 0, n / 2), 0);
         CHECK_EQ_INT(al(b, n, n / 2, 0), 0);
-        // Every opaque pixel is one of the three colours, each of them there.
-        int na = 0, nl = 0, nd = 0, other = 0, partial = 0;
+        // Every opaque pixel is the accent or the light grey, both there.
+        int na = 0, nl = 0, other = 0, partial = 0;
         for (int y = 0; y < n; ++y)
             for (int x = 0; x < n; ++x) {
                 const uint8_t a = al(b, n, x, y);
@@ -203,13 +203,11 @@ MW_TEST(test_punk_at_every_size)
                 const uint16_t v = px(b, n, x, y);
                 if (v == accent) na++;
                 else if (v == light) nl++;
-                else if (v == dark) nd++;
                 else other++;
             }
         CHECK_EQ_INT(other, 0);
         CHECK(na > n * n / 100);
         CHECK(nl > n * n / 100);
-        CHECK(nd > n * n / 100);
         CHECK(partial >= 1);
         free(b);
     }

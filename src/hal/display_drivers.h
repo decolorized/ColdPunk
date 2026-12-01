@@ -569,6 +569,20 @@ bool     mw_sd_exists(const char* path);
 mw_err_t mw_sd_stream_open(const char* path, uint32_t* size);
 mw_err_t mw_sd_stream_read(uint8_t* buf, size_t cap, size_t* got);
 void     mw_sd_stream_close(void);
+// 0.3.27 (device backup, dev_backup_esp32.cpp): position in the read stream.
+mw_err_t mw_sd_stream_seek(uint32_t pos);
+// One file written in pieces, of any size. overwrite=false: a new file (an
+// old one of that name is truncated); overwrite=true: an existing file, kept
+// at its size and written over from byte 0 (*size: its size). One at a time,
+// beside the read stream. close() flushes the data and the directory entry
+// to the card; its result says whether that worked.
+mw_err_t mw_sd_wstream_open(const char* path, bool overwrite, uint32_t* size);
+mw_err_t mw_sd_wstream_write(const uint8_t* buf, size_t len);
+mw_err_t mw_sd_wstream_close(void);
+// A directory (MW_OK when it is there already).
+mw_err_t mw_sd_mkdir(const char* path);
+// Free bytes on the mounted card.
+mw_err_t mw_sd_free_bytes(uint64_t* out);
 // Sets the FAT modification time (the device has no clock of its own).
 mw_err_t mw_sd_set_mtime(const char* path, int64_t unix_time);
 // Fresh mount for one piece of work: whatever was mounted before is released

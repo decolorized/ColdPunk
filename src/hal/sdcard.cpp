@@ -53,6 +53,12 @@ bool     mw_sd_exists(const char* p) { (void)p; return false; }
 mw_err_t mw_sd_stream_open(const char* p, uint32_t* s) { (void)p; if (s) *s = 0; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_stream_read(uint8_t* b, size_t c, size_t* g) { (void)b; (void)c; if (g) *g = 0; return MW_ERR_NOT_SUPPORTED; }
 void     mw_sd_stream_close(void) {}
+mw_err_t mw_sd_stream_seek(uint32_t p) { (void)p; return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_wstream_open(const char* p, bool o, uint32_t* s) { (void)p; (void)o; if (s) *s = 0; return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_wstream_write(const uint8_t* b, size_t l) { (void)b; (void)l; return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_wstream_close(void) { return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_mkdir(const char* p) { (void)p; return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_free_bytes(uint64_t* o) { if (o) *o = 0; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_set_mtime(const char* p, int64_t t) { (void)p; (void)t; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_ensure(void) { return MW_ERR_NOT_SUPPORTED; }
 void     mw_sd_release(void) {}
@@ -86,6 +92,9 @@ bool     mw_sd_mounted(void) { return false; }
 #define MW_SD_SAFE_HZ  4000000U
 
 static bool s_sd_ready = false;
+// 0.3.27: the write stream (mw_sd_wstream_*), closed by mw_sd_release().
+static File s_wstream;
+static bool s_wstream_err = false;
 
 // --------------------------------------------------------------------------
 // Bounded path normalisation
@@ -238,6 +247,7 @@ void mw_sd_release(void)
 {
     if (!s_sd_ready) return;
     mw_sd_stream_close();        // a file still open would outlive the volume
+    if (s_wstream) (void)mw_sd_wstream_close();
     SDFS.end();
     s_sd_ready = false;
 }
@@ -373,6 +383,82 @@ mw_err_t mw_sd_stream_read(uint8_t* buf, size_t cap, size_t* got)
 void mw_sd_stream_close(void)
 {
     if (s_stream) s_stream.close();
+}
+
+mw_err_t mw_sd_stream_seek(uint32_t pos)
+{
+    if (!s_stream) return MW_ERR_IO;
+    return s_stream.seek(pos, SeekSet) ? MW_OK : MW_ERR_IO;
+}
+
+// --------------------------------------------------------------------------
+// Write in pieces (0.3.27: the device backup, a file of the flash's size)
+// --------------------------------------------------------------------------
+mw_err_t mw_sd_wstream_open(const char* path, bool overwrite, uint32_t* size)
+{
+    if (size) *size = 0;
+    if (s_wstream) s_wstream.close();
+    s_wstream_err = false;
+    if (!s_sd_ready) return MW_ERR_IO;
+    char full[MW_SD_PATH_MAX];
+    mw_err_t e = sd_path(full, path);
+    if (e != MW_OK) return e;
+    if (overwrite) {
+        if (!SDFS.exists(full)) return MW_ERR_IO;
+        // "r+": kept at its size, written over in place (no truncation, so
+        // the same clusters are written again).
+        s_wstream = SDFS.open(full, "r+");
+        if (!s_wstream) return MW_ERR_IO;
+        if (s_wstream.isDirectory()) { s_wstream.close(); return MW_ERR_INVALID_ARG; }
+        if (size) *size = (uint32_t)s_wstream.size();
+        if (!s_wstream.seek(0, SeekSet)) { s_wstream.close(); return MW_ERR_IO; }
+        return MW_OK;
+    }
+    s_wstream = SDFS.open(full, FILE_WRITE);   // FILE_WRITE truncates on this core
+    return s_wstream ? MW_OK : MW_ERR_IO;
+}
+
+mw_err_t mw_sd_wstream_write(const uint8_t* buf, size_t len)
+{
+    if (!s_wstream || (!buf && len)) return MW_ERR_IO;
+    size_t put = 0;
+    while (put < len) {
+        size_t chunk = len - put;
+        if (chunk > 4096) chunk = 4096;
+        const size_t n = s_wstream.write(buf + put, chunk);
+        if (n != chunk) { s_wstream_err = true; return MW_ERR_IO; }
+        put += n;
+    }
+    return MW_OK;
+}
+
+mw_err_t mw_sd_wstream_close(void)
+{
+    if (!s_wstream) return MW_ERR_IO;
+    s_wstream.flush();                // data and size to the card...
+    s_wstream.close();                // ...and the directory entry
+    const bool bad = s_wstream_err;
+    s_wstream_err = false;
+    return bad ? MW_ERR_IO : MW_OK;
+}
+
+mw_err_t mw_sd_mkdir(const char* path)
+{
+    if (!s_sd_ready) return MW_ERR_IO;
+    char full[MW_SD_PATH_MAX];
+    mw_err_t e = sd_path(full, path);
+    if (e != MW_OK) return e;
+    if (SDFS.exists(full)) return MW_OK;
+    return SDFS.mkdir(full) ? MW_OK : MW_ERR_IO;
+}
+
+mw_err_t mw_sd_free_bytes(uint64_t* out)
+{
+    if (out) *out = 0;
+    if (!s_sd_ready || !out) return MW_ERR_IO;
+    const uint64_t total = SDFS.totalBytes(), used = SDFS.usedBytes();
+    *out = total > used ? total - used : 0;
+    return MW_OK;
 }
 
 // --------------------------------------------------------------------------

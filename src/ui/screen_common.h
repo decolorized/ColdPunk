@@ -279,6 +279,18 @@ typedef enum {
     XSTR_OWNLOGO_PICK, XSTR_OWNLOGO_NO_FILES, XSTR_OWNLOGO_NOT_BMP, XSTR_OWNLOGO_KIND,
     XSTR_OWNLOGO_SIZE, XSTR_OWNLOGO_NO_MEM, XSTR_OWNLOGO_NO_ROOM, XSTR_OWNLOGO_NO_KEY,
     XSTR_OWNLOGO_FAIL, XSTR_OWNLOGO_KEEP_Q, XSTR_OWNLOGO_KEEP,
+    // 0.3.27 device backup
+    XSTR_BK_TITLE, XSTR_BK_SUB, XSTR_BK_NEW, XSTR_BK_FOREIGN, XSTR_BK_FILE_SUB,
+    XSTR_BK_CHECK, XSTR_BK_RESTORE, XSTR_BK_WIPE, XSTR_BK_CREATE_Q,
+    XSTR_BK_ST_READ, XSTR_BK_ST_VERIFY, XSTR_BK_ST_CHECK, XSTR_BK_ST_SCAN,
+    XSTR_BK_ST_WRITE, XSTR_BK_ST_WIPE, XSTR_BK_DONE, XSTR_BK_NO_ROOM, XSTR_BK_TOO_MANY,
+    XSTR_BK_VERIFY_FAIL, XSTR_BK_FAIL_IO, XSTR_BK_WHY_OK, XSTR_BK_WHY_NOT,
+    XSTR_BK_WHY_OTHER, XSTR_BK_WHY_NO_KEY, XSTR_BK_WHY_DAMAGED, XSTR_BK_WHY_SIZE,
+    XSTR_BK_WHY_SECURITY, XSTR_BK_WHY_LAYOUT, XSTR_BK_WHY_EPOCH, XSTR_BK_WHY_FMT,
+    XSTR_BK_WHY_SAME, XSTR_BK_WHY_BOOT_BAD, XSTR_BK_NEED_RCV, XSTR_BK_RCV_GO,
+    XSTR_BK_PLAN, XSTR_BK_PLAN_RUN, XSTR_BK_PLAN_BOOT, XSTR_BK_RESTORE_W,
+    XSTR_BK_RESTORE_CODE, XSTR_BK_RESTORED, XSTR_BK_RESTORE_FAIL, XSTR_BK_WIPE_Q,
+    XSTR_BK_WIPED, XSTR_BK_BEFORE_FWU, XSTR_BK_MAKE, XSTR_BK_SKIP,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -638,6 +650,10 @@ void mw_screen_settings_run(void);
 // (recovery: shows only) and the update from the SD card.
 void mw_settings_firmware_check(bool recovery);
 void mw_settings_fw_sd_update(void);
+// 0.3.27: device backup to the SD card (Settings > Firmware, recovery menu).
+void mw_settings_backup(void);
+// Makes a copy after asking; true when a verified copy is on the card.
+bool mw_settings_backup_create(void);
 // TZ 8.1: the one-shot, IRREVERSIBLE eFuse HMAC key burn, behind a double
 // confirmation that spells out what is burned and that it can never be
 // changed without replacing the chip. Returns true when the key is

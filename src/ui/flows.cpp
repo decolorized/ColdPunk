@@ -2933,16 +2933,19 @@ static void recovery_menu(void) {
     int focus = 0;
     for (;;) {
         if (lock_requested()) return;
-        enum { R_CHECK, R_SD, R_BACK, R_KEEP, R_LEAVE, R_LOCK };
+        enum { R_CHECK, R_SD, R_BACKUP, R_BACK, R_KEEP, R_LEAVE, R_LOCK };
         char back_ver[16];
         const bool way_back = mw_fw_recovery_way_back(back_ver);
         static char sub[200], back_item[64];
         snprintf(sub, sizeof(sub), TX(XSTR_RCV_SUB), mw_fw_self_info()->version);
-        const char* items[6];
-        const char* icons[6];
-        int act[6], n = 0;
+        const char* items[7];
+        const char* icons[7];
+        int act[7], n = 0;
         items[n] = TX(XSTR_FW_CHECK);  icons[n] = LV_SYMBOL_OK;       act[n++] = R_CHECK;
         items[n] = TX(XSTR_FWU_TITLE); icons[n] = LV_SYMBOL_DOWNLOAD; act[n++] = R_SD;
+        if (mw_hal_caps()->has_sd) {                                   // 0.3.27
+            items[n] = TX(XSTR_BK_TITLE); icons[n] = LV_SYMBOL_SD_CARD; act[n++] = R_BACKUP;
+        }
         if (way_back) {
             snprintf(back_item, sizeof(back_item), TX(XSTR_RCV_BACK), back_ver);
             items[n] = back_item;         icons[n] = LV_SYMBOL_REFRESH; act[n++] = R_BACK;
@@ -2970,6 +2973,7 @@ static void recovery_menu(void) {
         switch (act[r]) {
         case R_CHECK: mw_settings_firmware_check(true); break;
         case R_SD:    mw_settings_fw_sd_update();       break;
+        case R_BACKUP: mw_settings_backup();            break;
         case R_BACK:
         case R_LEAVE:
             // On trial: the bootloader gives this slot up and starts the
