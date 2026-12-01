@@ -260,6 +260,22 @@ typedef enum {
     XSTR_FW_ONCE_Q, XSTR_FW_FMT_OLDER, XSTR_FW_ONCE_GO, XSTR_FW_FOREVER_Q,
     XSTR_FW_FOREVER_CODE, XSTR_RCV_TITLE, XSTR_RCV_SUB, XSTR_RCV_BACK, XSTR_RCV_KEEP,
     XSTR_RCV_KEEP_Q, XSTR_RCV_LEAVE, XSTR_RCV_RESTARTING,
+    // Device ID and authenticity challenge on the password screen (0.3.21)
+    XSTR_DEVID_TITLE, XSTR_DEVID_BODY, XSTR_DEVID_CHECK, XSTR_DEVID_PHRASE, XSTR_DEVID_ANSWER,
+    // Settings groups (0.3.21)
+    XSTR_SETG_SCREEN, XSTR_SETG_INPUT, XSTR_SETG_SECURITY, XSTR_SETG_ACCOUNT,
+    XSTR_SETG_FIRMWARE, XSTR_SETG_SYSTEM,
+    // Wipe password, warning before the last attempts (0.3.21)
+    XSTR_WIPE_PW, XSTR_WIPE_HINT, XSTR_WIPE_SET, XSTR_WIPE_CLEAR, XSTR_WIPE_NEW,
+    XSTR_WIPE_DONE, XSTR_WIPE_CLEARED, XSTR_WIPE_TAKEN, XSTR_PW_WARN_LEFT, XSTR_PW_WARN_GO,
+    // Logo of the progress page in Settings (0.3.20)
+    XSTR_LOGO, XSTR_LOGO_STICKER, XSTR_LOGO_HEART, XSTR_LOGO_COIN,
+    // The device's own logo (0.3.21, logo_custom.cpp)
+    XSTR_LOGO_OWN, XSTR_LOGO_OWN_ITEM, XSTR_OWNLOGO_TITLE, XSTR_OWNLOGO_GREET,
+    XSTR_OWNLOGO_FROM_SD, XSTR_OWNLOGO_SHOW, XSTR_OWNLOGO_REMOVE, XSTR_OWNLOGO_REMOVE_Q,
+    XSTR_OWNLOGO_PICK, XSTR_OWNLOGO_NO_FILES, XSTR_OWNLOGO_NOT_BMP, XSTR_OWNLOGO_KIND,
+    XSTR_OWNLOGO_SIZE, XSTR_OWNLOGO_NO_MEM, XSTR_OWNLOGO_NO_ROOM, XSTR_OWNLOGO_NO_KEY,
+    XSTR_OWNLOGO_FAIL, XSTR_OWNLOGO_KEEP_Q, XSTR_OWNLOGO_KEEP,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -321,6 +337,28 @@ lv_group_t* mw_ui_group_current(void);
 //  Settings cache
 // ===========================================================================
 const mw_settings_t* mw_ui_settings(void);
+// 0.3.20: the progress page's logo (MW_LOGO_PICK_* of logo_select.h):
+// whether the build carries `pick`, and the one shown now (-1: none).
+bool                 mw_ui_logo_available(int pick);
+int                  mw_ui_logo_pick(void);
+// 0.3.21: the device's own logo (wallet/dev_logo.h, logo_custom.cpp).
+//   reload()      crypto task: opens the file again (after a login, after a
+//                 change); the progress page shows it while someone is
+//                 logged in, in place of the logo above
+//   set()         one is open
+//   pixels()      unpacked into PSRAM (only with the reserve left, see
+//                 logo_alloc), w*h*3 bytes RGB565A8; NULL: none or no memory.
+//                 Freed with mw_ui_logo_psram_free(), as is mw_ui_logo_psram()
+//   greet()       after a login: shows it (a few seconds or a tap), nothing
+//                 when there is none
+//   custom_menu() Settings > Logo > own logo: from the SD card, show, remove
+void                 mw_ui_logo_custom_reload(void);
+bool                 mw_ui_logo_custom_set(void);
+uint8_t*             mw_ui_logo_custom_pixels(int* w, int* h);
+void*                mw_ui_logo_psram(size_t n);
+void                 mw_ui_logo_psram_free(void* p);
+void                 mw_ui_logo_greet(void);
+void                 mw_ui_logo_custom_menu(void);
 void                 mw_ui_settings_reload(void);
 mw_err_t             mw_ui_settings_store(const mw_settings_t* s);
 // 0.3.11: mw_ui_rotation_supported / mw_ui_set_rotation are in ui.h.
@@ -583,6 +621,8 @@ void     mw_ui_busy_hide_job(void);
 // record with its counter last, so a cut in between wipes again at the next
 // start). Restarts; never returns.
 void     mw_shell_wipe_device(void);
+// 0.3.21: the same, shown as the password check (the wipe password).
+void     mw_shell_wipe_device_quiet(void);
 // Viewfinder + UR assembly progress. Returns true when the sequence completed:
 // the payload (the CBOR byte string unwrapped) at buf[0..*len_out), the UR
 // type in `type_out` (may be NULL).

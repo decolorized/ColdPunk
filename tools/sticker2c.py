@@ -81,9 +81,11 @@ def _lum(r, g, b):
     return (0.299 * r + 0.587 * g + 0.114 * b) / 255
 
 
-def themed(im):
-    """Gradient-map the picture into the theme colours, keeping alpha."""
-    im = im.copy()
+def theme_mapper(im):
+    """The colour map of themed(), levelled on the picture `im` (RGBA):
+    returns f((r, g, b)) -> (r, g, b). tools/svgheart2c.py maps the colours
+    of res/sticker.svg with the map of res/sticker.webp, so both hearts end
+    up with the same colours."""
     px = im.load()
     pts = [(x, y) for y in range(im.height) for x in range(im.width) if px[x, y][3]]
     ls = sorted(_lum(*px[x, y][:3]) for x, y in pts if _orangeness(*px[x, y][:3]) > 0.5)
@@ -105,12 +107,26 @@ def themed(im):
             return ACCENT_AT_MEDIAN - (ACCENT_AT_MEDIAN - ACCENT_AT_P10) * (med - lum) / max(med - p10, 1e-3)
         return ACCENT_AT_MEDIAN + (ACCENT_AT_P90 - ACCENT_AT_MEDIAN) * (lum - med) / max(p90 - med, 1e-3)
 
-    for x, y in pts:
-        r, g, b, a = px[x, y]
+    def colour(rgb):
+        r, g, b = rgb
         lum = _lum(r, g, b)
         w = _orangeness(r, g, b)
         c = _lerp(_ramp(THEME_GREY, grey_t(lum)), _ramp(THEME_ACCENT, accent_t(lum)), w)
-        px[x, y] = (int(c[0] + .5), int(c[1] + .5), int(c[2] + .5), a)
+        return (int(c[0] + .5), int(c[1] + .5), int(c[2] + .5))
+
+    return colour
+
+
+def themed(im):
+    """Gradient-map the picture into the theme colours, keeping alpha."""
+    im = im.copy()
+    colour = theme_mapper(im)
+    px = im.load()
+    for y in range(im.height):
+        for x in range(im.width):
+            r, g, b, a = px[x, y]
+            if a:
+                px[x, y] = colour((r, g, b)) + (a,)
     return im
 
 

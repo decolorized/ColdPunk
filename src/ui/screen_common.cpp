@@ -10,7 +10,9 @@
 #include "../hal/log.h"
 #include "logo_select.h"
 #include "logo_raster.h"
+#include "heart_raster.h"
 #include "lz4_block.h"
+#include "../wallet/dev_logo.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -841,36 +843,147 @@ typedef struct {
 static progress_ctx_t s_progress;
 
 // ---- the logo on the progress page ----------------------------------------
-// Which logo the build carries: logo_select.h (LOGO= of coldpunk.conf).
-//   raw  the sticker straight from flash, no RAM
-//   lz4  the sticker unpacked (lz4_block.c) into PSRAM while the page is open
-//   svg  the round symbol drawn (logo_raster.c) into PSRAM at the page's size
+// Which logos the build carries: logo_select.h (LOGO= of coldpunk.conf);
+// which one is shown: Settings > Logo (mw_settings_t.logo, 0.3.20).
+//   sticker  raw: straight from flash, no RAM; lz4: unpacked (lz4_block.c)
+//            into PSRAM while the page is open
+//   heart    drawn (heart_raster.c) into PSRAM at the page's size
+//   coin     the round symbol drawn (logo_raster.c) into PSRAM likewise
 // The PSRAM buffers (w*h*3 bytes: 186 KB for the 256 px sticker) never come
 // from the internal heap, which the crypto task needs while this page is up,
-// nor from LVGL's 48 KB pool; no PSRAM -> no logo. A sticker taller than the
-// room is drawn scaled down.
+// nor from LVGL's 48 KB pool. 0.3.20: the logo comes last - it takes PSRAM
+// only when MW_LOGO_PSRAM_RESERVE stays free after it for the work the page
+// shows (signing, an SD update read into PSRAM); otherwise no logo. A
+// sticker taller than the room is drawn scaled down.
+// 0.3.21: after a login the device's own logo (Settings > Logo > from the
+// SD card, wallet/dev_logo.h) takes the place of all three: its packed form
+// (at most 64 KB) is kept in PSRAM from the login on, opened on the crypto
+// task (mw_ui_logo_custom_reload), and unpacked for the page like the
+// sticker, under the same reserve rule; scaled to the room both ways.
 #define MW_LOGO_SHOW_MIN 64
 #define MW_LOGO_SHOW_MAX 320
-#if LVGL_VERSION_MAJOR >= 9 && MW_LOGO_KIND != MW_LOGO_NONE
+#define MW_LOGO_PSRAM_RESERVE (1024u * 1024u)
+// Whether the build carries logo `pick` (MW_LOGO_PICK_*; Settings lists
+// only these).
+bool mw_ui_logo_available(int pick) {
+    switch (pick) {
+    case MW_LOGO_PICK_STICKER: return MW_LOGO_HAS_STICKER;
+    case MW_LOGO_PICK_HEART:
+    case MW_LOGO_PICK_COIN:    return MW_LOGO_HAS_VECTOR && LVGL_VERSION_MAJOR >= 9;
+    default:                   return false;
+    }
+}
+
+// The logo to show: Settings > Logo when the build carries it, else the
+// default (the sticker, else the heart); -1: none.
+int mw_ui_logo_pick(void) {
+    const mw_settings_t* st = mw_ui_settings();
+    const int p = st ? (int)st->logo : MW_LOGO_PICK_DEFAULT;
+    if (mw_ui_logo_available(p)) return p;
+    if (mw_ui_logo_available(MW_LOGO_PICK_STICKER)) return MW_LOGO_PICK_STICKER;
+    if (mw_ui_logo_available(MW_LOGO_PICK_HEART))   return MW_LOGO_PICK_HEART;
+    return -1;
+}
+
+#define MW_LOGO_ANY (MW_LOGO_KIND != MW_LOGO_NONE || MW_LOGO_HAS_CUSTOM)
+
+// PSRAM for a logo, only when the reserve stays free after it (NULL: none).
+__attribute__((unused)) static void* logo_alloc(size_t need) {
+#if defined(MW_LOGO_PSRAM)
+    const uint32_t caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    const size_t free_now = heap_caps_get_free_size(caps);
+    if (need > heap_caps_get_largest_free_block(caps) ||
+        free_now < need + MW_LOGO_PSRAM_RESERVE) {
+        MW_LOGD("ui", "logo: %u bytes would leave less than %u of %u free PSRAM",
+                (unsigned)need, (unsigned)MW_LOGO_PSRAM_RESERVE, (unsigned)free_now);
+        return NULL;
+    }
+    return heap_caps_malloc(need, caps);
+#else
+    return malloc(need);                                 // host build
+#endif
+}
+__attribute__((unused)) static void logo_release(void* p) {
+#if defined(MW_LOGO_PSRAM)
+    if (p) heap_caps_free(p);
+#else
+    free(p);
+#endif
+}
+
+// ---- the device's own logo (0.3.21) ----
+// The packed picture (mw_devlogo_open), kept from the login on; changed only
+// by the crypto task, read by the LVGL task under the LVGL lock.
+static uint8_t* s_custom_blob = NULL;
+static size_t   s_custom_len  = 0;
+static int      s_custom_w, s_custom_h;
+
+void mw_ui_logo_custom_reload(void) {
+#if MW_LOGO_HAS_CUSTOM
+    mw_ui_lock();
+    uint8_t* old = s_custom_blob;
+    s_custom_blob = NULL;
+    s_custom_len = 0;
+    mw_ui_unlock();
+    logo_release(old);
+    if (!mw_devlogo_present()) return;
+    uint8_t* blob = NULL;
+    size_t len = 0;
+    int w = 0, h = 0;
+    mw_err_t e = mw_devlogo_open(logo_alloc, &blob, &len);
+    if (e == MW_OK) e = mw_devlogo_info(blob, len, &w, &h);
+    if (e != MW_OK) {
+        MW_LOGE("ui", "own logo not opened (%d)", (int)e);
+        logo_release(blob);
+        return;
+    }
+    mw_ui_lock();
+    s_custom_blob = blob;
+    s_custom_len = len;
+    s_custom_w = w;
+    s_custom_h = h;
+    mw_ui_unlock();
+#endif
+}
+
+bool mw_ui_logo_custom_set(void) {
+    return MW_LOGO_HAS_CUSTOM && s_custom_blob != NULL;
+}
+
+void* mw_ui_logo_psram(size_t n)      { return logo_alloc(n); }
+void  mw_ui_logo_psram_free(void* p)  { logo_release(p); }
+
+uint8_t* mw_ui_logo_custom_pixels(int* w, int* h) {
+    if (!w || !h) return NULL;
+    uint8_t* px = NULL;
+    mw_ui_lock();
+    if (s_custom_blob) {
+        px = (uint8_t*)logo_alloc((size_t)s_custom_w * (size_t)s_custom_h * 3u);
+        if (px && mw_devlogo_unpack(s_custom_blob, s_custom_len, px) != MW_OK) {
+            logo_release(px);
+            px = NULL;
+        }
+        *w = s_custom_w;
+        *h = s_custom_h;
+    }
+    mw_ui_unlock();
+    return px;
+}
+
+// Shown only while someone is logged in.
+__attribute__((unused)) static bool custom_shown(void) {
+    return s_custom_blob != NULL && mw_secure_user_key_present();
+}
+
+#if LVGL_VERSION_MAJOR >= 9 && MW_LOGO_ANY
 static uint8_t*       s_logo_buf = NULL;
 static lv_image_dsc_t s_logo_dsc;
+static bool           s_logo_custom = false;    // the one logo_make() made
 
 static void logo_free(void) {
     if (!s_logo_buf) return;
-#if defined(MW_LOGO_PSRAM)
-    heap_caps_free(s_logo_buf);
-#else
-    free(s_logo_buf);
-#endif
+    logo_release(s_logo_buf);
     s_logo_buf = NULL;
-}
-
-static uint8_t* logo_alloc(size_t need) {
-#if defined(MW_LOGO_PSRAM)
-    return (uint8_t*)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-#else
-    return (uint8_t*)malloc(need);                       // host build
-#endif
 }
 
 static void logo_dsc(int w, int h, const uint8_t* data) {
@@ -887,37 +1000,57 @@ static void logo_dsc(int w, int h, const uint8_t* data) {
 // The logo for a square of `room` px (already capped to SHOW_MAX), or NULL.
 static const lv_image_dsc_t* logo_make(int room) {
     logo_free();
+    s_logo_custom = false;
     if (room < MW_LOGO_SHOW_MIN) return NULL;
-#if MW_LOGO_KIND == MW_LOGO_RAW
-    logo_dsc(MW_LOGO_W, MW_LOGO_H, mw_logo_sticker_map);
-    return &s_logo_dsc;
-#elif MW_LOGO_KIND == MW_LOGO_LZ4
-    const size_t need = (size_t)MW_LOGO_RAW_BYTES;
-    s_logo_buf = logo_alloc(need);
-    if (!s_logo_buf) {
-        MW_LOGD("ui", "logo: no PSRAM for %u bytes", (unsigned)need);
-        return NULL;
+    if (custom_shown()) {
+        const size_t need = (size_t)s_custom_w * (size_t)s_custom_h * 3u;
+        s_logo_buf = (uint8_t*)logo_alloc(need);
+        if (!s_logo_buf) return NULL;
+        if (mw_devlogo_unpack(s_custom_blob, s_custom_len, s_logo_buf) != MW_OK) {
+            logo_free();
+            return NULL;
+        }
+        logo_dsc(s_custom_w, s_custom_h, s_logo_buf);
+        s_logo_custom = true;
+        return &s_logo_dsc;
     }
-    if (mw_lz4_block_decode(mw_logo_sticker_lz4, sizeof(mw_logo_sticker_lz4),
-                            s_logo_buf, need) != (long)need) {
-        MW_LOGD("ui", "logo: bad LZ4 data");
-        logo_free();
-        return NULL;
+    const int pick = mw_ui_logo_pick();
+#if MW_LOGO_HAS_STICKER
+    if (pick == MW_LOGO_PICK_STICKER) {
+#  if MW_LOGO_KIND == MW_LOGO_RAW
+        logo_dsc(MW_LOGO_W, MW_LOGO_H, mw_logo_sticker_map);
+        return &s_logo_dsc;
+#  else
+        const size_t need = (size_t)MW_LOGO_RAW_BYTES;
+        s_logo_buf = (uint8_t*)logo_alloc(need);
+        if (!s_logo_buf) return NULL;
+        if (mw_lz4_block_decode(mw_logo_sticker_lz4, sizeof(mw_logo_sticker_lz4),
+                                s_logo_buf, need) != (long)need) {
+            MW_LOGD("ui", "logo: bad LZ4 data");
+            logo_free();
+            return NULL;
+        }
+        logo_dsc(MW_LOGO_W, MW_LOGO_H, s_logo_buf);
+        return &s_logo_dsc;
+#  endif
     }
-    logo_dsc(MW_LOGO_W, MW_LOGO_H, s_logo_buf);
-    return &s_logo_dsc;
-#else   // MW_LOGO_SVG
-    const int n = room;
-    if (n > MW_LOGO_MAX_PX) return NULL;
-    s_logo_buf = logo_alloc(mw_logo_raster_bytes(n));
-    if (!s_logo_buf) {
-        MW_LOGD("ui", "logo: no PSRAM for %d px", n);
-        return NULL;
-    }
-    if (mw_logo_raster(s_logo_buf, n) != 0) { logo_free(); return NULL; }
-    logo_dsc(n, n, s_logo_buf);
-    return &s_logo_dsc;
 #endif
+#if MW_LOGO_HAS_VECTOR
+    if (pick == MW_LOGO_PICK_HEART || pick == MW_LOGO_PICK_COIN) {
+        const int n = room;
+        const bool heart = (pick == MW_LOGO_PICK_HEART);
+        if (n > (heart ? MW_HEART_MAX_PX : MW_LOGO_MAX_PX)) return NULL;
+        s_logo_buf = (uint8_t*)logo_alloc(heart ? mw_heart_raster_bytes(n) : mw_logo_raster_bytes(n));
+        if (!s_logo_buf) return NULL;
+        if ((heart ? mw_heart_raster(s_logo_buf, n) : mw_logo_raster(s_logo_buf, n)) != 0) {
+            logo_free();
+            return NULL;
+        }
+        logo_dsc(n, n, s_logo_buf);
+        return &s_logo_dsc;
+    }
+#endif
+    return NULL;
 }
 
 // The image goes with its page. Nothing draws between LVGL refreshes (the
@@ -996,7 +1129,7 @@ static void progress_job(void* arg) {
         // the sticker at its own size or scaled down, the vector symbol at
         // the room's size (64..320 px). None on monochrome panels, when 64 px
         // does not fit, or when its PSRAM buffer cannot be had.
-#if LVGL_VERSION_MAJOR >= 9 && MW_LOGO_KIND != MW_LOGO_NONE
+#if LVGL_VERSION_MAJOR >= 9 && MW_LOGO_ANY
         if (!m->mono) {
             lv_obj_update_layout(c->page.scr);
             lv_coord_t room = lv_obj_get_content_height(area);
@@ -1011,8 +1144,9 @@ static void progress_job(void* arg) {
                 lv_obj_add_event_cb(img, logo_del_cb, LV_EVENT_DELETE, NULL);
                 const lv_coord_t big = (lv_coord_t)(logo->header.w > logo->header.h
                                                     ? logo->header.w : logo->header.h);
-                if (big > room) {
-                    // Shrink to fit (256 = 1:1). The widget keeps the
+                if (big > room || (s_logo_custom && big < room)) {
+                    // Shrink to fit (256 = 1:1); the owner's own picture
+                    // also grows to the room. The widget keeps the
                     // picture's own size, so centring stays right.
                     lv_image_set_scale(img, (uint32_t)(256 * room / big));
                 }

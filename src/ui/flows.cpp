@@ -60,6 +60,7 @@
 #include "../transfer/sd_files.h"
 #include "../hal/display_drivers.h"
 #include "../wallet/device_auth.h"
+#include "../wallet/device_id.h"
 #include "../wallet/file_store.h"
 #include "../wallet/flash_layout.h"
 #include "../wallet/fw_update.h"
@@ -245,7 +246,8 @@ static void auth_report(mw_err_t e) {
     char msg[160];
     if (e == MW_ERR_DECRYPT) {
         snprintf(msg, sizeof(msg), TX(XSTR_PW_WRONG), (int)mw_device_auth_failed_attempts());
-        if (mw_device_auth_child_pin_due()) {
+        if (mw_device_auth_child_pin_due() ||
+            mw_device_auth_attempts_left() <= MW_PW_WARN_LEFT) {
             size_t n = strlen(msg);
             snprintf(msg + n, sizeof(msg) - n, "\n");
             n = strlen(msg);
@@ -278,6 +280,26 @@ extern "C" void mw_shell_wipe_device(void) {
     mw_factory_reset();                       // NVS (password record last); restarts
 }
 
+// 0.3.21: the wipe password typed at the login. The same erase, but the
+// screen keeps showing the password check (title and stage as before), so
+// someone looking over the owner's shoulder sees a check, then a restart.
+static void quiet_fs_progress(int permille) {
+    mw_ui_progress(TX(XSTR_PW_TITLE), 600 + permille * 3 / 10, TX(XSTR_PW_STAGE_CHECK));
+}
+
+extern "C" void mw_shell_wipe_device_quiet(void) {
+    MW_LOGE("auth", "erasing the device");
+    mw_device_auth_set_progress(NULL, NULL);
+    mw_fstore_set_progress(quiet_fs_progress);
+    mw_ui_progress(TX(XSTR_PW_TITLE), 600, TX(XSTR_PW_STAGE_CHECK));
+    const uint8_t one = 1;
+    (void)mw_store_blob_write(WIPE_MARK, &one, 1);
+    mw_secure_user_key_clear();
+    (void)mw_fstore_wipe_all();
+    mw_ui_progress(TX(XSTR_PW_TITLE), 950, TX(XSTR_PW_STAGE_CHECK));
+    mw_factory_reset();                       // NVS (password record last); restarts
+}
+
 // The reset phrase typed into the password field (MW_RESET_PHRASE).
 static void reset_phrase_typed(void) {
     MW_LOGE("auth", "reset phrase typed");
@@ -295,6 +317,76 @@ static bool child_pin_gate(void) {
     const size_t n = strlen(body);
     snprintf(body + n, sizeof(body) - n, TX(XSTR_PW_LEFT), mw_device_auth_attempts_left());
     return mw_ui_confirm_code(TX(XSTR_PW_TITLE), body);
+}
+
+// 0.3.21: the device ID, shown on the password screen before any login, and
+// the authenticity challenge behind it (device_id.h): any phrase in, an
+// answer only this chip can give out. Nothing of any account is involved.
+static void device_id_page(const char* id) {
+    char body[400];
+    char phrase[MW_DEVICE_CHAL_MAX_IN + 1];
+    char ans[MW_DEVICE_CHAL_STR];
+    for (;;) {
+        snprintf(body, sizeof(body), TX(XSTR_DEVID_BODY), id);
+        if (!mw_ui_confirm(TX(XSTR_DEVID_TITLE), body, TX(XSTR_DEVID_CHECK), T(STR_BACK)))
+            break;
+        memset(phrase, 0, sizeof(phrase));
+        if (ask_text(TX(XSTR_DEVID_PHRASE), phrase, sizeof(phrase)) != MW_OK) continue;
+        const mw_err_t e = mw_device_challenge(phrase, NULL, ans);
+        mw_memzero(phrase, sizeof(phrase));
+        if (e != MW_OK) { ui_err(e); break; }
+        snprintf(body, sizeof(body), TX(XSTR_DEVID_ANSWER), id, ans);
+        mw_ui_text_view(TX(XSTR_DEVID_TITLE), body);
+        mw_memzero(ans, sizeof(ans));
+    }
+    mw_memzero(body, sizeof(body));
+}
+
+// The password field of the login: caption with the device ID and an [ID]
+// key in the header that opens device_id_page(); the text typed so far
+// comes back afterwards. Without the eFuse key (bring-up) there is no ID
+// and the field is the plain one.
+static mw_err_t ask_login_password(char* out, size_t cap) {
+    char id[MW_DEVICE_ID_STR];
+    if (mw_device_id(id) != MW_OK) return ask_text(TX(XSTR_PW_ENTER), out, cap);
+    char title[64];
+    const mw_metrics_t* m = mw_metrics();
+    const bool two = m->bar_h >= 2 * lv_font_get_line_height(m->font_small);
+    if (two) snprintf(title, sizeof(title), "%s\nID %s", TX(XSTR_PW_ENTER), id);
+    else     snprintf(title, sizeof(title), "ID %s", id);
+    char keep[MW_DEVICE_PW_MAX + 1];
+    keep[0] = 0;
+    mw_err_t r;
+    for (;;) {
+        bool alt = false;
+        mw_kb_ctx_t kc;
+        memset(&kc, 0, sizeof(kc));
+        kc.mode      = MW_KB_MODE_FREE_TEXT;
+        kc.type      = mw_ui_settings()->keyboard;
+        kc.title     = title;
+        kc.initial   = keep[0] ? keep : NULL;
+        kc.alt_label = "ID";
+        kc.alt_hit   = &alt;
+        r = mw_kb_run(&kc, out, cap);
+        mw_memzero(keep, sizeof(keep));
+        if (r != MW_OK || !alt) break;
+        snprintf(keep, sizeof(keep), "%s", out);
+        mw_memzero(out, cap);
+        device_id_page(id);
+    }
+    mw_memzero(keep, sizeof(keep));
+    return r;
+}
+
+// 0.3.21: few attempts left before the wipe (MW_PW_WARN_LEFT): say so and
+// ask before every password. From MW_PW_CHILD_AT on the random-number gate
+// (child_pin_gate) asks instead, with the same count. false: back out.
+static bool attempts_warn_gate(void) {
+    const int left = mw_device_auth_attempts_left();
+    if (left > MW_PW_WARN_LEFT || left <= 0 || mw_device_auth_child_pin_due()) return true;
+    char body[200];
+    snprintf(body, sizeof(body), TX(XSTR_PW_WARN_LEFT), left);
+    return mw_ui_confirm(TX(XSTR_PW_TITLE), body, TX(XSTR_PW_WARN_GO), T(STR_BACK));
 }
 
 // Live progress of the password check / upgrade / re-key (several seconds on
@@ -387,10 +479,11 @@ static bool device_auth(void) {
                 if (mw_ui_lock_requested()) break;
             }
             if (!child_pin_gate()) break;           // back to the game
+            if (!attempts_warn_gate()) break;       // 0.3.21
             // Cancel or the input timeout: back to the game. A factory reset
             // from here is only the reset phrase (MW_RESET_PHRASE) - the way
             // out when no password opens anything any more.
-            if (ask_text(TX(XSTR_PW_ENTER), pw, sizeof(pw)) != MW_OK) break;
+            if (ask_login_password(pw, sizeof(pw)) != MW_OK) break;
             if (mw_device_pw_is_reset_phrase(pw)) {
                 mw_memzero(pw, sizeof(pw));
                 reset_phrase_typed();
@@ -411,6 +504,7 @@ static bool device_auth(void) {
                 ok = true;
                 if (mw_device_auth_save_pending())
                     MW_LOGE("auth", "failed-attempt counter not cleared in storage, will retry");
+                mw_ui_logo_greet();       // 0.3.21: the device's own logo, if any
                 if (fails_before > 0) {
                     char note[80];
                     snprintf(note, sizeof(note), TX(XSTR_PW_FAILED_SINCE), (int)fails_before);
@@ -3041,6 +3135,7 @@ extern "C" void mw_shell_run(void) {
     // The wipe after MW_PW_WIPE_AT wrong passwords; also finishes one a
     // power cut interrupted.
     mw_device_auth_set_wipe_hook(mw_shell_wipe_device);
+    mw_device_auth_set_duress_hook(mw_shell_wipe_device_quiet);   // 0.3.21
     mw_device_auth_wipe_check();
     if (mw_fstore_migration_lost()) mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_FS_LOST));
     if (mw_fstore_adopted()) mw_ui_message(TX(XSTR_FS_ADOPT_TITLE), TX(XSTR_FS_ADOPTED));

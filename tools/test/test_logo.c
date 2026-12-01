@@ -1,6 +1,7 @@
-// Monero logo: the vector rasteriser (src/ui/logo_raster.c, polygons from
-// tools/svg2logo.py in src/ui/img_monero.c) and the LZ4 block decoder of
-// the sticker logo (src/ui/lz4_block.c).
+// Monero logos: the round symbol's rasteriser (src/ui/logo_raster.c,
+// polygons from tools/svg2logo.py in src/ui/img_monero.c), the vector heart
+// (src/ui/heart_raster.c, tools/svgheart2c.py -> src/ui/img_heart.c) and the
+// LZ4 block decoder of the sticker logo (src/ui/lz4_block.c).
 //
 // SPDX-License-Identifier: MIT
 
@@ -8,6 +9,7 @@
 #include "ui/logo_raster.h"
 #include "ui/img_monero.h"
 #include "ui/lz4_block.h"
+#include "ui/heart_raster.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -41,6 +43,8 @@ MW_TEST(test_sizes)
 {
     CHECK_EQ_INT(mw_logo_pixel_bytes(96), 96 * 96 * 3);
     CHECK_EQ_INT(mw_logo_raster_bytes(96), 96 * 96 * 3 + 96 * 2 * MW_LOGO_SHAPES);
+    // 0.3.20: the scratch rows start 4-byte aligned for an odd size too.
+    CHECK_EQ_INT(mw_logo_raster_bytes(97), ((97 * 97 * 3 + 3) & ~3) + 97 * 2 * MW_LOGO_SHAPES);
     CHECK_EQ_INT(mw_logo_raster(NULL, 96), -1);
     uint8_t one[16];
     CHECK_EQ_INT(mw_logo_raster(one, 4), -1);
@@ -103,6 +107,67 @@ MW_TEST(test_left_right_symmetry)
     free(b);
 }
 
+// ---- the vector heart ------------------------------------------------------
+static uint8_t* draw_heart(int n)
+{
+    uint8_t* b = (uint8_t*)malloc(mw_heart_raster_bytes(n));
+    CHECK(b != NULL);
+    if (b) memset(b, 0xA5, mw_heart_raster_bytes(n));
+    CHECK_EQ_INT(mw_heart_raster(b, n), 0);
+    return b;
+}
+
+MW_TEST(test_heart_sizes)
+{
+    CHECK_EQ_INT(mw_heart_raster(NULL, 96), -1);
+    uint8_t one[16];
+    CHECK_EQ_INT(mw_heart_raster(one, 4), -1);
+    CHECK_EQ_INT(mw_heart_raster(one, MW_HEART_MAX_PX + 1), -1);
+    CHECK(mw_heart_raster_bytes(97) >= (size_t)97 * 97 * 3 + 97 * 10);
+}
+
+MW_TEST(test_heart_at_every_size)
+{
+    static const int sizes[] = { 64, 96, 97, 160, 256, 320, MW_HEART_MAX_PX };
+    for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; ++k) {
+        const int n = sizes[k];
+        uint8_t* b = draw_heart(n);
+        if (!b) continue;
+        // Outside the heart (corners, top centre notch, the sides): clear.
+        CHECK_EQ_INT(al(b, n, 0, 0), 0);
+        CHECK_EQ_INT(px(b, n, 0, 0), 0);
+        CHECK_EQ_INT(al(b, n, n / 2, n / 20), 0);
+        CHECK_EQ_INT(al(b, n, n / 50, n / 2), 0);
+        // The white M (left stroke) and its bar: opaque white.
+        CHECK_EQ_INT(al(b, n, n * 3 / 10, n * 42 / 100), 255);
+        CHECK_EQ_INT(px(b, n, n * 3 / 10, n * 42 / 100), 0xFFFF);
+        CHECK_EQ_INT(px(b, n, n / 2, n * 6 / 10), 0xFFFF);
+        // Upper right lobe: the theme accent (orange: lots of red, some
+        // green, little blue), opaque.
+        {
+            const uint16_t v = px(b, n, n * 3 / 4, n / 4);
+            CHECK_EQ_INT(al(b, n, n * 3 / 4, n / 4), 255);
+            CHECK((v >> 11) >= 28);
+            CHECK(((v >> 5) & 63) >= 25 && ((v >> 5) & 63) <= 48);
+            CHECK((v & 31) <= 18);
+        }
+        // Lower part: dark theme grey, opaque.
+        {
+            const uint16_t v = px(b, n, n / 2, n * 85 / 100);
+            CHECK_EQ_INT(al(b, n, n / 2, n * 85 / 100), 255);
+            CHECK((v >> 11) <= 8);
+        }
+        // The rim is anti-aliased: some partial alpha on row n/2.
+        int partial = 0;
+        for (int x = 0; x < n / 6; ++x) {
+            const uint8_t a = al(b, n, x, n / 2);
+            if (a > 0 && a < 255) partial++;
+        }
+        CHECK(partial >= 1);
+        free(b);
+    }
+}
+
 // One LZ4 block (python: lz4.block.compress(data, store_size=False)) of
 // "ColdPunk " * 6 + bytes 0..19 + 300 zero bytes: literals, an overlapping
 // match and a long match with 255-run length bytes.
@@ -136,6 +201,8 @@ int main(void)
     RUN_TEST(test_sizes);
     RUN_TEST(test_shape_at_every_size);
     RUN_TEST(test_left_right_symmetry);
+    RUN_TEST(test_heart_sizes);
+    RUN_TEST(test_heart_at_every_size);
     RUN_TEST(test_lz4_block);
     return mw_test_summary();
 }

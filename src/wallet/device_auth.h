@@ -163,6 +163,25 @@ mw_err_t mw_device_auth_check(const char* password);
 // Whether add_user() is possible now.
 bool     mw_device_auth_users_possible(void);
 
+// ---- wipe password (0.3.21, see device_auth.c) ------------------------------
+// One per device. Typed at the login it erases everything: the duress hook
+// runs (the wipe hook when none is installed); with no hook at all it is
+// just a wrong password. Nothing in storage shows whether one is set.
+// Set / replace / remove need the logged-in account's own `password`
+// (checked and counted like mw_device_auth_check()) and a record on which
+// accounts are possible (version 2, bound to the chip).
+//   set:   `wipe_pw` 8..64 characters, not the reset phrase; MW_ERR_EXISTS
+//          when it is an account's password (counted as a failed attempt,
+//          like add_user()). Setting the same one again is fine.
+//   clear: back to "none".
+// An account password can never become the wipe password, and the other way
+// round: change() and add_user() refuse it with MW_ERR_EXISTS.
+mw_err_t mw_device_auth_wipe_set(const char* password, const char* wipe_pw);
+mw_err_t mw_device_auth_wipe_clear(const char* password);
+// What the login runs for the wipe password (does not return). The shell
+// installs one that hides the erase behind the password check.
+void     mw_device_auth_set_duress_hook(mw_device_auth_wipe_fn fn);
+
 // Drops the in-RAM user key (power-off, "lock device").
 void     mw_device_auth_forget(void);
 

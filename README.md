@@ -805,6 +805,7 @@ build-idf-bootloader, build-secure, make-keys (.bat/.sh)
 lv_conf.h             LVGL configuration
 partitions.csv        flash layout
 res/                  source images (sticker.webp -> src/ui/logo_sticker_*.c,
+                      sticker.svg -> src/ui/img_heart.c,
                       monero-logo-svgrepo-com.svg -> src/ui/img_monero.c)
 src/
   config/             app_config.h - build-wide constants
@@ -812,7 +813,8 @@ src/
   data/               word lists (Monero, Polyseed/BIP39)
   monero/             keys, mnemonics, polyseed, addresses, key images, CLSAG,
                       Bulletproofs+, transaction parsing and signing, file formats
-  wallet/             account password, sealed wallet store, session, key image cache
+  wallet/             account password, sealed wallet store, session, key image cache,
+                      the device's own logo from a BMP (dev_logo.c, 0.3.21)
   transfer/           mwlink protocol (link.c), USB HID/CDC transport,
                       SD card file browser logic (sd_files.c)
   hal/                display, touch, buttons, SD (SPI and SDIO), logging, host stubs
@@ -820,10 +822,12 @@ src/
                       the logo (logo_select.h, LOGO= of coldpunk.conf):
                       logo_sticker_*.c (sticker, raw or LZ4, generated),
                       img_monero.c (outline from the SVG, generated),
-                      logo_raster.c (draws it), lz4_block.c (unpacks LZ4)
+                      logo_raster.c (draws it), lz4_block.c (LZ4 in and out),
+                      logo_custom.cpp (own logo: SD, Settings, after login)
 tools/
   svg2logo.py         SVG -> logo polygons: regenerates img_monero.c/.h
   sticker2c.py        sticker.webp -> logo_sticker_*.c (96/160/256 px, raw + LZ4)
+  svgheart2c.py       sticker.svg -> img_heart.c/.h (vector heart, theme colours)
   docs/               design, security, protocol, user guide, testing
   build/              lib.bat, lib.sh - shared code of the build scripts
   bootloader/         ESP-IDF project for the bootloader (sdkconfig.defaults, .secure)

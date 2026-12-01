@@ -37,6 +37,9 @@ typedef struct {
     // 0.3.11: screen rotation chosen in Settings, in quarter turns (0..3)
     // on top of the board's DISPLAY_ROTATION (blob byte 41; 0 = as built).
     uint8_t         rotation;
+    // 0.3.20: logo of the progress page chosen in Settings (blob byte 42):
+    // MW_LOGO_PICK_* of src/ui/logo_select.h, 0 = the build's default.
+    uint8_t         logo;
     uint8_t         version;
 } mw_settings_t;
 

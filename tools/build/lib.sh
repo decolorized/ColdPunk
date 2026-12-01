@@ -141,8 +141,10 @@ cp_conf() {
 # LOGO= of coldpunk.conf or the argument logo=...:
 #   raw   the sticker (res/sticker.webp) uncompressed, read straight from flash
 #   lz4   the sticker LZ4-packed, unpacked into PSRAM when shown
-#   svg   the round vector symbol, ~2 KB
+#   svg   no sticker: only the two vector logos (~4 KB)
 #   none  no logo
+# raw and lz4 carry the vector logos too (heart from res/sticker.svg, round
+# symbol); Settings > Logo picks one of what the build has (0.3.20).
 #   auto  (default) raw if the firmware then still leaves CP_LOGO_SPARE bytes
 #         of its slot (app0) free, else lz4 if that does, else svg: built in
 #         that order, a rebuild only recompiles the logo and links again.

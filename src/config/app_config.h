@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.19"
+#define MW_FIRMWARE_VERSION      "0.3.22"
 // 2026-12-01 (rollback_once.md): the format of what the firmware stores
 // (password record, directories, wallet and key image files, settings).
 // Raised whenever an older firmware could no longer read the files of a
@@ -76,6 +76,11 @@
 #endif
 #ifndef MW_PW_CHILD_AT
 #define MW_PW_CHILD_AT           (MW_PW_WIPE_AT - 5)
+#endif
+// 0.3.21: from this many attempts left the login warns and asks before
+// every password (until MW_PW_CHILD_AT takes over with its random number).
+#ifndef MW_PW_WARN_LEFT
+#define MW_PW_WARN_LEFT          10
 #endif
 #define MW_PW_FREE_TRIES         10
 #define MW_PW_FIRST_DELAY_MS     (60u * 1000u)

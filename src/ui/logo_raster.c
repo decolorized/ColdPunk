@@ -11,7 +11,7 @@
 // orange and grey parts are 26/256 of the size apart).
 // Coordinates are fixed point 24.8 px.
 #include "logo_select.h"
-#if MW_LOGO_KIND == MW_LOGO_SVG
+#if MW_LOGO_HAS_VECTOR
 
 #include "logo_raster.h"
 #include "img_monero.h"
@@ -25,8 +25,12 @@ size_t mw_logo_pixel_bytes(int n) {
     return (n > 0) ? (size_t)n * (size_t)n * 3u : 0;
 }
 
+// Scratch rows after the pixels, 4-byte aligned (n*n*3 is odd for an odd n;
+// unaligned uint16_t access before 0.3.20).
+static size_t scratch_at(int n) { return (mw_logo_pixel_bytes(n) + 3u) & ~(size_t)3u; }
+
 size_t mw_logo_raster_bytes(int n) {
-    return (n > 0) ? mw_logo_pixel_bytes(n) + (size_t)n * 2u * MW_LOGO_SHAPES : 0;
+    return (n > 0) ? scratch_at(n) + (size_t)n * 2u * MW_LOGO_SHAPES : 0;
 }
 
 // Point k scaled to an n px square, 1/256 px units.
@@ -71,7 +75,7 @@ int mw_logo_raster(uint8_t* buf, int n) {
     if (!buf || n < 8 || n > MW_LOGO_MAX_PX) return -1;
     uint8_t*  colour = buf;                                   // n*n*2
     uint8_t*  alpha  = buf + (size_t)n * n * 2u;              // n*n
-    uint16_t* cov    = (uint16_t*)(void*)(buf + mw_logo_pixel_bytes(n));   // SHAPES rows
+    uint16_t* cov    = (uint16_t*)(void*)(buf + scratch_at(n));   // SHAPES rows
     memset(buf, 0, mw_logo_pixel_bytes(n));
 
     for (int row = 0; row < n; ++row) {
@@ -106,4 +110,4 @@ int mw_logo_raster(uint8_t* buf, int n) {
     return 0;
 }
 
-#endif  // MW_LOGO_KIND == MW_LOGO_SVG
+#endif  // MW_LOGO_HAS_VECTOR

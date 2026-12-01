@@ -18,7 +18,10 @@
 //     111 32   wrap_new = new_key ^ H(old_key, "wrap.new")   |  otherwise
 //     143 32   wrap_old = old_key ^ H(new_key, "wrap.old")  /
 //     175  1   0 (the lifetime counter of v9..v0.2, no longer used)
-//     176 17   0 (v0.3.0 kept an account mark here; unused since 0.3.1)
+//     176 16   wipe tag (0.3.21): HMAC(key of the wipe password, WIPE_TAG)
+//              or random bytes when none is set - see "Wipe password"
+//              (zero in records of older firmware: none set)
+//     192  1   0 (v0.3.0 kept an account mark in 176..192; unused since 0.3.1)
 //
 // Derivation (version 2)
 //   PBKDF2-HMAC-SHA256, MW_DEVICE_PW_ROUNDS rounds in total. The PBKDF2 work is split into MW_DEVICE_PW_HW_STEPS chunks; between the
@@ -63,6 +66,18 @@
 //   the salt and the round count, since the other users' keys depend on
 //   them. The failed-attempt counter is the device's, shared by all users.
 //
+// Wipe password (0.3.21)
+//   One per device, set by any account after re-typing its own password. Its
+//   key is derived with the record's parameters like every user's, so the
+//   login derives it anyway: a wrong password costs nothing more, and
+//   checking the wipe password is one HMAC. Only a 16-byte tag of that key
+//   is stored, in the record; without a wipe password the same 16 bytes are
+//   random, chosen once and kept, so a dump does not tell whether one is set.
+//   It can never equal an account password (both ways: set_wipe() refuses a
+//   taken password, key_for_new() refuses the wipe password). Typed at the
+//   login it runs the duress hook (the shell erases everything) instead of
+//   counting a wrong attempt.
+//
 // SPDX-License-Identifier: MIT
 #include "device_auth.h"
 #include "secure_storage.h"
@@ -88,6 +103,8 @@ mw_err_t mw_store_blob_erase(const char* key);
 #define REC_LEN_V9   177                 // v9..v0.2 (lifetime counter, no tag)
 #define SALT_LEN     16
 #define VERIFIER_LEN 32
+#define WIPE_OFF     176
+#define WIPE_TAG_LEN 16
 
 #define FLAG_HW        0x01
 #define FLAG_CHANGING  0x02
@@ -97,6 +114,7 @@ mw_err_t mw_store_blob_erase(const char* key);
 static const char SALT_TAG_V1[] = "mw.device.pw.v1";
 static const char SALT_TAG_V2[] = "mw.device.pw.v2";
 static const char VERIFY_TAG[]  = "mw.device.verify";
+static const char WIPE_TAG[]    = "mw.device.wipe.v1";
 
 typedef struct {
     uint32_t rounds;
@@ -114,6 +132,7 @@ typedef struct {
     params_t pend;
     uint8_t  wrap_new[32];
     uint8_t  wrap_old[32];
+    uint8_t  wipe_tag[WIPE_TAG_LEN];     // see "Wipe password"
 } rec_t;
 
 static rec_t    g_rec;
@@ -133,6 +152,7 @@ void mw_device_auth_minimal(bool on) { g_minimal = on; }
 // off is back to the long delays.
 static bool     g_logged_since_boot;
 static mw_device_auth_wipe_fn g_wipe_fn;
+static mw_device_auth_wipe_fn g_duress_fn;
 
 // ---------------------------------------------------------------------------
 static void put_u32(uint8_t* p, uint32_t v) {
@@ -172,6 +192,7 @@ static mw_err_t rec_save(void) {
         memcpy(b + 143, g_rec.wrap_old, 32);
     }
     b[175] = 0;
+    memcpy(b + WIPE_OFF, g_rec.wipe_tag, WIPE_TAG_LEN);
     mw_err_t e = mw_store_blob_write(REC_KEY, b, sizeof b);
     mw_memzero(b, sizeof b);
     return e;
@@ -207,6 +228,7 @@ static mw_err_t rec_load(void) {
         memcpy(g_rec.cur.salt, b + 9, SALT_LEN);
         memcpy(g_rec.cur.verifier, b + 25, VERIFIER_LEN);
         g_rec.fails    = b[57];
+        if (len == REC_LEN) memcpy(g_rec.wipe_tag, b + WIPE_OFF, WIPE_TAG_LEN);
         g_rec.changing = (fl & FLAG_CHANGING) != 0;
         if (g_rec.changing) {
             g_rec.pend.version  = 2;
@@ -229,7 +251,26 @@ static mw_err_t rec_load(void) {
         return e;
     }
     g_rec.present = true;
+    // No wipe tag yet (older firmware, version 1): random filler, written
+    // with the next save of the record and kept from then on.
+    if (mw_ct_is_zero(g_rec.wipe_tag, WIPE_TAG_LEN)) mw_random_bytes(g_rec.wipe_tag, WIPE_TAG_LEN);
     return MW_OK;
+}
+
+// The wipe tag a key would have.
+static void wipe_tag_of(const uint8_t key[32], uint8_t tag[WIPE_TAG_LEN]) {
+    uint8_t h[32];
+    mw_hmac_sha256(key, 32, (const uint8_t*)WIPE_TAG, sizeof(WIPE_TAG) - 1, h);
+    memcpy(tag, h, WIPE_TAG_LEN);
+    mw_memzero(h, sizeof h);
+}
+static bool is_wipe_key(const uint8_t key[32]) {
+    uint8_t tag[WIPE_TAG_LEN];
+    if (!g_rec.present || mw_ct_is_zero(key, 32)) return false;
+    wipe_tag_of(key, tag);
+    const bool hit = mw_ct_equal(tag, g_rec.wipe_tag, WIPE_TAG_LEN) != 0;
+    mw_memzero(tag, sizeof tag);
+    return hit;
 }
 
 // Remembers whether the RAM record still has to reach storage. One log line
@@ -623,6 +664,7 @@ mw_err_t mw_device_auth_set(const char* password) {
     prog_finish();
     if (e != MW_OK) { mw_memzero(key, sizeof key); return e; }
     rec.present = true;
+    mw_random_bytes(rec.wipe_tag, WIPE_TAG_LEN);      // no wipe password
     g_rec = rec;
     mw_memzero(&rec, sizeof rec);
 
@@ -854,6 +896,19 @@ mw_err_t mw_device_auth_verify(const char* password) {
             e = pe;                       // storage fault: not a wrong password
         }
     }
+    // 0.3.21: not an account; the wipe password? (One HMAC of the key the
+    // check derived anyway.) The hook erases everything and restarts.
+    if (e == MW_ERR_DECRYPT && is_wipe_key(cand)) {
+        mw_memzero(cand, sizeof cand);
+        mw_memzero(newer, sizeof newer);
+        mw_memzero(key, sizeof key);
+        MW_LOGE("auth", "wipe password typed");
+        if (g_duress_fn)    g_duress_fn();
+        else if (g_wipe_fn) g_wipe_fn();
+        // No hook (tests): reported like a wrong password.
+        attempt_wrong();
+        return MW_ERR_DECRYPT;
+    }
     mw_memzero(cand, sizeof cand);
     mw_memzero(newer, sizeof newer);
     // For tuning MW_DEVICE_PW_ROUNDS on a given board (UART only: "[auth]"
@@ -981,6 +1036,7 @@ static mw_err_t key_for_new(const char* password, uint8_t key[32], params_t* nex
     }
     if (e == MW_OK && g_rec.present && mw_ct_equal(ver, g_rec.cur.verifier, VERIFIER_LEN))
         e = MW_ERR_EXISTS;
+    if (e == MW_OK && is_wipe_key(key)) e = MW_ERR_EXISTS;   // 0.3.21
     if (e == MW_OK) {
         const mw_err_t pe = mw_wallet_store_user_probe(key, NULL, NULL);
         if (pe == MW_OK)                e = MW_ERR_EXISTS;
@@ -1079,6 +1135,65 @@ mw_err_t mw_device_auth_check(const char* password) {
     mw_memzero(key, sizeof key);
     return e;
 }
+
+// ---- wipe password (0.3.21, see the top of this file) ----------------------
+mw_err_t mw_device_auth_wipe_set(const char* password, const char* wipe_pw) {
+    mw_err_t e = ensure_loaded();
+    if (e != MW_OK) return e;
+    if (!mw_secure_user_key_present() || !users_possible()) return MW_ERR_NOT_SUPPORTED;
+    if (!password_ok(wipe_pw) || mw_device_pw_is_reset_phrase(wipe_pw)) return MW_ERR_INVALID_ARG;
+    uint8_t key[32];
+    prog_stage(MW_AUTH_STAGE_NEW, (uint64_t)g_rec.cur.rounds * 2u);
+    e = session_check(password, key);
+    mw_memzero(key, sizeof key);
+    if (e == MW_OK) {
+        // The same wipe password again is fine; any account's is taken.
+        uint8_t ver[VERIFIER_LEN];
+        e = derive(wipe_pw, &g_rec.cur, key, ver);
+        if (e == MW_OK && !is_wipe_key(key)) {
+            if (mw_ct_equal(ver, g_rec.cur.verifier, VERIFIER_LEN)) {
+                e = MW_ERR_EXISTS;
+            } else {
+                const mw_err_t pe = mw_wallet_store_user_probe(key, NULL, NULL);
+                if (pe == MW_OK)               e = MW_ERR_EXISTS;
+                else if (pe != MW_ERR_DECRYPT) e = pe;
+            }
+            if (e == MW_ERR_EXISTS) attempt_failed_now();   // as in key_for_new()
+        }
+        mw_memzero(ver, sizeof ver);
+    }
+    prog_finish();
+    if (e == MW_OK) {
+        uint8_t old[WIPE_TAG_LEN];
+        memcpy(old, g_rec.wipe_tag, WIPE_TAG_LEN);
+        wipe_tag_of(key, g_rec.wipe_tag);
+        e = rec_commit();
+        if (e != MW_OK) memcpy(g_rec.wipe_tag, old, WIPE_TAG_LEN);
+        mw_memzero(old, sizeof old);
+        if (e == MW_OK) MW_LOGI("auth", "wipe password set");
+    }
+    mw_memzero(key, sizeof key);
+    return e;
+}
+
+mw_err_t mw_device_auth_wipe_clear(const char* password) {
+    mw_err_t e = ensure_loaded();
+    if (e != MW_OK) return e;
+    if (!mw_secure_user_key_present() || !g_rec.present) return MW_ERR_NOT_SUPPORTED;
+    uint8_t key[32];
+    prog_stage(MW_AUTH_STAGE_CHECK, g_rec.cur.rounds);
+    e = session_check(password, key);
+    prog_finish();
+    mw_memzero(key, sizeof key);
+    if (e != MW_OK) return e;
+    // New random filler: looks the same as "never set".
+    mw_random_bytes(g_rec.wipe_tag, WIPE_TAG_LEN);
+    e = rec_commit();
+    if (e == MW_OK) MW_LOGI("auth", "wipe password removed");
+    return e;
+}
+
+void mw_device_auth_set_duress_hook(mw_device_auth_wipe_fn fn) { g_duress_fn = fn; }
 
 bool mw_device_auth_users_possible(void) {
     return ensure_loaded() == MW_OK && users_possible();

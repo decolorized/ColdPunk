@@ -39,6 +39,7 @@
 // ---------------------------------------------------------------------------
 #include "../config/build_info.h"
 #include "screen_common.h"
+#include "logo_select.h"
 #include "../wallet/file_store.h"
 #include "../hal/log.h"
 #include "../config/app_config.h"
@@ -64,8 +65,21 @@ enum {
     SET_FORMAT, SET_LANG, SET_NET, SET_DEBUG, SET_PASSWORD, SET_ABOUT,
     SET_EFUSE, SET_RESET, SET_TOUCH_TEST, SET_USER_ADD, SET_USER_DELETE, SET_ACCOUNT,
     SET_BALANCE, SET_LOCK_FLASH, SET_BOOT_ONLY, SET_GAME, SET_FW_CHECK, SET_PT_UPDATE,
-    SET_SPACE, SET_FW_SD, SET_ROTATE
+    SET_SPACE, SET_FW_SD, SET_ROTATE, SET_LOGO,
+    SET_WIPE_PW                                        // 0.3.21
 };
+
+// 0.3.20: the logos of the progress page, in the order Settings lists them.
+static const int s_logo_picks[3] = { MW_LOGO_PICK_STICKER, MW_LOGO_PICK_HEART,
+                                     MW_LOGO_PICK_COIN };
+static const char* logo_name(int pick) {
+    switch (pick) {
+    case MW_LOGO_PICK_STICKER: return TX(XSTR_LOGO_STICKER);
+    case MW_LOGO_PICK_HEART:   return TX(XSTR_LOGO_HEART);
+    case MW_LOGO_PICK_COIN:    return TX(XSTR_LOGO_COIN);
+    default:                   return TX(XSTR_NO);
+    }
+}
 
 // The logged-in account's name, read on the crypto task before each build.
 static char s_account[MW_ACCOUNT_NAME_LEN];
@@ -83,6 +97,45 @@ typedef struct {
 } set_ctx_t;
 
 static set_ctx_t s_set;
+
+// 0.3.21: Settings open on a list of groups; a group shows its own rows.
+// An action not listed in set_group_of() lands in "System", so a row added
+// later is never lost.
+enum { SETG_SCREEN = 0, SETG_INPUT, SETG_SECURITY, SETG_ACCOUNT, SETG_FIRMWARE,
+       SETG_SYSTEM, SETG_COUNT };
+#define SET_GROUP_BASE 100            // row action of group g: SET_GROUP_BASE + g
+static int s_group = -1;              // -1: the list of groups
+static int s_group_focus = 0;         // row of the group last opened
+
+static int set_group_of(int action) {
+    switch (action) {
+    case SET_BRIGHT: case SET_ROTATE: case SET_LOGO: case SET_CALIB: case SET_TOUCH_TEST:
+        return SETG_SCREEN;
+    case SET_KB: case SET_LAYOUT: case SET_LANG:
+        return SETG_INPUT;
+    case SET_PASSWORD: case SET_WIPE_PW: case SET_AUTOLOCK: case SET_GAME: case SET_EFUSE:
+    case SET_BOOT_ONLY: case SET_LOCK_FLASH:
+        return SETG_SECURITY;
+    case SET_ACCOUNT: case SET_USER_ADD: case SET_USER_DELETE: case SET_BALANCE:
+    case SET_SPACE:
+        return SETG_ACCOUNT;
+    case SET_ABOUT: case SET_FW_CHECK: case SET_FW_SD: case SET_PT_UPDATE:
+        return SETG_FIRMWARE;
+    default:
+        return SETG_SYSTEM;
+    }
+}
+
+static const char* set_group_name(int g) {
+    switch (g) {
+    case SETG_SCREEN:   return TX(XSTR_SETG_SCREEN);
+    case SETG_INPUT:    return TX(XSTR_SETG_INPUT);
+    case SETG_SECURITY: return TX(XSTR_SETG_SECURITY);
+    case SETG_ACCOUNT:  return TX(XSTR_SETG_ACCOUNT);
+    case SETG_FIRMWARE: return TX(XSTR_SETG_FIRMWARE);
+    default:            return TX(XSTR_SETG_SYSTEM);
+    }
+}
 
 // Row index -> SET_* action. Filled by settings_build() on every rebuild.
 #define SET_MAX_ROWS 28
@@ -127,7 +180,8 @@ static void settings_build(void* arg) {
     set_ctx_t* c = (set_ctx_t*)arg;
     char buf[32];
 
-    mw_ui_page_create(&c->page, T(STR_MAIN_SETTINGS), true);
+    mw_ui_page_create(&c->page, s_group < 0 ? T(STR_MAIN_SETTINGS) : set_group_name(s_group),
+                      true);
     mw_ui_page_set_escape(&c->page, set_escape, c);
 
     lv_obj_t* list = mw_ui_list(c->page.body);
@@ -136,7 +190,7 @@ static void settings_build(void* arg) {
 
     s_set_count = 0;
 
-    auto add = [&](const char* icon, const char* key, const char* value, int action) {
+    auto add_row = [&](const char* icon, const char* key, const char* value, int action) {
         if (s_set_count >= SET_MAX_ROWS) return;
         char line[80];
         if (value && value[0]) snprintf(line, sizeof(line), "%s: %s", key, value);
@@ -149,6 +203,17 @@ static void settings_build(void* arg) {
         if (idx == focus_target) focus_row = row;
         s_set_count++;
     };
+    // The rows below go only into their own group's page.
+    auto add = [&](const char* icon, const char* key, const char* value, int action) {
+        if (s_group >= 0 && set_group_of(action) == s_group) add_row(icon, key, value, action);
+    };
+    if (s_group < 0) {
+        static const char* const icons[SETG_COUNT] = {
+            LV_SYMBOL_EYE_OPEN, LV_SYMBOL_KEYBOARD, LV_SYMBOL_CHARGE,
+            LV_SYMBOL_HOME, LV_SYMBOL_DOWNLOAD, LV_SYMBOL_SETTINGS };
+        for (int g = 0; g < SETG_COUNT; g++)
+            add_row(icons[g], set_group_name(g), NULL, SET_GROUP_BASE + g);
+    }
 
     add(LV_SYMBOL_KEYBOARD, T(STR_SETTINGS_KEYBOARD),
         (c->s.keyboard == KEYBOARD_SCROLL) ? TX(XSTR_KB_SCROLL) : TX(XSTR_KB_FULL),
@@ -171,6 +236,20 @@ static void settings_build(void* arg) {
     if (mw_ui_rotation_supported()) {
         snprintf(buf, sizeof(buf), TX(XSTR_ROT_DEG), 90 * (int)(c->s.rotation & 3));
         add(LV_SYMBOL_REFRESH, TX(XSTR_ROTATION), buf, SET_ROTATE);
+    }
+
+    // 0.3.20: the progress page's logo, when the build carries more than one;
+    // 0.3.21: or the device's own logo is possible (logo_custom.cpp).
+    {
+        int avail = 0;
+        for (int i = 0; i < 3; i++) avail += mw_ui_logo_available(s_logo_picks[i]) ? 1 : 0;
+        if (avail > 1 || MW_LOGO_HAS_CUSTOM) {
+            const int cur = (c->s.logo != MW_LOGO_PICK_DEFAULT &&
+                             mw_ui_logo_available(c->s.logo)) ? (int)c->s.logo
+                                                              : mw_ui_logo_pick();
+            add(LV_SYMBOL_IMAGE, TX(XSTR_LOGO),
+                mw_ui_logo_custom_set() ? TX(XSTR_LOGO_OWN) : logo_name(cur), SET_LOGO);
+        }
     }
 
     if (mw_hal_caps()->has_touch) {
@@ -196,6 +275,9 @@ static void settings_build(void* arg) {
         c->s.game ? TX(XSTR_ON) : TX(XSTR_OFF), SET_GAME);
 
     add(LV_SYMBOL_CHARGE,   TX(XSTR_PW_CHANGE), NULL, SET_PASSWORD);
+    // 0.3.21: no "set / not set" on the row: nothing shows whether one exists.
+    if (mw_device_auth_users_possible())
+        add(LV_SYMBOL_TRASH, TX(XSTR_WIPE_PW), NULL, SET_WIPE_PW);
     add(LV_SYMBOL_EDIT,     TX(XSTR_ACCOUNT_NAME), s_account, SET_ACCOUNT);
     add(LV_SYMBOL_PLUS,     TX(XSTR_USER_ADD), NULL, SET_USER_ADD);
     add(LV_SYMBOL_CLOSE,    TX(XSTR_USER_DELETE), NULL, SET_USER_DELETE);
@@ -799,6 +881,77 @@ static void change_password(void) {
 
     mw_memzero(old_pw, sizeof(old_pw));
     mw_memzero(new_pw, sizeof(new_pw));
+    mw_memzero(again, sizeof(again));
+    mw_session_wipe_input();
+}
+
+// ---------------------------------------------------------------------------
+//  Wipe password (0.3.21, device_auth.h): set, replace or remove, after the
+//  account's own password.
+// ---------------------------------------------------------------------------
+static void wipe_password(void) {
+    char cur[MW_DEVICE_PW_MAX + 1];
+    char pw[MW_DEVICE_PW_MAX + 1];
+    char again[MW_DEVICE_PW_MAX + 1];
+    memset(cur, 0, sizeof(cur));
+    memset(pw, 0, sizeof(pw));
+    memset(again, 0, sizeof(again));
+    const uint32_t wait_ms = mw_device_auth_lockout_ms();
+    if (wait_ms) {
+        char msg[96];
+        mw_ui_lockout_text(wait_ms, msg, sizeof(msg));
+        mw_ui_message_timeout(T(STR_ERR_GENERIC), msg, wait_ms);
+        return;
+    }
+    const char* items[] = { TX(XSTR_WIPE_SET), TX(XSTR_WIPE_CLEAR) };
+    mw_ui_message(TX(XSTR_WIPE_PW), TX(XSTR_WIPE_HINT));
+    const int what = mw_ui_choose(TX(XSTR_WIPE_PW), items, 2, 0);
+    do {
+        if (what < 0) break;
+        if (ask_password(TX(XSTR_PW_OLD), cur, sizeof(cur)) != MW_OK) break;
+        mw_err_t e;
+        if (what == 0) {
+            bool got = false;
+            for (;;) {
+                mw_memzero(pw, sizeof(pw));
+                mw_memzero(again, sizeof(again));
+                if (ask_password(TX(XSTR_WIPE_NEW), pw, sizeof(pw)) != MW_OK) break;
+                const size_t n = strlen(pw);
+                if (n < MW_DEVICE_PW_MIN_NEW || n > MW_DEVICE_PW_MAX) {
+                    mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PW_RULES));
+                    continue;
+                }
+                if (ask_password(TX(XSTR_PW_REPEAT), again, sizeof(again)) != MW_OK) break;
+                if (strcmp(pw, again) != 0) {
+                    mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PW_MISMATCH));
+                    continue;
+                }
+                got = true;
+                break;
+            }
+            if (!got) break;
+            mw_ui_progress(TX(XSTR_WIPE_PW), 0, TX(XSTR_PW_STAGE_CHECK));
+            mw_flow_auth_progress_on(TX(XSTR_WIPE_PW));
+            e = mw_device_auth_wipe_set(cur, pw);
+        } else {
+            mw_ui_progress(TX(XSTR_WIPE_PW), 0, TX(XSTR_PW_STAGE_CHECK));
+            mw_flow_auth_progress_on(TX(XSTR_WIPE_PW));
+            e = mw_device_auth_wipe_clear(cur);
+        }
+        mw_flow_auth_progress_off();
+        mw_ui_progress_close();
+        if (e == MW_OK) {
+            mw_ui_message(T(STR_SUCCESS), TX(what == 0 ? XSTR_WIPE_DONE : XSTR_WIPE_CLEARED));
+        } else if (e == MW_ERR_EXISTS) {
+            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_WIPE_TAKEN));
+        } else if (e == MW_ERR_INVALID_ARG && what == 0) {
+            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PW_RULES));
+        } else {
+            show_auth_error(e);
+        }
+    } while (0);
+    mw_memzero(cur, sizeof(cur));
+    mw_memzero(pw, sizeof(pw));
     mw_memzero(again, sizeof(again));
     mw_session_wipe_input();
 }
@@ -1413,6 +1566,9 @@ static void lock_boot_only(void) {
 // ---------------------------------------------------------------------------
 void mw_screen_settings_run(void) {
     s_set.s = *mw_ui_settings();
+    s_group = -1;
+    s_group_focus = 0;
+    mw_ui_focus_remember(MW_FOCUS_SETTINGS, 0);
 
     for (;;) {
         if (mw_wallet_store_account_name(s_account, sizeof(s_account)) != MW_OK)
@@ -1423,6 +1579,18 @@ void mw_screen_settings_run(void) {
         s_pt_update = mw_pt_update_available();
         const int32_t action = mw_ui_modal_call(settings_build, &s_set);
         bool dirty = false;
+
+        // 0.3.21 groups: open one, or step back from one to the list.
+        if (action >= SET_GROUP_BASE && action < SET_GROUP_BASE + SETG_COUNT) {
+            s_group = s_group_focus = (int)(action - SET_GROUP_BASE);
+            mw_ui_focus_remember(MW_FOCUS_SETTINGS, 0);
+            continue;
+        }
+        if (action == SET_BACK && s_group >= 0) {
+            s_group = -1;
+            mw_ui_focus_remember(MW_FOCUS_SETTINGS, s_group_focus);
+            continue;
+        }
 
         switch (action) {
 
@@ -1457,6 +1625,35 @@ void mw_screen_settings_run(void) {
             const int i = mw_ui_choose(TX(XSTR_ROTATION), items, 4, (int)cur);
             if (i >= 0 && (uint8_t)i != cur && rotation_try(cur, (uint8_t)i)) {
                 s_set.s.rotation = (uint8_t)i;
+                dirty = true;
+            }
+            break;
+        }
+
+        case SET_LOGO: {
+            // The built-in ones (shown before a login, and after one when
+            // there is no own logo), then the own logo's menu.
+            const char* items[4];
+            int         picks[4];
+            int         n = 0, sel = 0;
+            const int   cur = (s_set.s.logo != MW_LOGO_PICK_DEFAULT &&
+                               mw_ui_logo_available(s_set.s.logo)) ? (int)s_set.s.logo
+                                                                   : mw_ui_logo_pick();
+            for (int k = 0; k < 3; k++) {
+                if (!mw_ui_logo_available(s_logo_picks[k])) continue;
+                if (s_logo_picks[k] == cur) sel = n;
+                picks[n]   = s_logo_picks[k];
+                items[n++] = logo_name(s_logo_picks[k]);
+            }
+            if (MW_LOGO_HAS_CUSTOM) {
+                picks[n]   = -1;
+                items[n++] = TX(XSTR_LOGO_OWN_ITEM);
+            }
+            const int i = mw_ui_choose(TX(XSTR_LOGO), items, n, sel);
+            if (i >= 0 && picks[i] < 0) {
+                mw_ui_logo_custom_menu();
+            } else if (i >= 0 && picks[i] != cur) {
+                s_set.s.logo = (uint8_t)picks[i];
                 dirty = true;
             }
             break;
@@ -1594,6 +1791,10 @@ void mw_screen_settings_run(void) {
 
         case SET_PASSWORD:
             change_password();
+            break;
+
+        case SET_WIPE_PW:                                // 0.3.21
+            wipe_password();
             break;
 
         case SET_USER_ADD:
