@@ -5,7 +5,9 @@
 //   heart    res/sticker.svg drawn from its shapes (img_heart.c,
 //            heart_raster.c, ~2.3 KB data + code), any size
 //   coin     the round Monero symbol (img_monero.c, logo_raster.c, ~1 KB)
-// The two vector ones are drawn into PSRAM when the page opens.
+//   punk     res/CryptoPunks.svg without its background (img_punk.c by
+//            tools/svgpunk2c.py, drawn by heart_raster.c, ~1.8 KB; 0.3.25)
+// The vector ones are drawn into PSRAM when the page opens.
 //
 //   MW_LOGO_RAW   sticker uncompressed, drawn straight from flash (no RAM),
 //                 + heart and coin (with PSRAM)
@@ -105,6 +107,7 @@ extern "C" {
 #define MW_LOGO_PICK_STICKER 1
 #define MW_LOGO_PICK_HEART   2
 #define MW_LOGO_PICK_COIN    3
+#define MW_LOGO_PICK_PUNK    4     // 0.3.25 (blob byte 42 keeps 3 bits)
 
 #if MW_LOGO_KIND == MW_LOGO_RAW || MW_LOGO_KIND == MW_LOGO_LZ4
 // logo_sticker_<px>.c: the sticker at MW_LOGO_PX wide (logo_sticker.h).

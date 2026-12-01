@@ -23,6 +23,10 @@ size_t mw_heart_raster_bytes(int n);
 // (8..MW_HEART_MAX_PX) or buf is NULL.
 int mw_heart_raster(uint8_t* buf, int n);
 
+// 0.3.25: the punk of res/CryptoPunks.svg (img_punk.c), drawn the same way
+// into a buffer of mw_heart_raster_bytes(n); same limits.
+int mw_punk_raster(uint8_t* buf, int n);
+
 #ifdef __cplusplus
 }
 #endif

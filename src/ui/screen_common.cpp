@@ -849,6 +849,7 @@ static progress_ctx_t s_progress;
 //            into PSRAM while the page is open
 //   heart    drawn (heart_raster.c) into PSRAM at the page's size
 //   coin     the round symbol drawn (logo_raster.c) into PSRAM likewise
+//   punk     drawn by heart_raster.c too (img_punk.c, 0.3.25)
 // The PSRAM buffers (w*h*3 bytes: 186 KB for the 256 px sticker) never come
 // from the internal heap, which the crypto task needs while this page is up,
 // nor from LVGL's 48 KB pool. 0.3.20: the logo comes last - it takes PSRAM
@@ -869,7 +870,8 @@ bool mw_ui_logo_available(int pick) {
     switch (pick) {
     case MW_LOGO_PICK_STICKER: return MW_LOGO_HAS_STICKER;
     case MW_LOGO_PICK_HEART:
-    case MW_LOGO_PICK_COIN:    return MW_LOGO_HAS_VECTOR && LVGL_VERSION_MAJOR >= 9;
+    case MW_LOGO_PICK_COIN:
+    case MW_LOGO_PICK_PUNK:    return MW_LOGO_HAS_VECTOR && LVGL_VERSION_MAJOR >= 9;
     default:                   return false;
     }
 }
@@ -1036,13 +1038,17 @@ static const lv_image_dsc_t* logo_make(int room) {
     }
 #endif
 #if MW_LOGO_HAS_VECTOR
-    if (pick == MW_LOGO_PICK_HEART || pick == MW_LOGO_PICK_COIN) {
+    if (pick == MW_LOGO_PICK_HEART || pick == MW_LOGO_PICK_COIN || pick == MW_LOGO_PICK_PUNK) {
         const int n = room;
-        const bool heart = (pick == MW_LOGO_PICK_HEART);
+        // The heart and the punk: heart_raster.c, the same buffer size.
+        const bool heart = (pick != MW_LOGO_PICK_COIN);
         if (n > (heart ? MW_HEART_MAX_PX : MW_LOGO_MAX_PX)) return NULL;
         s_logo_buf = (uint8_t*)logo_alloc(heart ? mw_heart_raster_bytes(n) : mw_logo_raster_bytes(n));
         if (!s_logo_buf) return NULL;
-        if ((heart ? mw_heart_raster(s_logo_buf, n) : mw_logo_raster(s_logo_buf, n)) != 0) {
+        const int r = pick == MW_LOGO_PICK_HEART ? mw_heart_raster(s_logo_buf, n)
+                    : pick == MW_LOGO_PICK_PUNK  ? mw_punk_raster(s_logo_buf, n)
+                                                 : mw_logo_raster(s_logo_buf, n);
+        if (r != 0) {
             logo_free();
             return NULL;
         }

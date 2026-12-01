@@ -583,7 +583,7 @@ static void settings_serialize(const mw_settings_t* s, uint8_t b[MW_SETTINGS_BLO
     memcpy(b + 37, s->touch_cal_tag, 3);
     b[40] = s->game ? 1u : 0u;              // v3: options (bit 0: game)   // touch calibration tag
     b[41] = (uint8_t)(s->rotation & 3u);    // 0.3.11: screen rotation
-    b[42] = (uint8_t)(s->logo & 3u);        // 0.3.20: logo choice
+    b[42] = (uint8_t)(s->logo & 7u);        // 0.3.20: logo choice (0.3.25: 3 bits)
 }
 
 static mw_err_t settings_deserialize(mw_settings_t* s, const uint8_t* b, size_t len)
@@ -608,7 +608,7 @@ static mw_err_t settings_deserialize(mw_settings_t* s, const uint8_t* b, size_t 
     // Older firmware left byte 41 zero: rotation 0, the board's own.
     s->rotation         = v2 ? 0u : (uint8_t)(b[41] & 3u);
     // Older firmware left byte 42 zero: the build's default logo.
-    s->logo             = v2 ? 0u : (uint8_t)(b[42] & 3u);
+    s->logo             = v2 ? 0u : (uint8_t)(b[42] & 7u);
     s->version          = MW_SETTINGS_VERSION;
     return MW_OK;
 }

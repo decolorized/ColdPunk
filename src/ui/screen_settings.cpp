@@ -71,13 +71,16 @@ enum {
 };
 
 // 0.3.20: the logos of the progress page, in the order Settings lists them.
-static const int s_logo_picks[3] = { MW_LOGO_PICK_STICKER, MW_LOGO_PICK_HEART,
-                                     MW_LOGO_PICK_COIN };
+// 0.3.25: + the punk.
+#define MW_LOGO_PICKS 4
+static const int s_logo_picks[MW_LOGO_PICKS] = { MW_LOGO_PICK_STICKER, MW_LOGO_PICK_HEART,
+                                                 MW_LOGO_PICK_COIN, MW_LOGO_PICK_PUNK };
 static const char* logo_name(int pick) {
     switch (pick) {
     case MW_LOGO_PICK_STICKER: return TX(XSTR_LOGO_STICKER);
     case MW_LOGO_PICK_HEART:   return TX(XSTR_LOGO_HEART);
     case MW_LOGO_PICK_COIN:    return TX(XSTR_LOGO_COIN);
+    case MW_LOGO_PICK_PUNK:    return TX(XSTR_LOGO_PUNK);
     default:                   return TX(XSTR_NO);
     }
 }
@@ -243,7 +246,7 @@ static void settings_build(void* arg) {
     // 0.3.21: or the device's own logo is possible (logo_custom.cpp).
     {
         int avail = 0;
-        for (int i = 0; i < 3; i++) avail += mw_ui_logo_available(s_logo_picks[i]) ? 1 : 0;
+        for (int i = 0; i < MW_LOGO_PICKS; i++) avail += mw_ui_logo_available(s_logo_picks[i]) ? 1 : 0;
         if (avail > 1 || MW_LOGO_HAS_CUSTOM) {
             const int cur = (c->s.logo != MW_LOGO_PICK_DEFAULT &&
                              mw_ui_logo_available(c->s.logo)) ? (int)c->s.logo
@@ -1636,13 +1639,13 @@ void mw_screen_settings_run(void) {
         case SET_LOGO: {
             // The built-in ones (shown before a login, and after one when
             // there is no own logo), then the own logo's menu.
-            const char* items[4];
-            int         picks[4];
+            const char* items[MW_LOGO_PICKS + 1];
+            int         picks[MW_LOGO_PICKS + 1];
             int         n = 0, sel = 0;
             const int   cur = (s_set.s.logo != MW_LOGO_PICK_DEFAULT &&
                                mw_ui_logo_available(s_set.s.logo)) ? (int)s_set.s.logo
                                                                    : mw_ui_logo_pick();
-            for (int k = 0; k < 3; k++) {
+            for (int k = 0; k < MW_LOGO_PICKS; k++) {
                 if (!mw_ui_logo_available(s_logo_picks[k])) continue;
                 if (s_logo_picks[k] == cur) sel = n;
                 picks[n]   = s_logo_picks[k];

@@ -806,6 +806,7 @@ lv_conf.h             LVGL configuration
 partitions.csv        flash layout
 res/                  source images (sticker.webp -> src/ui/logo_sticker_*.c,
                       sticker.svg -> src/ui/img_heart.c,
+                      CryptoPunks.svg -> src/ui/img_punk.c,
                       monero-logo-svgrepo-com.svg -> src/ui/img_monero.c)
 src/
   config/             app_config.h - build-wide constants
@@ -828,6 +829,7 @@ tools/
   svg2logo.py         SVG -> logo polygons: regenerates img_monero.c/.h
   sticker2c.py        sticker.webp -> logo_sticker_*.c (96/160/256 px, raw + LZ4)
   svgheart2c.py       sticker.svg -> img_heart.c/.h (vector heart, theme colours)
+  svgpunk2c.py        CryptoPunks.svg -> img_punk.c/.h (punk logo, theme colours)
   docs/               design, security, protocol, user guide, testing
   build/              lib.bat, lib.sh - shared code of the build scripts
   bootloader/         ESP-IDF project for the bootloader (sdkconfig.defaults, .secure)
