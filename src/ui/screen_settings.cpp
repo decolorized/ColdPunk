@@ -1852,8 +1852,8 @@ void mw_settings_backup(void) {
         const int nf = mw_bk_list(files, MW_BK_MAX);
         mw_sd_release();
         static char labels[MW_BK_MAX][64];
-        const char* items[MW_BK_MAX + 1];
-        const char* icons[MW_BK_MAX + 1];
+        const char* items[MW_BK_MAX + 2];
+        const char* icons[MW_BK_MAX + 2];
         int n = 0;
         items[n] = TX(XSTR_BK_NEW); icons[n++] = LV_SYMBOL_PLUS;
         for (int i = 0; i < nf; i++) {
@@ -1864,7 +1864,12 @@ void mw_settings_backup(void) {
             items[n] = labels[i];
             icons[n++] = files[i].ours ? LV_SYMBOL_SD_CARD : LV_SYMBOL_WARNING;
         }
-        static char sub[720];   // the Russian text is about 450 bytes
+        // The long explanation lives behind its own row (a scrollable
+        // message): as a subtitle it ate the screen on 240x320 and left the
+        // rows only a thin scrolling strip.
+        const int info_row = n;
+        items[n] = TX(XSTR_BK_INFO); icons[n++] = LV_SYMBOL_LIST;
+        static char sub[160];
         snprintf(sub, sizeof(sub), TX(XSTR_BK_SUB), bk_mb());
         mw_menu_t mm;
         memset(&mm, 0, sizeof(mm));
@@ -1880,6 +1885,11 @@ void mw_settings_backup(void) {
         if (r < 0) return;
         focus = r;
         if (r == 0) (void)mw_settings_backup_create();
+        else if (r == info_row) {
+            static char info[720];   // the Russian text is about 450 bytes
+            snprintf(info, sizeof(info), TX(XSTR_BK_INFO_TEXT), bk_mb());
+            mw_ui_message(TX(XSTR_BK_TITLE), info);
+        }
         else bk_file_menu(&files[r - 1]);
     }
 }
