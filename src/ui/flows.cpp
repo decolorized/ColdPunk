@@ -387,18 +387,16 @@ static void device_id_page(const char* id) {
     mw_memzero(body, sizeof(body));
 }
 
-// The password field of the login: caption with the device ID and an [ID]
-// key in the header that opens device_id_page(); the text typed so far
+// The password field of the login: one header key "ID XXXX-XXXX" (0.3.24,
+// in the caption's place) that opens device_id_page(); the text typed so far
 // comes back afterwards. Without the eFuse key (bring-up) there is no ID
 // and the field is the plain one.
 static mw_err_t ask_login_password(char* out, size_t cap) {
     char id[MW_DEVICE_ID_STR];
     if (mw_device_id(id) != MW_OK) return ask_text(TX(XSTR_PW_ENTER), out, cap);
-    char title[64];
-    const mw_metrics_t* m = mw_metrics();
-    const bool two = m->bar_h >= 2 * lv_font_get_line_height(m->font_small);
-    if (two) snprintf(title, sizeof(title), "%s\nID %s", TX(XSTR_PW_ENTER), id);
-    else     snprintf(title, sizeof(title), "ID %s", id);
+    // 0.3.24 (owner): the ID itself is the key, in the caption's place.
+    char title[32];
+    snprintf(title, sizeof(title), "ID %s", id);
     char keep[MW_DEVICE_PW_MAX + 1];
     keep[0] = 0;
     mw_err_t r;
@@ -408,9 +406,10 @@ static mw_err_t ask_login_password(char* out, size_t cap) {
         memset(&kc, 0, sizeof(kc));
         kc.mode      = MW_KB_MODE_FREE_TEXT;
         kc.type      = mw_ui_settings()->keyboard;
-        kc.title     = title;
+        kc.title     = TX(XSTR_PW_ENTER);
         kc.initial   = keep[0] ? keep : NULL;
-        kc.alt_label = "ID";
+        kc.alt_label = title;
+        kc.alt_wide  = true;
         kc.alt_hit   = &alt;
         r = mw_kb_run(&kc, out, cap);
         mw_memzero(keep, sizeof(keep));

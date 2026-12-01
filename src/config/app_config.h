@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.23"
+#define MW_FIRMWARE_VERSION      "0.3.24"
 // 2026-12-01 (rollback_once.md): the format of what the firmware stores
 // (password record, directories, wallet and key image files, settings).
 // Raised whenever an older firmware could no longer read the files of a

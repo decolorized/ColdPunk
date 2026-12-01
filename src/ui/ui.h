@@ -78,6 +78,10 @@ typedef struct {
     // NULL = no such key.
     const char*     alt_label;
     bool*           alt_hit;
+    // 0.3.24: the alt key takes the caption's place and width (the caption
+    // itself is not shown): one wide key that names what it opens, e.g.
+    // "ID 7F3A-91C2" on the login.
+    bool            alt_wide;
 } mw_kb_ctx_t;
 
 // Runs one word / one string of input. Returns MW_OK and fills `out`, or

@@ -468,7 +468,8 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
         const lv_coord_t row_w = (lv_coord_t)(m->w - 2 * m->pad);
         // With the [123] key there are three keys and the caption: a quarter
         // each at most.
-        const bool alt = (st->ctx.mode == MW_KB_MODE_FREE_TEXT && st->ctx.alt_label);
+        const bool alt = (st->ctx.mode == MW_KB_MODE_FREE_TEXT && st->ctx.alt_label &&
+                          !st->ctx.alt_wide);
         const lv_coord_t cap   = alt ? (lv_coord_t)((row_w - 3 * m->gap) / 4)
                                      : (lv_coord_t)((row_w - 2 * m->gap) / 3);
         if (icon_w > cap) icon_w = cap;
@@ -478,6 +479,21 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
     const lv_coord_t ext = (ext_top > ext_bot) ? ext_top : ext_bot;
     if (ext > 0) lv_obj_set_ext_click_area(st->btn_back, ext);
 
+    const bool alt_wide = (st->ctx.mode == MW_KB_MODE_FREE_TEXT && st->ctx.alt_label &&
+                           st->ctx.alt_wide);
+    if (alt_wide) {
+        // 0.3.24: the wide alt key stands where the caption would be.
+        st->lbl_word = NULL;
+        st->btn_alt = head_button(st, head, st->ctx.alt_label, icon_w, kb_alt_cb);
+        lv_obj_set_flex_grow(st->btn_alt, 1);
+        lv_obj_t* l = lv_obj_get_child(st->btn_alt, 0);
+        if (l) {
+            lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+            lv_obj_set_width(l, lv_pct(100));
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+        }
+        if (ext > 0) lv_obj_set_ext_click_area(st->btn_alt, ext);
+    } else {
     st->lbl_word = lv_label_create(head);
     lv_obj_add_style(st->lbl_word, mw_style_dim(), LV_PART_MAIN);
     // Caption or word counter: up to two lines when the header has room.
@@ -490,6 +506,7 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
     lv_obj_set_flex_grow(st->lbl_word, 1);
     lv_obj_set_style_text_align(st->lbl_word, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_text(st->lbl_word, "");
+    }
 
     // No [Clear] key: the backspace key cap deletes, long Back cancels.
 
@@ -497,7 +514,7 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
     // words), same as the accept / enter key cap.
     // 0.3.9: [123] (the large digit pad) sits left of [OK]; the pad has
     // [ABC] on the same spot, so one tap there switches back and forth.
-    if (st->ctx.mode == MW_KB_MODE_FREE_TEXT && st->ctx.alt_label) {
+    if (st->ctx.mode == MW_KB_MODE_FREE_TEXT && st->ctx.alt_label && !alt_wide) {
         st->btn_alt = head_button(st, head, st->ctx.alt_label, icon_w, kb_alt_cb);
         if (ext > 0) lv_obj_set_ext_click_area(st->btn_alt, ext);
     }
