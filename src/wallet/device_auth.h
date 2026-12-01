@@ -99,6 +99,13 @@ mw_err_t mw_device_auth_set(const char* password);
 //   MW_ERR_NOT_SUPPORTED  no password set yet
 mw_err_t mw_device_auth_verify(const char* password);
 
+// Recovery mode (2026-12-01, rollback_once.md): verify() opens the account
+// with its key only. Nothing of the storage is converted, moved, re-keyed or
+// created (legacy move, record upgrade, interrupted change, directory
+// upgrade, decoys): a firmware started once from the other slot must not
+// touch files a newer one wrote. Only the attempt counter is written.
+void     mw_device_auth_minimal(bool on);
+
 // True while the last write of the counter failed and is waiting for a retry.
 bool     mw_device_auth_save_pending(void);
 

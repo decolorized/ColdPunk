@@ -50,6 +50,7 @@
 #include "../config/app_config.h"
 #include "../wallet/secure_storage.h"
 #include "../wallet/session.h"
+#include "../wallet/fw_update.h"
 
 #include <string.h>
 #include <stdint.h>
@@ -941,6 +942,9 @@ void mw_ui_tick(void) {
     }
 #endif
 
+#if defined(ARDUINO) && !defined(MW_HOST_BUILD)
+    mw_fw_rescue_poll();            // BOOT held a minute while locked (fw_update.h)
+#endif
     mw_ui_lock();
     poll_buttons();
     pump_jobs();

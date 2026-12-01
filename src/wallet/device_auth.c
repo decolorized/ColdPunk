@@ -125,6 +125,9 @@ static uint32_t g_next_allowed_ms;       // mw_millis() value; 0 = no lockout
 static bool     g_save_pending;
 // Who is logged in: the first user (record verifier) or another one.
 static bool     g_session_primary;
+static bool     g_minimal;           // recovery mode: open the account only
+
+void mw_device_auth_minimal(bool on) { g_minimal = on; }
 // An account has logged in since power-on: the delay is at most
 // MW_PW_DELAY_AFTER_LOGIN_MS. RAM only, so a device taken away and switched
 // off is back to the long delays.
@@ -879,6 +882,13 @@ mw_err_t mw_device_auth_verify(const char* password) {
     // without a progress before and looked like a hang).
     const uint32_t t1 = mw_millis();
     open_step(0);
+    if (g_minimal) {
+        MW_LOGE("auth", "recovery mode: account opened without any storage changes");
+        attempt_ok(before, true);
+        open_step(OPEN_STEPS);
+        mw_memzero(key, sizeof key);
+        return MW_OK;
+    }
     if (primary) {
         // Firmware before v9 kept the directory in NVS: move it first, the
         // upgrade below re-keys the user's files.

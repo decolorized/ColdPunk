@@ -534,6 +534,51 @@ MW_TEST(test_v91_format_converted)
 }
 
 // Passphrase hints: kept in the sealed directory, only the account sees them.
+// 0.3.19 (rollback_once.md): recovery mode opens the account with its key
+// only. An account in an older format stays exactly as it is; the next
+// normal login converts it as before.
+MW_TEST(test_recovery_login_changes_nothing)
+{
+    static wallet_store_t st;
+    mw_seckey_t sb;
+    mw_account_keys_t k;
+    mw_ki_entry_t e[2];
+    fresh();
+    CHECK_EQ_INT(mw_device_auth_set("first-password"), MW_OK);
+    (void)make_wallet("Alpha", 0x11, NULL);
+    CHECK_EQ_INT(mw_device_auth_add_user("second-password", "Hidden"), MW_OK);
+    CHECK_EQ_INT(login("second-password"), MW_OK);
+    const uint32_t idb = make_wallet("Beta", 0x22, &sb);
+    memset(e, 0, sizeof e);
+    for (int i = 0; i < 2; i++) memset(e[i].out_pub.b, 0x70 + i, 32);
+    CHECK_EQ_INT(mw_wallet_load_keys(idb, "", &k), MW_OK);
+    CHECK_EQ_INT(mw_wallet_store_load(&st), MW_OK);
+    CHECK_EQ_INT(mw_ki_store_remove(), MW_OK);
+    CHECK_EQ_INT(mw_host_wallet_store_write_v1(&st, idb + 1), MW_OK);
+    CHECK_EQ_INT(mw_host_ki_write_old(idb, 0, &k, e, 2, false), MW_OK);
+    CHECK(user_files_same_size() < 0);
+    const int old_files = mw_fstore_list("k", NULL, 0);
+    CHECK(old_files > 0);
+
+    reboot();
+    mw_device_auth_minimal(true);
+    CHECK_EQ_INT(mw_device_auth_verify("second-password"), MW_OK);
+    CHECK(user_files_same_size() < 0);               // nothing converted
+    CHECK_EQ_INT(mw_fstore_list("k", NULL, 0), old_files);
+    CHECK_EQ_INT(mw_device_auth_failed_attempts(), 0);
+    // A wrong password still counts in recovery mode.
+    reboot();
+    CHECK_EQ_INT(mw_device_auth_verify("nope-nope"), MW_ERR_DECRYPT);
+    CHECK_EQ_INT(mw_device_auth_failed_attempts(), 1);
+    mw_device_auth_minimal(false);
+
+    reboot();
+    CHECK_EQ_INT(mw_device_auth_verify("second-password"), MW_OK);
+    expect_only("Beta", &sb);
+    CHECK_EQ_INT(user_files_same_size(), MW_USER_FILES_MAX);
+    CHECK_EQ_INT(mw_fstore_list("k", NULL, 0), 0);
+}
+
 MW_TEST(test_passphrase_hint)
 {
     char h[MW_PP_HINT_LEN];
@@ -997,6 +1042,7 @@ int main(void)
     printf("  skip test_account_names (MW_USERS_MIN %d)\n", MW_USERS_MIN);
 #endif
     RUN_TEST(test_v91_format_converted);
+    RUN_TEST(test_recovery_login_changes_nothing);
     RUN_TEST(test_passphrase_hint);
     RUN_TEST(test_add_account_keeps_session_state);
     RUN_TEST(test_cache_growth_keeps_reserve);

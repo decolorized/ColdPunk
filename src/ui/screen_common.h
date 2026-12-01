@@ -254,6 +254,12 @@ typedef enum {
     XSTR_FWU_INPLACE_WRITING, XSTR_FWU_INPLACE_NOMEM, XSTR_FWU_INPLACE_BATT,
     // Screen rotation in Settings (0.3.11)
     XSTR_ROTATION, XSTR_ROT_DEG, XSTR_ROT_KEEP_Q, XSTR_ROT_KEEP, XSTR_ROT_UNDO,
+    // Start once from the other slot, recovery mode (0.3.19, rollback_once.md)
+    XSTR_FW_TRIAL, XSTR_FW_NEXT, XSTR_FW_GO_NO_INFO, XSTR_FW_GO_BOARD, XSTR_FW_GO_LAYOUT,
+    XSTR_FW_GO_EPOCH, XSTR_FW_GO_TRIAL, XSTR_FW_ONCE_BTN, XSTR_FW_FOREVER_BTN,
+    XSTR_FW_ONCE_Q, XSTR_FW_FMT_OLDER, XSTR_FW_ONCE_GO, XSTR_FW_FOREVER_Q,
+    XSTR_FW_FOREVER_CODE, XSTR_RCV_TITLE, XSTR_RCV_SUB, XSTR_RCV_BACK, XSTR_RCV_KEEP,
+    XSTR_RCV_KEEP_Q, XSTR_RCV_LEAVE, XSTR_RCV_RESTARTING,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -585,6 +591,10 @@ bool mw_screen_qr_scan_run(const char* title, uint8_t* buf, size_t cap,
 
 // --- screen_settings.cpp ---
 void mw_screen_settings_run(void);
+// Also the recovery menu (flows.cpp, rollback_once.md): Firmware check
+// (recovery: shows only) and the update from the SD card.
+void mw_settings_firmware_check(bool recovery);
+void mw_settings_fw_sd_update(void);
 // TZ 8.1: the one-shot, IRREVERSIBLE eFuse HMAC key burn, behind a double
 // confirmation that spells out what is burned and that it can never be
 // changed without replacing the chip. Returns true when the key is

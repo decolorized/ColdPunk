@@ -2,7 +2,13 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.18"
+#define MW_FIRMWARE_VERSION      "0.3.19"
+// 2026-12-01 (rollback_once.md): the format of what the firmware stores
+// (password record, directories, wallet and key image files, settings).
+// Raised whenever an older firmware could no longer read the files of a
+// newer one; it goes into the firmware info (flags bits 4-7, 1..15), and
+// Firmware check warns before starting an image with a lower one.
+#define MW_DATA_FORMAT           1
 // 2026-11-28 (SD update, docs/sd_update.md): an update from the card must
 // have at least this epoch. Raised by hand after a security fix, so that no
 // firmware from before the fix can be put back from the card, even one of a

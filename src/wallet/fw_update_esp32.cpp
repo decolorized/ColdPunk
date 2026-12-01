@@ -61,6 +61,9 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_secure_boot.h"
+#include "esp_image_format.h"
+#include "driver/gpio.h"
+#include "../hal/hal.h"
 #include "nvs.h"
 
 // The key of build-update.sh / build-secure.sh (generated, not in git).
@@ -76,13 +79,15 @@
 #endif
 static_assert(sizeof(BOARD_NAME) <= 32, "BOARD_NAME longer than mw_fw_info_t.board");
 static_assert(sizeof(MW_FIRMWARE_VERSION) <= 16, "version longer than mw_fw_info_t.version");
+static_assert(MW_DATA_FORMAT >= 1 && MW_DATA_FORMAT <= 15, "MW_DATA_FORMAT must fit flags bits 4-7");
 
 // The one copy of the magic in the image (~mw_fw_info_magic_inv).
 extern "C" __attribute__((used)) const mw_fw_info_t mw_fw_info_image = {
     { 0x43, 0x50, 0x46, 0x57, 0x49, 0x4E, 0x46, 0x4F,
       0xA5, 0xEC, 0x3B, 0xD8, 0x71, 0x9E, 0x0F, 0xC2 },
     MW_FW_INFO_VER, MW_FW_SECURITY_EPOCH, MW_FLASH_MB, MW_FLASH_AB,
-    0, (uint8_t)MW_USERS_SLOTS,                      // flags, account slots
+    (uint8_t)(MW_FW_FLAG_ONCE | (MW_DATA_FORMAT << MW_FW_FLAG_FMT_SHIFT)),   // flags
+    (uint8_t)MW_USERS_SLOTS,                         // account slots
     MW_FIRMWARE_VERSION, BOARD_NAME, MW_FW_INFO_END,
 };
 
@@ -341,6 +346,78 @@ void note_check(void)
     pend_clear();
 }
 
+// ---- start once / recovery mode (2026-12-01, rollback_once.md) -------------------
+// NVS mw_fw/"once", written by the firmware that switches, read and erased
+// by the one that starts (at its first mw_fw_recovery()). Recovery mode lives
+// in RAM from then on: one start only.
+constexpr const char* kOnceKey = "once";
+constexpr uint32_t kOnceMagic = 0x45434E4Fu;   // "ONCE"
+struct once_t {
+    uint32_t magic;
+    uint32_t slot;            // address of the slot to start in recovery mode
+    uint32_t back;            // address of the slot that wrote it (0: none)
+    char     from[16];        // its version
+};
+
+bool s_rcv_checked = false;
+bool s_recovery = false;
+bool s_way_back = false;
+char s_back_ver[16];
+
+bool once_store(const once_t* o)
+{
+    nvs_handle_t h;
+    if (nvs_open(kNvsNs, NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_blob(h, kOnceKey, o, sizeof *o) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+void once_clear(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(kNvsNs, NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_erase_key(h, kOnceKey) == ESP_OK) (void)nvs_commit(h);
+    nvs_close(h);
+}
+
+bool running_on_trial(void)
+{
+    const esp_partition_t* run = esp_ota_get_running_partition();
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    return run && esp_ota_get_state_partition(run, &st) == ESP_OK &&
+           st == ESP_OTA_IMG_PENDING_VERIFY;
+}
+
+void rcv_check(void)
+{
+    if (s_rcv_checked) return;
+    s_rcv_checked = true;
+    once_t o;
+    size_t n = sizeof o;
+    nvs_handle_t h;
+    if (nvs_open(kNvsNs, NVS_READONLY, &h) != ESP_OK) return;
+    const bool ok = nvs_get_blob(h, kOnceKey, &o, &n) == ESP_OK && n == sizeof o &&
+                    o.magic == kOnceMagic;
+    nvs_close(h);
+    if (!ok) return;
+    once_clear();                                    // one start only
+    const esp_partition_t* run = esp_ota_get_running_partition();
+    if (!run || run->address != o.slot) {
+        // Back in the firmware that wrote it (the restart rolled back), or
+        // a record for another slot: nothing to do.
+        MW_LOGI("fwupd", "start-once record for 0x%x dropped (running 0x%x)",
+                (unsigned)o.slot, run ? (unsigned)run->address : 0u);
+        return;
+    }
+    o.from[15] = 0;
+    s_recovery = true;
+    s_way_back = o.back != 0 && o.back != run->address && running_on_trial();
+    memcpy(s_back_ver, o.from, sizeof s_back_ver);
+    MW_LOGE("fwupd", "RECOVERY MODE: %s in %s, %s", MW_FIRMWARE_VERSION, run->label,
+            s_way_back ? "a restart returns to the other slot" : "no way back by restart");
+}
+
 // ---- in place: the copy over the running firmware --------------------------------
 // From the first erase on, nothing in flash may run: this code, what it
 // calls and every byte it touches are in IRAM / DRAM (the image in PSRAM is
@@ -566,6 +643,15 @@ extern "C" mw_err_t mw_fw_activate(const mw_fw_result_t* r)
     }
     const esp_partition_t* t = target();
     if (!r || r->why != MW_FW_OK || !t) return MW_ERR_INVALID_ARG;
+    // Recovery mode, started once from the other slot: this firmware is still
+    // on trial. Confirmed first, so that a new image that fails falls back to
+    // this one and not to a slot the bootloader has given up.
+    rcv_check();
+    if (s_recovery && running_on_trial()) {
+        const esp_err_t ce = esp_ota_mark_app_valid_cancel_rollback();
+        MW_LOGE("fwupd", "recovery: %s confirmed before the update: %s",
+                MW_FIRMWARE_VERSION, esp_err_to_name(ce));
+    }
     pend_t p;
     memset(&p, 0, sizeof p);
     p.magic = kPendMagic;
@@ -585,6 +671,8 @@ extern "C" mw_err_t mw_fw_activate(const mw_fw_result_t* r)
 
 extern "C" void mw_fw_boot_confirm(void)
 {
+    rcv_check();
+    if (s_recovery) return;          // never: a restart must go back (rollback_once.md)
     const esp_partition_t* run = esp_ota_get_running_partition();
     esp_ota_img_states_t st;
     if (run && esp_ota_get_state_partition(run, &st) == ESP_OK &&
@@ -604,6 +692,226 @@ extern "C" mw_fw_note_t mw_fw_boot_note(char from[16], char to[16])
     if (to) memcpy(to, s_to, 16);
     s_note = MW_FW_NOTE_NONE;
     return n;
+}
+
+// ---- the two slots, start once, recovery mode (2026-12-01) ---------------------------
+namespace {
+
+uint32_t img_len(const esp_partition_t* p)
+{
+    if (!p) return 0;
+    const esp_partition_pos_t pos = { p->address, p->size };
+    esp_image_metadata_t md;
+    memset(&md, 0, sizeof md);
+    if (esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &md) != ESP_OK) return 0;
+    return md.image_len;
+}
+
+// The image's info, scanned as the SD check does (exactly one).
+bool slot_info(const esp_partition_t* p, uint32_t len, mw_fw_info_t* out)
+{
+    static mw_fw_verify_t v;               // 4.5 KB, off the stack
+    static uint8_t buf[MW_FW_SECTOR];
+    mw_fw_verify_init(&v, (size_t)len + MW_FW_SECTOR);   // contents = len
+    for (uint32_t off = 0; off < len; off += MW_FW_SECTOR) {
+        const uint32_t k = len - off < MW_FW_SECTOR ? len - off : MW_FW_SECTOR;
+        if (esp_partition_read(p, off, buf, k) != ESP_OK) return false;
+        mw_fw_verify_feed(&v, buf, k);
+    }
+    if (v.found != 1 || !mw_fw_info_valid(&v.info)) return false;
+    *out = v.info;
+    return true;
+}
+
+void fill_slot(mw_fw_slot_t* s, const esp_partition_t* p, bool running,
+               const esp_partition_t* boot)
+{
+    memset(s, 0, sizeof *s);
+    if (!p) return;
+    s->present = true;
+    s->running = running;
+    s->address = p->address;
+    s->next_boot = boot && boot->address == p->address;
+    snprintf(s->label, sizeof s->label, "%s", p->label);
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    s->trial = esp_ota_get_state_partition(p, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+    const uint32_t len = img_len(p);
+    s->image_ok = len != 0;
+    if (running) {
+        s->info = *mw_fw_self_info();
+        s->has_info = true;
+    } else if (len) {
+        s->has_info = slot_info(p, len, &s->info);
+    }
+}
+
+const esp_partition_t* other_slot(void)
+{
+    const esp_partition_t* run = esp_ota_get_running_partition();
+    const esp_partition_t* o = esp_ota_get_next_update_partition(run);
+    return (run && o && o->address != run->address) ? o : NULL;
+}
+
+}  // namespace
+
+extern "C" mw_err_t mw_fw_slots(mw_fw_slots_t* out)
+{
+    if (!out) return MW_ERR_INVALID_ARG;
+    memset(out, 0, sizeof *out);
+    const esp_partition_t* run = esp_ota_get_running_partition();
+    if (!run) return MW_ERR_IO;
+    const esp_partition_t* boot = esp_ota_get_boot_partition();
+    fill_slot(&out->run, run, true, boot);
+    fill_slot(&out->other, other_slot(), false, boot);
+    MW_LOGI("fwupd", "slots: %s %s%s, other %s %s", out->run.label, out->run.info.version,
+            out->run.trial ? " (trial)" : "", out->other.present ? out->other.label : "-",
+            out->other.has_info ? out->other.info.version : "?");
+    return MW_OK;
+}
+
+extern "C" mw_fw_go_t mw_fw_other_go(const mw_fw_slots_t* s)
+{
+    if (!s || !s->other.present) return MW_FW_GO_NO_SLOT;
+    if (!s->other.image_ok) return MW_FW_GO_EMPTY;
+    if (!s->other.has_info) return MW_FW_GO_NO_INFO;
+    const mw_fw_info_t* me = mw_fw_self_info();
+    const mw_fw_info_t* o = &s->other.info;
+    if (strncmp(o->board, me->board, sizeof o->board) != 0) return MW_FW_GO_BOARD;
+    if (o->flash_mb != me->flash_mb || (o->ab != 0) != (me->ab != 0)) return MW_FW_GO_LAYOUT;
+    // As from the card: never below this device's security epoch (an older
+    // image with a known hole must not come back this way either).
+    if (o->epoch < me->epoch) return MW_FW_GO_EPOCH;
+    if (s->run.trial) return MW_FW_GO_TRIAL;
+    return (o->flags & MW_FW_FLAG_ONCE) ? MW_FW_GO_ONCE : MW_FW_GO_FOREVER;
+}
+
+extern "C" mw_err_t mw_fw_start_other(bool once)
+{
+    const esp_partition_t* run = esp_ota_get_running_partition();
+    const esp_partition_t* o = other_slot();
+    if (!run || !o) return MW_ERR_NOT_SUPPORTED;
+    if (once) {
+        once_t r;
+        memset(&r, 0, sizeof r);
+        r.magic = kOnceMagic;
+        r.slot = o->address;
+        r.back = run->address;
+        snprintf(r.from, sizeof r.from, "%s", MW_FIRMWARE_VERSION);
+        if (!once_store(&r)) return MW_ERR_IO;
+    }
+    // With the rollback of the bootloader the slot starts on trial
+    // (PENDING_VERIFY): unless it confirms itself, the next restart comes
+    // back here. A "once" image never confirms itself in recovery mode.
+    const esp_err_t e = esp_ota_set_boot_partition(o);
+    if (e != ESP_OK) {
+        MW_LOGE("fwupd", "esp_ota_set_boot_partition(%s): %s", o->label, esp_err_to_name(e));
+        if (once) once_clear();
+        return MW_ERR_IO;
+    }
+    MW_LOGE("fwupd", "boot slot now %s (%s)", o->label, once ? "once, recovery" : "for good");
+    return MW_OK;
+}
+
+extern "C" mw_err_t mw_fw_start_recovery_here(void)
+{
+    const esp_partition_t* run = esp_ota_get_running_partition();
+    if (!run) return MW_ERR_IO;
+    once_t r;
+    memset(&r, 0, sizeof r);
+    r.magic = kOnceMagic;
+    r.slot = run->address;
+    r.back = 0;
+    snprintf(r.from, sizeof r.from, "%s", MW_FIRMWARE_VERSION);
+    return once_store(&r) ? MW_OK : MW_ERR_IO;
+}
+
+extern "C" bool mw_fw_recovery(void)
+{
+    rcv_check();
+    return s_recovery;
+}
+
+extern "C" bool mw_fw_recovery_way_back(char to[16])
+{
+    rcv_check();
+    if (to) memcpy(to, s_way_back ? s_back_ver : "", s_way_back ? 16 : 1);
+    return s_recovery && s_way_back;
+}
+
+extern "C" mw_err_t mw_fw_recovery_keep(void)
+{
+    rcv_check();
+    if (!s_recovery) return MW_ERR_NOT_SUPPORTED;
+    if (running_on_trial()) {
+        const esp_err_t e = esp_ota_mark_app_valid_cancel_rollback();
+        MW_LOGE("fwupd", "recovery: %s kept: %s", MW_FIRMWARE_VERSION, esp_err_to_name(e));
+        if (e != ESP_OK) return MW_ERR_IO;
+    }
+    return MW_OK;
+}
+
+// ---- BOOT held for a minute while locked ---------------------------------------------
+// GPIO0 is the BOOT strap: sampled only at reset (held at power-on it starts
+// the ROM download mode instead), free afterwards. No board uses it for
+// anything else; a board that does sets MW_BOOT_BUTTON_PIN -1.
+#ifndef MW_BOOT_BUTTON_PIN
+#  define MW_BOOT_BUTTON_PIN 0
+#endif
+#ifndef MW_RESCUE_HOLD_MS
+#  define MW_RESCUE_HOLD_MS 60000u          // owner, 2026-12-01: one minute
+#endif
+
+namespace {
+volatile bool s_rescue_armed = false;
+}
+
+extern "C" void mw_fw_rescue_arm(bool on) { s_rescue_armed = on; }
+
+extern "C" void mw_fw_rescue_poll(void)
+{
+#if MW_BOOT_BUTTON_PIN >= 0
+    static bool     inited = false, fired = false;
+    static uint32_t last = 0, since = 0;
+    const uint32_t now = mw_millis();
+    if (now - last < 50) return;
+    last = now;
+    if (!inited) {
+        inited = true;
+        gpio_set_direction((gpio_num_t)MW_BOOT_BUTTON_PIN, GPIO_MODE_INPUT);
+        gpio_set_pull_mode((gpio_num_t)MW_BOOT_BUTTON_PIN, GPIO_PULLUP_ONLY);
+    }
+    const bool down = gpio_get_level((gpio_num_t)MW_BOOT_BUTTON_PIN) == 0;
+    if (!down || !s_rescue_armed || fired || s_recovery) { since = 0; return; }
+    if (!since) { since = now ? now : 1; return; }
+    if (now - since < MW_RESCUE_HOLD_MS) return;
+    fired = true;
+    // Nothing on the screen: the game (or the password field) stays a game.
+    static mw_fw_slots_t sl;
+    mw_err_t e = mw_fw_slots(&sl);
+    const mw_fw_go_t go = e == MW_OK ? mw_fw_other_go(&sl) : MW_FW_GO_NO_SLOT;
+    if (go == MW_FW_GO_ONCE) {
+        e = mw_fw_start_other(true);
+    } else if (go == MW_FW_GO_TRIAL && sl.other.has_info &&
+               (sl.other.info.flags & MW_FW_FLAG_ONCE)) {
+        // This firmware is on trial: the restart goes back to the old one
+        // anyway; the record makes it start in recovery mode.
+        once_t r;
+        memset(&r, 0, sizeof r);
+        r.magic = kOnceMagic;
+        r.slot = sl.other.address;
+        snprintf(r.from, sizeof r.from, "%s", MW_FIRMWARE_VERSION);
+        e = once_store(&r) ? MW_OK : MW_ERR_IO;
+    } else {
+        // No usable other slot (one slot, older image, ...): this firmware
+        // in recovery mode. A permanent switch never happens without a password.
+        e = mw_fw_start_recovery_here();
+    }
+    MW_LOGE("fwupd", "BOOT held %u s: %s (%d), restarting", (unsigned)(MW_RESCUE_HOLD_MS / 1000),
+            mw_err_str(e), (int)go);
+    if (e == MW_OK) mw_reboot();
+    fired = false;                     // not done: again only after a new full minute
+    since = 0;
+#endif
 }
 
 #endif  // ARDUINO

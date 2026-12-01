@@ -1004,30 +1004,107 @@ static bool lock_layout_ok(void) {
 // 2026-11: Settings -> Firmware check: the image of every app slot against
 // its checksum and hash, and the ELF SHA-256 to compare with elf_sha256.txt
 // of the firmware folder.
-static void firmware_check(void) {
+// 2026-12-01 (rollback_once.md): both slots with their versions, which one
+// runs and which one starts next; the other firmware can be started once in
+// recovery mode, or - an image older than that feature - switched to for
+// good after a warning. In recovery mode (`recovery`) it only shows.
+static void slot_status(const mw_fw_slot_t* sl, char* out, size_t cap) {
+    if (!sl->image_ok) {
+        snprintf(out, cap, "%s", TX(sl->running ? XSTR_FW_BAD : XSTR_FW_EMPTY));
+        return;
+    }
+    snprintf(out, cap, "%s, %s%s%s", sl->has_info ? sl->info.version : "?", TX(XSTR_FW_OK),
+             sl->trial ? ", " : "", sl->trial ? TX(XSTR_FW_TRIAL) : "");
+}
+
+static void restart_now(void) {
+    mw_ui_message_timeout(TX(XSTR_FW_CHECK), TX(XSTR_RCV_RESTARTING), 1200);
+    mw_reboot();
+}
+
+void mw_settings_firmware_check(bool recovery) {
     mw_ui_progress(TX(XSTR_FW_CHECK), 0, TX(XSTR_FW_CHECKING));
     mw_fw_check_t c;
     const mw_err_t e = mw_fw_check(&c);
+    static mw_fw_slots_t sl;
+    const mw_err_t se = mw_fw_slots(&sl);
     mw_flash_info_t f;
     mw_flash_info(&f);
     mw_ui_progress_close();
-    if (e != MW_OK) {
-        mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e));
+    if (e != MW_OK || se != MW_OK) {
+        mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e != MW_OK ? e : se));
         return;
     }
-    char other[64];
-    if (c.other_state == MW_FW_SLOT_NONE)
-        snprintf(other, sizeof(other), "%s", TX(XSTR_FW_NOSLOT));
-    else
-        snprintf(other, sizeof(other), TX(XSTR_FW_OTHER), c.other,
-                 TX(c.other_state == MW_FW_SLOT_OK ? XSTR_FW_OK : XSTR_FW_EMPTY));
-    char body[480];
-    snprintf(body, sizeof(body), TX(XSTR_FW_CHECK_BODY), c.running,
-             TX(c.running_ok ? XSTR_FW_OK : XSTR_FW_BAD), other,
+    char run[64], ost[64], other[400];
+    slot_status(&sl.run, run, sizeof run);
+    const mw_fw_go_t go = mw_fw_other_go(&sl);
+    int n;
+    if (!sl.other.present) {
+        n = snprintf(other, sizeof(other), "%s", TX(XSTR_FW_NOSLOT));
+    } else {
+        slot_status(&sl.other, ost, sizeof ost);
+        n = snprintf(other, sizeof(other), TX(XSTR_FW_OTHER), sl.other.label, ost);
+        const char* next = sl.run.next_boot ? sl.run.label
+                         : sl.other.next_boot ? sl.other.label : "?";
+        n += snprintf(other + n, sizeof(other) - (size_t)n, "\n");
+        n += snprintf(other + n, sizeof(other) - (size_t)n, TX(XSTR_FW_NEXT), next);
+        int why = -1;
+        switch (go) {
+        case MW_FW_GO_NO_INFO: why = XSTR_FW_GO_NO_INFO; break;
+        case MW_FW_GO_BOARD:   why = XSTR_FW_GO_BOARD;   break;
+        case MW_FW_GO_LAYOUT:  why = XSTR_FW_GO_LAYOUT;  break;
+        case MW_FW_GO_EPOCH:   why = XSTR_FW_GO_EPOCH;   break;
+        case MW_FW_GO_TRIAL:   why = XSTR_FW_GO_TRIAL;   break;
+        default: break;
+        }
+        if (why >= 0 && (size_t)n < sizeof(other))
+            snprintf(other + n, sizeof(other) - (size_t)n, "\n%s", TX((mw_xstr_id_t)why));
+    }
+    if (mw_fw_recovery()) {
+        n = (int)strlen(other);
+        if ((size_t)n < sizeof(other))
+            snprintf(other + n, sizeof(other) - (size_t)n, "\n%s", TX(XSTR_RCV_TITLE));
+    }
+    char body[720];
+    snprintf(body, sizeof(body), TX(XSTR_FW_CHECK_BODY), c.running, run, other,
              (unsigned)(f.board_bytes >> 20), mw_layout_self() ? mw_layout_self()->name : "?",
              f.table ? f.table->name : "?", c.elf_sha, c.elf_sha + 16, c.elf_sha + 32,
              c.elf_sha + 48);
-    mw_ui_message(TX(XSTR_FW_CHECK), body);
+    if (recovery || (go != MW_FW_GO_ONCE && go != MW_FW_GO_FOREVER)) {
+        mw_ui_message(TX(XSTR_FW_CHECK), body);
+        return;
+    }
+    const mw_fw_info_t* me = mw_fw_self_info();
+    char btn[48];
+    snprintf(btn, sizeof(btn), TX(go == MW_FW_GO_ONCE ? XSTR_FW_ONCE_BTN : XSTR_FW_FOREVER_BTN),
+             sl.other.info.version);
+    if (!mw_ui_confirm(TX(XSTR_FW_CHECK), body, btn, TX(XSTR_CLOSE))) return;
+
+    static char q[900];
+    if (go == MW_FW_GO_ONCE) {
+        int k = snprintf(q, sizeof(q), TX(XSTR_FW_ONCE_Q), sl.other.info.version, sl.other.label,
+                         me->version);
+        if (MW_FW_INFO_FMT(&sl.other.info) < MW_DATA_FORMAT && k > 0 && (size_t)k < sizeof(q))
+            snprintf(q + k, sizeof(q) - (size_t)k, "%s", TX(XSTR_FW_FMT_OLDER));
+        if (!mw_ui_confirm(TX(XSTR_FW_CHECK), q, TX(XSTR_FW_ONCE_GO), T(STR_CANCEL))) return;
+        MW_LOGE("settings", "start once: %s in %s (recovery mode)", sl.other.info.version,
+                sl.other.label);
+        const mw_err_t ee = mw_fw_start_other(true);
+        if (ee == MW_OK) restart_now();
+        mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(ee));
+        return;
+    }
+    // Owner, 2026-12-01: an image older than the feature may be switched to
+    // for good, after the warning; from the menu only, never with BOOT.
+    snprintf(q, sizeof(q), TX(XSTR_FW_FOREVER_Q), sl.other.info.version, sl.other.label,
+             me->version);
+    if (!mw_ui_confirm(TX(XSTR_FW_CHECK), q, T(STR_NEXT), T(STR_CANCEL))) return;
+    if (!mw_ui_confirm_code(TX(XSTR_FW_CHECK), TX(XSTR_FW_FOREVER_CODE))) return;
+    MW_LOGE("settings", "switch for good: %s -> %s in %s", me->version, sl.other.info.version,
+            sl.other.label);
+    const mw_err_t ee = mw_fw_start_other(false);
+    if (ee == MW_OK) restart_now();
+    mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(ee));
 }
 
 // 2026-11: the table on the flash (a known layout, typically 0.3.x = "8")
@@ -1157,7 +1234,7 @@ static void fw_refusal(const mw_fw_result_t* r) {
     mw_ui_message(TX(XSTR_FWU_TITLE), msg);
 }
 
-static void fw_sd_update(void) {
+void mw_settings_fw_sd_update(void) {
     if (lockout_note()) return;
     const mw_fw_info_t* me = mw_fw_self_info();
     const bool inplace = mw_fw_inplace();
@@ -1582,7 +1659,7 @@ void mw_screen_settings_run(void) {
             break;
 
         case SET_FW_CHECK:
-            firmware_check();
+            mw_settings_firmware_check(false);
             break;
 
         case SET_PT_UPDATE:
@@ -1590,7 +1667,7 @@ void mw_screen_settings_run(void) {
             break;
 
         case SET_FW_SD:
-            fw_sd_update();
+            mw_settings_fw_sd_update();
             break;
 
         case SET_EFUSE:

@@ -58,7 +58,7 @@ typedef struct {
     uint32_t epoch;          // MW_FW_SECURITY_EPOCH: never goes back
     uint8_t  flash_mb;       // MW_FLASH_MB of the build
     uint8_t  ab;             // MW_FLASH_AB
-    uint8_t  flags;          // 0 (reserved)
+    uint8_t  flags;          // MW_FW_FLAG_* (0 in images before 0.3.19)
     uint8_t  users;          // MW_USERS_SLOTS (2026-11-28; 0 in older images)
     char     version[16];    // MW_FIRMWARE_VERSION, "a.b.c"
     char     board[32];      // BOARD_NAME
@@ -66,6 +66,14 @@ typedef struct {
 } mw_fw_info_t;
 // A const initializer, so nothing computed: the end mark only.
 #define MW_FW_INFO_END    0x444E4546u   // "FEND"
+// flags (2026-12-01, tools/docs/rollback_once.md):
+//   bit 0     the image understands the "start once" record and recovery
+//             mode: started from the other slot it does not confirm itself,
+//             so any restart returns to the firmware that started it;
+//   bits 4-7  MW_DATA_FORMAT of the build (0: unknown, an older image).
+#define MW_FW_FLAG_ONCE        0x01u
+#define MW_FW_FLAG_FMT_SHIFT   4
+#define MW_FW_INFO_FMT(i)      ((unsigned)((i)->flags >> MW_FW_FLAG_FMT_SHIFT) & 0x0Fu)
 
 extern const uint8_t mw_fw_info_magic_inv[16];   // ~magic
 void     mw_fw_info_seal(mw_fw_info_t* i);       // fills magic, version and end
@@ -230,6 +238,65 @@ typedef enum {
 void         mw_fw_boot_confirm(void);
 // Once per update: the note and the two versions (from, to).
 mw_fw_note_t mw_fw_boot_note(char from[16], char to[16]);
+
+// ---- the two slots, start once, recovery mode (2026-12-01) -------------------------
+// tools/docs/rollback_once.md. Settings -> Firmware check shows both slots
+// and can start the other firmware once (it then runs in recovery mode; any
+// restart brings this one back) or, when that firmware is older than the
+// feature, switch over for good. Holding BOOT for a minute while the device
+// is locked does the "once" without a password (or, when the other slot
+// cannot, starts this firmware in recovery mode).
+// Recovery mode: after the password only a small menu (firmware check, SD
+// update, back / keep), no wallet files are read and nothing in the storage
+// is changed beyond the password attempt counter.
+typedef struct {
+    bool         present;      // the slot is in the partition table
+    bool         image_ok;     // a valid image (checksum and hash)
+    bool         has_info;     // its mw_fw_info_t found exactly once
+    bool         running;
+    bool         next_boot;    // the bootloader takes it at the next start
+    bool         trial;        // started but not confirmed yet (PENDING_VERIFY)
+    char         label[17];
+    uint32_t     address;
+    mw_fw_info_t info;         // valid when has_info
+} mw_fw_slot_t;
+typedef struct {
+    mw_fw_slot_t run, other;   // other.present false: one firmware slot
+} mw_fw_slots_t;
+// Reads both slots (the other one is verified and scanned: about a second).
+mw_err_t mw_fw_slots(mw_fw_slots_t* out);
+
+typedef enum {
+    MW_FW_GO_ONCE = 0,         // start once (the other image has MW_FW_FLAG_ONCE)
+    MW_FW_GO_FOREVER,          // only for good (an image older than the flag)
+    MW_FW_GO_NO_SLOT,          // one firmware slot
+    MW_FW_GO_EMPTY,            // no valid image there
+    MW_FW_GO_NO_INFO,          // no ColdPunk info (0.3.6 or older, or foreign)
+    MW_FW_GO_BOARD,            // built for another board
+    MW_FW_GO_LAYOUT,           // built for another flash layout
+    MW_FW_GO_EPOCH,            // lower security epoch
+    MW_FW_GO_TRIAL,            // this firmware is on trial itself: a restart returns anyway
+} mw_fw_go_t;
+mw_fw_go_t mw_fw_other_go(const mw_fw_slots_t* s);
+// Make the other slot the boot slot. once: with the record that starts it in
+// recovery mode, once. MW_OK: restart now (mw_reboot).
+mw_err_t mw_fw_start_other(bool once);
+// This firmware in recovery mode at the next start. MW_OK: restart now.
+mw_err_t mw_fw_start_recovery_here(void);
+
+// This start runs in recovery mode (the record is read and erased at the
+// first call; mw_shell_run calls it before anything else).
+bool mw_fw_recovery(void);
+// Recovery mode with the firmware that started it still there: a restart
+// goes back to it (version in `to`, may be NULL).
+bool mw_fw_recovery_way_back(char to[16]);
+// Recovery mode: keep this firmware (confirms it). MW_OK: restart now.
+mw_err_t mw_fw_recovery_keep(void);
+
+// BOOT held for a minute: the "once" above without a password. The shell
+// arms it while nobody is logged in; the UI task polls it.
+void mw_fw_rescue_arm(bool on);
+void mw_fw_rescue_poll(void);
 
 // "AB12 CD34 ..." groups of 4 hex digits (out: at least 80 bytes for 32).
 void mw_fw_hex_groups(const uint8_t* d, size_t n, char* out, size_t cap);

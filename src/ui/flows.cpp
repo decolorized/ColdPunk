@@ -2786,6 +2786,76 @@ static void main_menu(void) {
 }
 
 // ===========================================================================
+//  Recovery mode (0.3.19, tools/docs/rollback_once.md): this firmware was
+//  started once from the other slot (Settings -> Firmware check, or BOOT
+//  held for a minute while locked). After the password only this menu: no
+//  wallet files are read and nothing in the storage changes.
+// ===========================================================================
+static void recovery_menu(void) {
+    int focus = 0;
+    for (;;) {
+        if (lock_requested()) return;
+        enum { R_CHECK, R_SD, R_BACK, R_KEEP, R_LEAVE, R_LOCK };
+        char back_ver[16];
+        const bool way_back = mw_fw_recovery_way_back(back_ver);
+        static char sub[200], back_item[64];
+        snprintf(sub, sizeof(sub), TX(XSTR_RCV_SUB), mw_fw_self_info()->version);
+        const char* items[6];
+        const char* icons[6];
+        int act[6], n = 0;
+        items[n] = TX(XSTR_FW_CHECK);  icons[n] = LV_SYMBOL_OK;       act[n++] = R_CHECK;
+        items[n] = TX(XSTR_FWU_TITLE); icons[n] = LV_SYMBOL_DOWNLOAD; act[n++] = R_SD;
+        if (way_back) {
+            snprintf(back_item, sizeof(back_item), TX(XSTR_RCV_BACK), back_ver);
+            items[n] = back_item;         icons[n] = LV_SYMBOL_REFRESH; act[n++] = R_BACK;
+            items[n] = TX(XSTR_RCV_KEEP); icons[n] = LV_SYMBOL_SAVE;    act[n++] = R_KEEP;
+        } else {
+            items[n] = TX(XSTR_RCV_LEAVE); icons[n] = LV_SYMBOL_REFRESH; act[n++] = R_LEAVE;
+        }
+        items[n] = TX(XSTR_MAIN_LOCK); icons[n] = LV_SYMBOL_POWER; act[n++] = R_LOCK;
+        mw_menu_t m;
+        memset(&m, 0, sizeof(m));
+        m.title = TX(XSTR_RCV_TITLE);
+        m.subtitle = sub;
+        m.items = items;
+        m.icons = icons;
+        m.count = n;
+        m.initial = focus < n ? focus : 0;
+        m.back = false;
+        m.with_status = true;
+        const int r = mw_ui_menu_run(&m);
+        if (r < 0) {
+            if (lock_requested()) return;
+            continue;
+        }
+        focus = r;
+        switch (act[r]) {
+        case R_CHECK: mw_settings_firmware_check(true); break;
+        case R_SD:    mw_settings_fw_sd_update();       break;
+        case R_BACK:
+        case R_LEAVE:
+            // On trial: the bootloader gives this slot up and starts the
+            // firmware that started it. One slot: a normal start.
+            MW_LOGE("shell", "recovery: restart (%s)", act[r] == R_BACK ? "back" : "leave");
+            mw_ui_message_timeout(TX(XSTR_RCV_TITLE), TX(XSTR_RCV_RESTARTING), 1200);
+            mw_reboot();
+            break;
+        case R_KEEP: {
+            char q[600];
+            snprintf(q, sizeof(q), TX(XSTR_RCV_KEEP_Q), mw_fw_self_info()->version, back_ver);
+            if (!mw_ui_confirm(TX(XSTR_RCV_TITLE), q, TX(XSTR_RCV_KEEP), T(STR_CANCEL))) break;
+            const mw_err_t e = mw_fw_recovery_keep();
+            if (e != MW_OK) { ui_err(e); break; }
+            mw_ui_message_timeout(TX(XSTR_RCV_TITLE), TX(XSTR_RCV_RESTARTING), 1200);
+            mw_reboot();
+            break;
+        }
+        default: return;                          // lock
+        }
+    }
+}
+
+// ===========================================================================
 //  USB link glue
 // ===========================================================================
 // PUT auto: files are recognised by their content (task 3 item 6).
@@ -2958,6 +3028,10 @@ extern "C" void mw_shell_flash_check(void) {
 }
 
 extern "C" void mw_shell_run(void) {
+    // 0.3.19: started once in recovery mode (rollback_once.md)? Then the
+    // account opens with its key only and no storage conversion runs.
+    const bool recovery = mw_fw_recovery();
+    if (recovery) mw_device_auth_minimal(true);
     const mw_ops_alloc_t a = { ops_alloc, ops_free };
     mw_ops_set_allocator(&a);
     mw_fstore_set_progress(fs_progress);
@@ -2975,7 +3049,7 @@ extern "C" void mw_shell_run(void) {
         snprintf(msg, sizeof(msg), TX(XSTR_FS_FOREIGN), mw_fstore_foreign(), mw_fstore_foreign());
         mw_ui_message(TX(XSTR_FS_ADOPT_TITLE), msg);
     }
-    if (mw_fstore_on_fat()) convert_storage();
+    if (mw_fstore_on_fat() && !recovery) convert_storage();
     mw_fstore_set_progress(NULL);
 
     for (;;) {
@@ -2983,9 +3057,22 @@ extern "C" void mw_shell_run(void) {
         mw_ui_show(MW_SCREEN_MAIN_MENU);          // neutral background
         // Settings -> Minesweeper: the game as a disguise, left only by the
         // gesture. Off (the default): straight to the password screen.
+        // BOOT held for a minute starts the other firmware once (or this
+        // one) in recovery mode - only while nobody is logged in.
+        mw_fw_rescue_arm(true);
         if (mw_ui_settings()->game) mw_screen_game_run();
         if (!efuse_gate()) continue;
         if (!device_auth()) continue;
+        mw_fw_rescue_arm(false);
+        if (recovery) {
+            // No USB link, no notes, no firmware confirmation: the recovery
+            // menu only (wallet files stay unread).
+            mw_ui_autolock_arm(true);
+            link_state(MW_LINK_STATE_MENU);
+            recovery_menu();
+            lock_device();
+            continue;
+        }
         ensure_usb_link();
 
         {   // 2026-11-28: a firmware from the SD card stays from the first
