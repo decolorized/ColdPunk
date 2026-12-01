@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_err.h"
 #include "esp_flash.h"
 #include "esp_flash_encrypt.h"
@@ -47,10 +48,38 @@ namespace {
 
 constexpr uint32_t kSector = 0x1000;
 
-// Internal RAM: the ROM routines run with the caches off.
-DRAM_ATTR uint8_t s_new[MW_PT_LEN] __attribute__((aligned(16)));
-DRAM_ATTR uint8_t s_old[MW_PT_LEN] __attribute__((aligned(16)));
-DRAM_ATTR uint8_t s_chk[MW_PT_LEN] __attribute__((aligned(16)));
+// The three table buffers (3 x 3 KB). Internal RAM, never PSRAM: the ROM
+// routines read them with the caches off. Taken from the heap only while a
+// public call below runs (0.3.23; they were static .dram1 before), so the
+// 9 KB stay free the rest of the time. Bufs nests: the outermost one
+// allocates, the last one out frees.
+uint8_t* s_new = nullptr;
+uint8_t* s_old = nullptr;
+uint8_t* s_chk = nullptr;
+int s_users = 0;
+
+struct Bufs {
+    Bufs() {
+        if (s_users++ > 0) return;
+        uint8_t* b = (uint8_t*)heap_caps_aligned_alloc(
+            16, 3 * MW_PT_LEN, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!b) {
+            MW_LOGE("flash", "no internal RAM for the table buffers");
+            return;
+        }
+        s_new = b;
+        s_old = b + MW_PT_LEN;
+        s_chk = b + 2 * MW_PT_LEN;
+    }
+    ~Bufs() {
+        if (--s_users > 0) return;
+        if (s_new) heap_caps_free(s_new);
+        s_new = s_old = s_chk = nullptr;
+    }
+    bool ok() const { return s_new != nullptr; }
+    Bufs(const Bufs&) = delete;
+    Bufs& operator=(const Bufs&) = delete;
+};
 
 bool fe_on(void) { return esp_flash_encryption_enabled(); }
 
@@ -79,6 +108,7 @@ IRAM_ATTR esp_rom_spiflash_result_t rom_rewrite(uint32_t addr, const uint8_t* da
 
 // Writes data at addr and reads it back.
 bool write_check(uint32_t addr, const uint8_t* data, uint32_t len) {
+    if (!s_chk) return false;
     if (rom_rewrite(addr, data, len, fe_on()) != ESP_ROM_SPIFLASH_RESULT_OK) return false;
     if (!flash_read(addr, s_chk, len)) return false;
     return memcmp(s_chk, data, len) == 0;
@@ -94,6 +124,7 @@ void rom_md5(const uint8_t* data, size_t len, uint8_t out[16]) {
 // The known layout the table on the flash is, byte for byte as
 // gen_esp32part writes it (entries, MD5 entry, FF). s_old holds it.
 const mw_layout_t* table_on_flash(void) {
+    if (!s_old) return nullptr;
     if (!flash_read(MW_PT_ADDR, s_old, MW_PT_LEN)) return nullptr;
     mw_pt_part_t p[MW_PT_MAX];
     char labels[MW_PT_MAX][17];
@@ -188,7 +219,10 @@ extern "C" void mw_flash_info(mw_flash_info_t* out)
     out->built_ab = MW_FLASH_AB != 0;
     out->has_ota1 = esp_partition_find_first(ESP_PARTITION_TYPE_APP,
                                              ESP_PARTITION_SUBTYPE_APP_OTA_1, NULL) != NULL;
-    out->table = table_on_flash();
+    {
+        Bufs bufs;
+        out->table = table_on_flash();
+    }
     out->smaller_build = out->board_bytes > ((uint32_t)MW_FLASH_MB << 20);
     out->header_bytes = esp_flash_default_chip ? esp_flash_default_chip->size : 0;
     out->header_small = out->header_bytes != 0 &&
@@ -229,11 +263,14 @@ extern "C" uint32_t mw_fw_running_end(void)
 
 extern "C" bool mw_pt_update_available(void)
 {
-    return pt_update_ok(nullptr);
+    Bufs bufs;
+    return bufs.ok() && pt_update_ok(nullptr);
 }
 
 extern "C" mw_err_t mw_pt_update(void)
 {
+    Bufs bufs;
+    if (!bufs.ok()) return MW_ERR_MEMORY;
     const mw_layout_t* cur = nullptr;
     if (!pt_update_ok(&cur)) return MW_ERR_NOT_SUPPORTED;      // s_old = table
     if (mw_secure_flashing_locked() && !MW_PT_UPDATE_ON_LOCKED) {

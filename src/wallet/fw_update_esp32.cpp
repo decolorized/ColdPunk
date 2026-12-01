@@ -143,6 +143,14 @@ bool inplace(void)
     return !MW_FLASH_AB && !target() && esp_ota_get_running_partition() != NULL;
 }
 
+// Work buffers of the list and the slot scan (0.3.23; static internal RAM
+// before): PSRAM when there is some, else the heap. Zeroed.
+void* ps_calloc(size_t n)
+{
+    void* p = heap_caps_calloc(1, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : heap_caps_calloc(1, n, MALLOC_CAP_8BIT);
+}
+
 // In place: the checked copy in PSRAM, kept from install to activate.
 uint8_t* s_img = NULL;
 size_t   s_img_len = 0, s_img_cap = 0;
@@ -569,11 +577,12 @@ static bool ends_bin(const char* n)
 
 extern "C" int mw_fw_list(mw_fw_file_t* out, int max)
 {
-    static mw_sd_entry_t ent[32];
     static const char* const dirs[] = { "/", "/update" };
     mw_fw_self_t s;
     mw_fw_self(&s);
     if (!out || max <= 0) return 0;
+    mw_sd_entry_t* ent = (mw_sd_entry_t*)ps_calloc(32 * sizeof(mw_sd_entry_t));
+    if (!ent) return 0;
     int n = 0;
     for (const char* dir : dirs) {
         int cnt = 0;
@@ -592,6 +601,7 @@ extern "C" int mw_fw_list(mw_fw_file_t* out, int max)
             n++;
         }
     }
+    heap_caps_free(ent);
     return n;
 }
 
@@ -710,17 +720,21 @@ uint32_t img_len(const esp_partition_t* p)
 // The image's info, scanned as the SD check does (exactly one).
 bool slot_info(const esp_partition_t* p, uint32_t len, mw_fw_info_t* out)
 {
-    static mw_fw_verify_t v;               // 4.5 KB, off the stack
-    static uint8_t buf[MW_FW_SECTOR];
-    mw_fw_verify_init(&v, (size_t)len + MW_FW_SECTOR);   // contents = len
-    for (uint32_t off = 0; off < len; off += MW_FW_SECTOR) {
+    // 4.5 + 4 KB, off the stack and out of internal RAM.
+    struct work_t { mw_fw_verify_t v; uint8_t buf[MW_FW_SECTOR]; };
+    work_t* w = (work_t*)ps_calloc(sizeof(work_t));
+    if (!w) return false;
+    mw_fw_verify_init(&w->v, (size_t)len + MW_FW_SECTOR);   // contents = len
+    bool ok = true;
+    for (uint32_t off = 0; off < len && ok; off += MW_FW_SECTOR) {
         const uint32_t k = len - off < MW_FW_SECTOR ? len - off : MW_FW_SECTOR;
-        if (esp_partition_read(p, off, buf, k) != ESP_OK) return false;
-        mw_fw_verify_feed(&v, buf, k);
+        ok = esp_partition_read(p, off, w->buf, k) == ESP_OK;
+        if (ok) mw_fw_verify_feed(&w->v, w->buf, k);
     }
-    if (v.found != 1 || !mw_fw_info_valid(&v.info)) return false;
-    *out = v.info;
-    return true;
+    ok = ok && w->v.found == 1 && mw_fw_info_valid(&w->v.info);
+    if (ok) *out = w->v.info;
+    heap_caps_free(w);
+    return ok;
 }
 
 void fill_slot(mw_fw_slot_t* s, const esp_partition_t* p, bool running,

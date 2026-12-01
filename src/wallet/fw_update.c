@@ -4,9 +4,14 @@
 // SPDX-License-Identifier: MIT
 #include "fw_update.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include "../crypto/memzero.h"
+
+#if defined(ARDUINO) && !defined(MW_HOST_BUILD)
+#include "esp_heap_caps.h"
+#endif
 
 // ~"CPFWINFO" + 8 random bytes. Only the inverted form is kept in this file.
 const uint8_t mw_fw_info_magic_inv[16] = {
@@ -354,9 +359,36 @@ void mw_fw_hex_groups(const uint8_t* d, size_t n, char* out, size_t cap)
 }
 
 // ---- the file into the slot ----------------------------------------------------
-// One update at a time (the settings screen): the buffers are static.
-static uint8_t        s_buf[MW_FW_SECTOR];
-static mw_fw_verify_t s_v;
+// The read buffer and the check (about 8.5 KB) live only while a check or
+// an install runs (0.3.23; they were static internal RAM before): PSRAM on
+// the device when there is some, else the heap.
+typedef struct {
+    uint8_t        buf[MW_FW_SECTOR];
+    mw_fw_verify_t v;
+} fw_work_t;
+
+static fw_work_t* work_new(void)
+{
+    fw_work_t* w = NULL;
+#if defined(ARDUINO) && !defined(MW_HOST_BUILD)
+    w = (fw_work_t*)heap_caps_malloc(sizeof *w, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!w) w = (fw_work_t*)heap_caps_malloc(sizeof *w, MALLOC_CAP_8BIT);
+#else
+    w = (fw_work_t*)malloc(sizeof *w);
+#endif
+    return w;
+}
+
+static void work_free(fw_work_t* w)
+{
+    if (!w) return;
+    mw_memzero(w, sizeof *w);
+#if defined(ARDUINO) && !defined(MW_HOST_BUILD)
+    heap_caps_free(w);
+#else
+    free(w);
+#endif
+}
 
 static void prog(const mw_fw_io_t* io, int lo, int hi, size_t done, size_t len)
 {
@@ -365,19 +397,20 @@ static void prog(const mw_fw_io_t* io, int lo, int hi, size_t done, size_t len)
 
 // Reads the whole file through the check (lo..hi: the progress range).
 // Optionally writes every piece to the slot as well.
-static mw_err_t pass_src(const mw_fw_io_t* io, size_t len, bool write, int lo, int hi)
+static mw_err_t pass_src(fw_work_t* w, const mw_fw_io_t* io, size_t len, bool write,
+                         int lo, int hi)
 {
     mw_err_t e = io->src_rewind(io->ctx);
     if (e != MW_OK) return e;
-    mw_fw_verify_init(&s_v, len);
+    mw_fw_verify_init(&w->v, len);
     size_t done = 0;
     while (done < len) {
-        size_t want = len - done < sizeof s_buf ? len - done : sizeof s_buf, got = 0;
-        e = io->src_read(io->ctx, s_buf, want, &got);
+        size_t want = len - done < sizeof w->buf ? len - done : sizeof w->buf, got = 0;
+        e = io->src_read(io->ctx, w->buf, want, &got);
         if (e != MW_OK) return e;
         if (got == 0 || got > want) return MW_ERR_IO;          // shorter than it said
-        mw_fw_verify_feed(&s_v, s_buf, got);
-        if (write && (e = io->dst_write(io->ctx, s_buf, got)) != MW_OK) return e;
+        mw_fw_verify_feed(&w->v, w->buf, got);
+        if (write && (e = io->dst_write(io->ctx, w->buf, got)) != MW_OK) return e;
         done += got;
         prog(io, lo, hi, done, len);
     }
@@ -393,16 +426,19 @@ mw_err_t mw_fw_check_file(const mw_fw_io_t* io, size_t len, const mw_fw_self_t* 
     // The start first: a file that is no image is not read in full.
     mw_err_t e = io->src_rewind(io->ctx);
     if (e != MW_OK) return e;
+    uint8_t head[16];
     size_t got = 0;
-    e = io->src_read(io->ctx, s_buf, 16, &got);
+    e = io->src_read(io->ctx, head, sizeof head, &got);
     if (e != MW_OK) return e;
-    out->why = mw_fw_precheck(s_buf, got, len, self->slot);
+    out->why = mw_fw_precheck(head, got, len, self->slot);
     if (out->why != MW_FW_OK) return MW_OK;
     if (self->nkeys <= 0) { out->why = MW_FW_NO_KEY; return MW_OK; }
-    e = pass_src(io, len, false, 0, 100);
-    if (e != MW_OK) return e;
-    mw_fw_verify_finish(&s_v, self, reinstall, out);
-    return MW_OK;
+    fw_work_t* w = work_new();
+    if (!w) return MW_ERR_MEMORY;
+    e = pass_src(w, io, len, false, 0, 100);
+    if (e == MW_OK) mw_fw_verify_finish(&w->v, self, reinstall, out);
+    work_free(w);
+    return e;
 }
 
 mw_err_t mw_fw_install(const mw_fw_io_t* io, size_t len, const mw_fw_self_t* self,
@@ -410,28 +446,30 @@ mw_err_t mw_fw_install(const mw_fw_io_t* io, size_t len, const mw_fw_self_t* sel
 {
     if (!io || !self || !out || !file_sha) return MW_ERR_INVALID_ARG;
     memset(out, 0, sizeof *out);
+    fw_work_t* w = work_new();
+    if (!w) return MW_ERR_MEMORY;
     mw_err_t e = io->dst_begin(io->ctx, len);
-    if (e != MW_OK) { io->dst_abort(io->ctx); return e; }
+    if (e != MW_OK) { io->dst_abort(io->ctx); work_free(w); return e; }
     // The card once more, now into the slot: still the file that was checked?
-    e = pass_src(io, len, true, 0, 60);
+    e = pass_src(w, io, len, true, 0, 60);
     if (e == MW_OK) {
-        mw_fw_verify_finish(&s_v, self, reinstall, out);
+        mw_fw_verify_finish(&w->v, self, reinstall, out);
         if (out->why != MW_FW_OK || !mw_ct_equal(out->file_sha, file_sha, 32)) e = MW_ERR_CHECKSUM;
     }
     if (e == MW_OK) e = io->dst_finish(io->ctx);
     // What the slot really holds, read back.
     if (e == MW_OK) {
-        mw_fw_verify_init(&s_v, len);
+        mw_fw_verify_init(&w->v, len);
         for (size_t off = 0; off < len && e == MW_OK; ) {
-            const size_t n = len - off < sizeof s_buf ? len - off : sizeof s_buf;
-            e = io->dst_read(io->ctx, off, s_buf, n);
+            const size_t n = len - off < sizeof w->buf ? len - off : sizeof w->buf;
+            e = io->dst_read(io->ctx, off, w->buf, n);
             if (e != MW_OK) break;
-            mw_fw_verify_feed(&s_v, s_buf, n);
+            mw_fw_verify_feed(&w->v, w->buf, n);
             off += n;
             prog(io, 60, 100, off, len);
         }
         if (e == MW_OK) {
-            mw_fw_verify_finish(&s_v, self, reinstall, out);
+            mw_fw_verify_finish(&w->v, self, reinstall, out);
             if (out->why != MW_FW_OK || !mw_ct_equal(out->file_sha, file_sha, 32))
                 e = MW_ERR_CHECKSUM;
         }
@@ -440,5 +478,6 @@ mw_err_t mw_fw_install(const mw_fw_io_t* io, size_t len, const mw_fw_self_t* sel
         if (e == MW_ERR_CHECKSUM && out->why == MW_FW_OK) out->why = MW_FW_BAD_SIG;
         io->dst_abort(io->ctx);
     }
+    work_free(w);
     return e;
 }
