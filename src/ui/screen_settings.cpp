@@ -1013,7 +1013,8 @@ static mw_err_t efc_round(bool enable) {
         show_auth_error(MW_ERR_ABORTED);
         return MW_ERR_ABORTED;
     }
-    if (!mw_ui_confirm_code(TX(XSTR_EFC_TITLE), TX(enable ? XSTR_EFC_ENABLE_Q : XSTR_EFC_OFF_Q)))
+    const mw_xstr_id_t q = enable ? XSTR_EFC_ENABLE_Q : (mw_efc_arb() ? XSTR_EFC_OFF_Q_ARB : XSTR_EFC_OFF_Q);
+    if (!mw_ui_confirm_code(TX(XSTR_EFC_TITLE), TX(q)))
         return MW_ERR_ABORTED;
     if (ask_password(TX(XSTR_PW_OLD), pw, sizeof(pw)) != MW_OK) return MW_ERR_ABORTED;
     mw_ui_progress(TX(XSTR_EFC_TITLE), 0, TX(XSTR_PW_STAGE_CHECK));
@@ -1072,21 +1073,28 @@ void mw_settings_efuse_counter(void) {
     }
 }
 
-// After a login (flows.cpp): no way on until the counter is off. Only a
-// fault that no retry can fix (the burn or the record failing, not a wrong
-// password, a delay or low power) lets the owner go on; the question then
-// comes again after the next login.
+// After a login (flows.cpp): no way on until the counter is off. The owner
+// turns it off personally (0.3.28, owner 2026-12-02: never automatically),
+// after a page that says why, what happens if it stays on, and what turning
+// off means (never on again on this board). "Read again" shows the page
+// again; there is no other way out. Only a fault that no retry can fix (the
+// burn or the record failing, not a wrong password, a delay or low power)
+// lets the owner go on; the question then comes again after the next login.
 void mw_settings_efc_force_off(void) {
-    char msg[600];
+    static char msg[2600];               // long texts; not on the task stack
     for (;;) {
         if (!mw_efc_must_turn_off()) return;
-        if (mw_efc_arb()) snprintf(msg, sizeof(msg), "%s", TX(XSTR_EFC_FORCE_ARB));
-        else              snprintf(msg, sizeof(msg), TX(XSTR_EFC_FORCE_FEW), mw_efc_left());
-        MW_LOGE("settings", "eFuse counter must be turned off (%s)", mw_efc_arb() ? "anti-rollback" : "few left");
+        const bool arb = mw_efc_arb();
+        if (arb) snprintf(msg, sizeof(msg), "%s", TX(XSTR_EFC_FORCE_ARB));
+        else     snprintf(msg, sizeof(msg), TX(XSTR_EFC_FORCE_FEW), mw_efc_left(), MW_EFC_SERIES);
+        MW_LOGE("settings", "eFuse counter must be turned off (%s)", arb ? "anti-rollback" : "few left");
         mw_ui_message(TX(XSTR_EFC_TITLE), msg);
+        if (!mw_ui_confirm(TX(XSTR_EFC_TITLE), TX(XSTR_EFC_FORCE_GO),
+                           TX(XSTR_EFC_FORCE_YES), TX(XSTR_EFC_FORCE_AGAIN)))
+            continue;
         const mw_err_t e = efc_round(false);
         if (e == MW_OK) {
-            mw_ui_message(T(STR_SUCCESS), TX(XSTR_EFC_OFF_DONE));
+            mw_ui_message(T(STR_SUCCESS), TX(XSTR_EFC_OFF_TEXT));
             return;
         }
         if (e == MW_ERR_ABORTED) continue;          // backed out, or a delay
