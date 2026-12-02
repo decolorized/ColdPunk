@@ -95,13 +95,16 @@ bool     mw_sd_present(void);
 mw_err_t mw_sd_read_file(const char* path, uint8_t* buf, size_t cap, size_t* len);
 mw_err_t mw_sd_write_file(const char* path, const uint8_t* buf, size_t len);
 mw_err_t mw_sd_list(const char* dir, char (*names)[64], int max, int* count);
-// Card ERASE over the whole card (best effort), then a fresh FAT volume
-// (f_mkfs) and a fresh mount. mw_sd_format_ex(): the same with progress and
-// (0.3.29, owner's ask) a read-back of the whole card after the new FAT is
-// written: every data-area sector must be all 0x00 or all 0xFF (cards give
-// either after an erase).
-enum { MW_SD_FMT_ERASE = 0, MW_SD_FMT_VERIFY, MW_SD_FMT_MKFS };
-// stage MW_SD_FMT_*, permille 0..1000; false: skip the rest of the check.
+// Format SD (0.3.31, owner's order): 1. the card's ERASE over the whole
+// card; 2. the whole card read back, every sector must be all 0x00 or all
+// 0xFF (cards give either after an erase); 3. the whole card written with
+// random data (ChaCha20 DRBG seeded from the hardware TRNG, reseeded with
+// fresh TRNG entropy every 64 MB); 4. a fresh FAT (f_mkfs) and mount.
+// prog() returning false (Cancel) skips what is left of 2 and 3; the FAT is
+// always made. A cut (power) before 4 leaves a card without a file system:
+// mw_sd_init_formatting() handles that one.
+enum { MW_SD_FMT_ERASE = 0, MW_SD_FMT_VERIFY, MW_SD_FMT_RANDOM, MW_SD_FMT_MKFS };
+// stage MW_SD_FMT_*, permille 0..1000; false: skip the rest of 2 and 3.
 typedef bool (*mw_sd_format_prog_fn)(int stage, int permille);
 typedef struct {
     uint32_t sectors;          // card size (512-byte sectors)
@@ -111,8 +114,10 @@ typedef struct {
     uint32_t nonblank;         // of them, neither all 0x00 nor all 0xFF
     uint32_t first_nonblank;   // the first such sector (nonblank > 0)
     uint32_t read_errors;      // blocks that could not be read
-    uint32_t data_start;       // first sector of the data area after f_mkfs
-    uint32_t sys_sectors;      // non-blank sectors before it (written by f_mkfs)
+    bool     random_full;      // every sector written with random data
+    uint32_t random_written;   // sectors written with random data
+    uint32_t write_errors;     // blocks that could not be written
+    uint32_t reseed_fails;     // TRNG reseeds refused by the health tests
 } mw_sd_format_report_t;
 mw_err_t mw_sd_format(void);
 mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep);

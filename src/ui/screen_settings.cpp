@@ -2088,10 +2088,11 @@ static bool fmt_prog(int stage, int pm) {
         s_fmt_pm = pm;
         const mw_xstr_id_t t = stage == MW_SD_FMT_ERASE  ? XSTR_FMT_ST_ERASE
                              : stage == MW_SD_FMT_VERIFY ? XSTR_FMT_ST_VERIFY
+                             : stage == MW_SD_FMT_RANDOM ? XSTR_FMT_ST_RANDOM
                                                          : XSTR_FMT_ST_MKFS;
         mw_ui_progress(T(STR_SETTINGS_FORMAT_SD), pm, TX(t));
     }
-    return !mw_ui_progress_cancelled();           // Cancel: the check is skipped
+    return !mw_ui_progress_cancelled();           // Cancel: check and random fill skipped
 }
 
 // mounted: the card is mounted already (mw_sd_init_formatting() for a card
@@ -2109,9 +2110,11 @@ static void sd_format_run(bool mounted) {
     mw_ui_progress_close();
     mw_ui_progress_cancellable(false);
     mw_sd_release();          // flush and unmount before the message
-    MW_LOGI("settings", "SD format -> %s (erased %d, checked %u/%u, non-blank %u, read errors %u)",
+    MW_LOGI("settings", "SD format -> %s (erased %d, checked %u/%u, non-blank %u, read errors %u, "
+            "random %u%s, write errors %u, reseed fails %u)",
             mw_err_str(e), (int)rep.erased, (unsigned)rep.checked, (unsigned)rep.sectors,
-            (unsigned)rep.nonblank, (unsigned)rep.read_errors);
+            (unsigned)rep.nonblank, (unsigned)rep.read_errors, (unsigned)rep.random_written,
+            rep.random_full ? " full" : "", (unsigned)rep.write_errors, (unsigned)rep.reseed_fails);
     if (e != MW_OK) {
         mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e));
         return;
@@ -2131,8 +2134,19 @@ static void sd_format_run(bool mounted) {
     else
         n = snprintf(msg, sizeof(msg), TX(XSTR_FMT_OK), (unsigned)(rep.checked >> 11));
     if (rep.read_errors && n > 0 && (size_t)n < sizeof(msg))
-        snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_FMT_RDERR), (unsigned)rep.read_errors);
-    const bool good = rep.erased && rep.verified && !rep.nonblank;
+        n += snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_FMT_RDERR), (unsigned)rep.read_errors);
+    // Step 3: the whole card written with random data.
+    if (n > 0 && (size_t)n < sizeof(msg)) {
+        if (rep.random_full)
+            n += snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_FMT_RND_FULL),
+                          (unsigned)(rep.sectors >> 11));
+        else
+            n += snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_FMT_RND_PART),
+                          (unsigned)(rep.random_written >> 11), (unsigned)(rep.sectors >> 11));
+    }
+    if (rep.write_errors && n > 0 && (size_t)n < sizeof(msg))
+        snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_FMT_WRERR), (unsigned)rep.write_errors);
+    const bool good = rep.erased && rep.verified && !rep.nonblank && rep.random_full && !rep.write_errors;
     mw_ui_message(good ? T(STR_SUCCESS) : T(STR_SETTINGS_FORMAT_SD), msg);
 }
 

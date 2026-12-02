@@ -258,7 +258,7 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_SETTINGS_NETWORK]  = "Сеть новых кошельков",
     [XSTR_SETTINGS_ABOUT]    = "Об устройстве",
     [XSTR_SETTINGS_SAVED]    = "Настройки сохранены",
-    [XSTR_FORMAT_SD_Q]       = "Отформатировать SD-карту?\nВсе файлы будут стёрты.\nСначала стирается и читается\nвся карта: большая карта\nзаймёт много времени.",
+    [XSTR_FORMAT_SD_Q]       = "Отформатировать SD-карту?\nВсе файлы будут стёрты.\nКарта стирается, читается и\nзаписывается случайными\nданными целиком: 32 ГБ\nзаймут несколько часов.",
     [XSTR_CALIB_PROMPT]      = "Нажмите на метку в углу экрана",
     [XSTR_CALIB_DONE]        = "Калибровка завершена",
     [XSTR_MINUTES]           = "%d мин",
@@ -879,7 +879,7 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_BK_RESCUE_SUB] = "Только копии этого устройства. Пароль не спрашивается: проверить его нельзя.",
     [XSTR_PW_CORRUPT_BK] = "Если на SD есть резервная копия этого устройства, её можно восстановить в режиме восстановления без пароля.\n\nПерезапустить в режиме восстановления?",
     [XSTR_FMT_ST_ERASE] = "Стирание всей карты (erase)",
-    [XSTR_FMT_ST_VERIFY] = "Проверка: чтение всей карты. Отмена пропускает проверку.",
+    [XSTR_FMT_ST_VERIFY] = "Проверка: чтение всей карты. Отмена пропускает проверку и запись случайных данных.",
     [XSTR_FMT_ST_MKFS] = "Создание файловой системы FAT",
     [XSTR_FMT_OK] = "Карта стёрта, прочитана целиком (%u МБ пусто) и отформатирована.",
     [XSTR_FMT_NOERASE] = "Карта не выполнила стирание (erase), поэтому проверка не делалась. Карта отформатирована, но старые данные могут остаться в её блоках.",
@@ -889,6 +889,10 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_FORMAT_NOFS_Q] = "Карта не читается: на ней нет файловой системы или она повреждена (например, прерванное форматирование).\n\nОтформатировать её? Всё на карте будет стёрто.",
     [XSTR_FORMAT_NOFS_FAIL] = "Карта не отвечает. Проверьте, что она вставлена, или отформатируйте её на компьютере (FAT32 или exFAT).",
     [XSTR_FMT_RDERR] = "\n\nНе прочитались участки карты: %u. Проверка неполная.",
+    [XSTR_FMT_ST_RANDOM] = "Запись всей карты случайными данными. Отмена прерывает запись.",
+    [XSTR_FMT_RND_FULL] = "\n\nВся карта (%u МБ) перезаписана случайными данными, затем создана файловая система.",
+    [XSTR_FMT_RND_PART] = "\n\nЗапись случайных данных не закончена: %u из %u МБ.",
+    [XSTR_FMT_WRERR] = "\n\nНе записались участки карты: %u.",
 };
 
 static const char* const X_EN[XSTR_COUNT] = {
@@ -981,7 +985,7 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_SETTINGS_NETWORK]  = "New wallets' network",
     [XSTR_SETTINGS_ABOUT]    = "About",
     [XSTR_SETTINGS_SAVED]    = "Settings saved",
-    [XSTR_FORMAT_SD_Q]       = "Format the SD card?\nEvery file will be erased.\nThe whole card is erased and\nread back first: a large card\ntakes a long time.",
+    [XSTR_FORMAT_SD_Q]       = "Format the SD card?\nEvery file will be erased.\nThe whole card is erased,\nread back and filled with\nrandom data: 32 GB takes\nseveral hours.",
     [XSTR_CALIB_PROMPT]      = "Tap the marker in the corner",
     [XSTR_CALIB_DONE]        = "Calibration finished",
     [XSTR_MINUTES]           = "%d min",
@@ -1602,7 +1606,7 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_BK_RESCUE_SUB] = "Copies of this device only. No password asked: it cannot be checked.",
     [XSTR_PW_CORRUPT_BK] = "If the SD card holds a backup of this device, it can be restored in recovery mode without the password.\n\nRestart in recovery mode?",
     [XSTR_FMT_ST_ERASE] = "Erasing the whole card",
-    [XSTR_FMT_ST_VERIFY] = "Checking: reading the whole card. Cancel skips the check.",
+    [XSTR_FMT_ST_VERIFY] = "Checking: reading the whole card. Cancel skips the check and the random fill.",
     [XSTR_FMT_ST_MKFS] = "Creating the FAT file system",
     [XSTR_FMT_OK] = "The card was erased, read in full (%u MB blank) and formatted.",
     [XSTR_FMT_NOERASE] = "The card did not erase, so nothing was checked. It is formatted, but old data may stay in its blocks.",
@@ -1612,6 +1616,10 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_FORMAT_NOFS_Q] = "The card cannot be read: it has no file system or a broken one (e.g. a format cut short).\n\nFormat it? Everything on it will be erased.",
     [XSTR_FORMAT_NOFS_FAIL] = "The card does not answer. Check that it is inserted, or format it on a computer (FAT32 or exFAT).",
     [XSTR_FMT_RDERR] = "\n\nParts of the card could not be read: %u. The check is incomplete.",
+    [XSTR_FMT_ST_RANDOM] = "Writing random data over the whole card. Cancel stops the writing.",
+    [XSTR_FMT_RND_FULL] = "\n\nThe whole card (%u MB) was written with random data, then the file system was made.",
+    [XSTR_FMT_RND_PART] = "\n\nThe random fill did not finish: %u of %u MB.",
+    [XSTR_FMT_WRERR] = "\n\nParts of the card could not be written: %u.",
 };
 
 /* ------------------------------------------------------------------ */
