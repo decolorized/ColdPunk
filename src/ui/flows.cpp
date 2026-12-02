@@ -498,6 +498,19 @@ static bool device_auth(void) {
         // because Settings are behind the password.
         MW_LOGE("auth", "password record damaged: offering a factory reset");
         mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PW_CORRUPT));
+        // 0.3.27: a copy of this device on the SD card can bring it back,
+        // in recovery mode and without the password (rescue_menu()).
+        if (mw_hal_caps()->has_sd && !mw_fw_recovery() &&
+            mw_ui_confirm(TX(XSTR_BK_TITLE), TX(XSTR_PW_CORRUPT_BK), TX(XSTR_BK_RCV_GO),
+                          T(STR_CANCEL))) {
+            const mw_err_t re = mw_fw_start_recovery_here();
+            if (re == MW_OK) {
+                mw_ui_message_timeout(TX(XSTR_RCV_TITLE), TX(XSTR_RCV_RESTARTING), 1200);
+                mw_reboot();
+            }
+            ui_err(re);
+            return false;
+        }
         if (mw_ui_confirm_code(T(STR_SETTINGS_RESET), T(STR_RESET_CONFIRM))) {
             MW_LOGE("auth", "factory reset after a damaged password record");
             mw_shell_wipe_device();             // never returns
@@ -3021,6 +3034,70 @@ static void recovery_menu(void) {
     }
 }
 
+// Recovery mode while the password cannot be checked: its record is damaged,
+// lost, written by a newer firmware (MW_AUTH_CORRUPT), or there is none
+// (MW_AUTH_NONE). Only what needs no password: restoring a copy of THIS
+// device (bound to it by the eFuse key), leaving recovery, and what the
+// password screen offers anyway in that state (a first password, or the
+// factory reset). true: a first password was set, go on to recovery_menu().
+static bool rescue_menu(void) {
+    int focus = 0;
+    MW_LOGE("shell", "recovery: password cannot be checked (state %d)",
+            (int)mw_device_auth_state());
+    mw_fw_rescue_arm(false);
+    mw_ui_autolock_arm(true);
+    for (;;) {
+        if (lock_requested()) return false;
+        const mw_device_auth_state_t st = mw_device_auth_state();
+        if (st == MW_AUTH_SET) return false;            // back to the password
+        enum { X_BACKUP, X_WHY, X_AUTH, X_LEAVE, X_LOCK };
+        const char* items[5];
+        const char* icons[5];
+        int act[5], n = 0;
+        if (mw_hal_caps()->has_sd) {
+            items[n] = TX(XSTR_BK_TITLE); icons[n] = LV_SYMBOL_SD_CARD; act[n++] = X_BACKUP;
+        }
+        items[n] = TX(XSTR_RCV_NOPW_WHY); icons[n] = LV_SYMBOL_LIST; act[n++] = X_WHY;
+        items[n] = st == MW_AUTH_NONE ? TX(XSTR_RCV_SETPW) : T(STR_SETTINGS_RESET);
+        icons[n] = st == MW_AUTH_NONE ? LV_SYMBOL_EDIT : LV_SYMBOL_TRASH; act[n++] = X_AUTH;
+        items[n] = TX(XSTR_RCV_LEAVE); icons[n] = LV_SYMBOL_REFRESH; act[n++] = X_LEAVE;
+        items[n] = TX(XSTR_MAIN_LOCK); icons[n] = LV_SYMBOL_POWER;   act[n++] = X_LOCK;
+        mw_menu_t m;
+        memset(&m, 0, sizeof(m));
+        m.title = TX(XSTR_RCV_TITLE);
+        m.subtitle = TX(XSTR_RCV_NOPW_SUB);
+        m.items = items;
+        m.icons = icons;
+        m.count = n;
+        m.initial = focus < n ? focus : 0;
+        m.back = false;
+        m.with_status = true;
+        const int r = mw_ui_menu_run(&m);
+        if (r < 0) {
+            if (lock_requested()) return false;
+            continue;
+        }
+        focus = r;
+        switch (act[r]) {
+        case X_BACKUP: mw_settings_backup_rescue(); break;
+        case X_WHY:    mw_ui_message(TX(XSTR_RCV_TITLE), TX(XSTR_RCV_NOPW_INFO)); break;
+        case X_AUTH:
+            // The password screen as it is outside: a first password
+            // (nothing to protect yet) or the factory reset offer.
+            if (device_auth()) return true;
+            break;
+        case X_LEAVE:
+            MW_LOGE("shell", "recovery (no password check): restart");
+            mw_ui_message_timeout(TX(XSTR_RCV_TITLE), TX(XSTR_RCV_RESTARTING), 1200);
+            mw_reboot();
+            break;
+        case X_LOCK:
+        default:
+            return false;
+        }
+    }
+}
+
 // ===========================================================================
 //  USB link glue
 // ===========================================================================
@@ -3235,7 +3312,14 @@ extern "C" void mw_shell_run(void) {
         mw_fw_rescue_arm(true);
         if (mw_ui_settings()->game) mw_screen_game_run();
         if (!efuse_gate()) continue;
-        if (!device_auth()) continue;
+        // 0.3.27 (owner's ask): in recovery mode a password that cannot be
+        // checked (record damaged, lost, from a newer firmware, or none)
+        // still lets a copy of this device be restored.
+        if (recovery && mw_device_auth_state() != MW_AUTH_SET) {
+            if (!rescue_menu()) continue;
+        } else if (!device_auth()) {
+            continue;
+        }
         mw_fw_rescue_arm(false);
         if (recovery) {
             // No USB link, no notes, no firmware confirmation: the recovery

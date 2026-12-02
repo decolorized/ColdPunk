@@ -299,6 +299,9 @@ typedef enum {
     XSTR_EFC_ACTIVE, XSTR_EFC_TURN_OFF, XSTR_EFC_OFF_Q, XSTR_EFC_OFF_DONE, XSTR_EFC_OFF_TEXT,
     XSTR_EFC_POWER, XSTR_EFC_IO, XSTR_EFC_FORCE_FEW, XSTR_EFC_FORCE_ARB, XSTR_EFC_NEXT,
     XSTR_EFC_FORCE_GO, XSTR_EFC_FORCE_YES, XSTR_EFC_FORCE_AGAIN, XSTR_EFC_OFF_Q_ARB,
+    XSTR_RCV_NOPW_SUB, XSTR_RCV_NOPW_INFO, XSTR_RCV_NOPW_WHY, XSTR_RCV_SETPW, XSTR_BK_RESCUE_SUB, XSTR_PW_CORRUPT_BK,
+    XSTR_FMT_ST_ERASE, XSTR_FMT_ST_VERIFY, XSTR_FMT_ST_MKFS, XSTR_FMT_OK, XSTR_FMT_NOERASE,
+    XSTR_FMT_SKIPPED, XSTR_FMT_DIRTY, XSTR_FMT_RDERR, XSTR_FMT_DONE,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -660,6 +663,11 @@ void mw_settings_firmware_check(bool recovery);
 void mw_settings_fw_sd_update(void);
 // 0.3.27: device backup to the SD card (Settings > Firmware, recovery menu).
 void mw_settings_backup(void);
+// Recovery mode while the password cannot be checked (its record is damaged,
+// lost or from a newer firmware, or there is none): the backup menu with
+// only this device's copies, check and restore, no password asked. Does
+// nothing outside recovery mode or once the record reads as valid.
+void mw_settings_backup_rescue(void);
 // 0.3.28: the eFuse counter of wrong-password series (efuse_counter.h):
 // Settings > Security, and the screen after a login that does not let the
 // owner go on until the counter is off (mw_efc_must_turn_off()).

@@ -44,6 +44,8 @@ mw_err_t mw_sd_write_file(const char* p, const uint8_t* b, size_t l)
 mw_err_t mw_sd_list(const char* d, char (*n)[64], int m, int* c)
 { (void)d; (void)n; (void)m; if (c) *c = 0; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_format(void) { return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn p, mw_sd_format_report_t* r)
+{ (void)p; if (r) memset(r, 0, sizeof *r); return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_unlink(const char* p) { (void)p; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_list_files(const char* d, mw_sd_entry_t* o, int m, int* c)
 { (void)d; (void)o; (void)m; if (c) *c = 0; return MW_ERR_NOT_SUPPORTED; }
@@ -698,6 +700,8 @@ mw_err_t mw_sd_unlink(const char* path)
 // them as spares. Best effort: a card or a bus that cannot erase just returns
 // an error, and the caller goes on with the plain remove.
 #include "ff.h"
+#include "diskio.h"
+#include "esp_heap_caps.h"
 #if MW_SD_SDMMC
 #include "sdmmc_cmd.h"
 #endif
@@ -862,35 +866,101 @@ mw_err_t mw_sd_erase_file(const char* path)
     return e;
 }
 
-// Format (Settings > Format SD): the card's ERASE over the whole card first,
-// so the controller drops every old block, then a fresh FAT volume
-// (f_mkfs: partition table + FAT16/FAT32 as FatFS picks for the size), then
-// a fresh mount. A card or bus that cannot erase is still formatted.
-mw_err_t mw_sd_format(void)
+// Format (Settings > Format SD), 0.3.29 (owner's ask):
+//   1. the card's ERASE over the whole card, so the controller drops every
+//      old block (a card or bus that cannot erase is still formatted);
+//   2. the whole card read back: after an erase every sector must be all
+//      0x00 or all 0xFF (DATA_STAT_AFTER_ERASE: cards give either). Skipped
+//      when the erase did not run, and stopped when prog() returns false;
+//   3. a fresh FAT volume (f_mkfs: partition table + FAT16/FAT32 as FatFS
+//      picks for the size), then a fresh mount.
+static bool sd_sector_blank(const uint8_t* s)
 {
+    const uint8_t v = s[0];
+    if (v != 0x00 && v != 0xFF) return false;
+    const uint32_t w = v ? 0xFFFFFFFFu : 0u;
+    const uint32_t* p = (const uint32_t*)s;        // the buffer is 4-aligned
+    for (int i = 0; i < 512 / 4; i++)
+        if (p[i] != w) return false;
+    return true;
+}
+
+mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep)
+{
+    mw_sd_format_report_t r;
+    memset(&r, 0, sizeof r);
+    if (rep) *rep = r;
     if (!s_sd_ready) return MW_ERR_IO;
     mw_sd_stream_close();
     if (s_wstream) (void)mw_sd_wstream_close();
 
     const uint8_t pdrv = sd_peek::pdrv(SDFS);
     if (pdrv >= FF_VOLUMES) return sd_rm_tree("/", 0);   // no FatFS drive: delete the files
+    r.sectors = (uint32_t)SDFS.numSectors();
+    const uint32_t n = r.sectors;
 
-    const uint32_t n = (uint32_t)SDFS.numSectors();
-    const mw_err_t ee = n ? sd_erase_sectors(0, n, MW_SD_ERASE_CHUNK_ALL) : MW_ERR_NOT_SUPPORTED;
-    (void)ee;   // best effort: the format below goes on either way
+    // 1. Erase, 256 MB per command.
+    if (prog) (void)prog(MW_SD_FMT_ERASE, 0);
+    mw_err_t ee = n ? MW_OK : MW_ERR_NOT_SUPPORTED;
+    for (uint32_t s = 0; s < n && ee == MW_OK;) {
+        const uint32_t k = n - s < MW_SD_ERASE_CHUNK_ALL ? n - s : MW_SD_ERASE_CHUNK_ALL;
+        ee = sd_erase_sectors(s, k, MW_SD_ERASE_CHUNK_ALL);
+        s += k;
+        if (prog) (void)prog(MW_SD_FMT_ERASE, (int)((uint64_t)s * 1000 / n));
+    }
+    r.erased = (ee == MW_OK);
 
+    // 2. Read-back: 64 sectors at a time into DMA-capable RAM (smaller when
+    // RAM is short).
+    if (r.erased) {
+        uint32_t blk = 64;
+        uint8_t* buf = NULL;
+        while (blk && !(buf = (uint8_t*)heap_caps_malloc(blk * 512, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)))
+            blk /= 2;
+        if (!buf) return MW_ERR_MEMORY;
+        bool go = true;
+        if (prog) go = prog(MW_SD_FMT_VERIFY, 0);
+        uint32_t s = 0;
+        while (s < n && go) {
+            const uint32_t k = n - s < blk ? n - s : blk;
+            if (disk_read(pdrv, buf, (LBA_t)s, (UINT)k) != RES_OK) {
+                r.read_errors++;
+            } else {
+                for (uint32_t i = 0; i < k; i++) {
+                    if (sd_sector_blank(buf + i * 512)) continue;
+                    if (!r.nonblank) r.first_nonblank = s + i;
+                    r.nonblank++;
+                }
+                r.checked += k;
+            }
+            s += k;
+            if (prog) go = prog(MW_SD_FMT_VERIFY, (int)((uint64_t)s * 1000 / n));
+        }
+        r.verified = (s >= n) && r.read_errors == 0;
+        heap_caps_free(buf);
+    }
+
+    // 3. A new FAT volume.
+    if (prog) (void)prog(MW_SD_FMT_MKFS, 0);
     const char drv[3] = { (char)('0' + pdrv), ':', '\0' };
     const UINT wlen = 32768;
     void* work = malloc(wlen);
-    if (!work) return MW_ERR_MEMORY;
+    if (!work) { if (rep) *rep = r; return MW_ERR_MEMORY; }
     const MKFS_PARM opt = { FM_ANY, 0, 0, 0, 0 };
     const FRESULT fr = f_mkfs(drv, &opt, work, wlen);
     free(work);
+    if (rep) *rep = r;
     if (fr != FR_OK) return MW_ERR_IO;
+    if (prog) (void)prog(MW_SD_FMT_MKFS, 1000);
 
     // The mounted volume still describes the old file system: mount afresh.
     mw_sd_release();
     return mw_sd_init();
+}
+
+mw_err_t mw_sd_format(void)
+{
+    return mw_sd_format_ex(NULL, NULL);
 }
 
 #endif  // HAS_SD

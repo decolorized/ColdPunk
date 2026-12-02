@@ -1727,7 +1727,16 @@ static void bk_prog_start(void) {
 static unsigned bk_mb(void) { return (unsigned)(mw_bk_flash_bytes() >> 20); }
 
 // The account's password, checked and counted like any other check.
+// 0.3.27: recovery mode while the password cannot be checked (owner's ask):
+// restore without it. Re-checked at every use, so a record that reads as
+// valid again always asks for the password.
+static bool s_bk_nopw = false;
+static bool bk_nopw_ok(void) {
+    return s_bk_nopw && mw_fw_recovery() && mw_device_auth_state() != MW_AUTH_SET;
+}
+
 static bool bk_password(void) {
+    if (s_bk_nopw) return bk_nopw_ok();
     if (lockout_note()) return false;
     char pw[MW_DEVICE_PW_MAX + 1];
     memset(pw, 0, sizeof(pw));
@@ -1947,7 +1956,10 @@ static void bk_file_menu(const mw_bk_file_t* f) {
             items[n] = TX(XSTR_BK_CHECK);   icons[n] = LV_SYMBOL_OK;      danger[n] = false; act[n++] = B_CHECK;
             items[n] = TX(XSTR_BK_RESTORE); icons[n] = LV_SYMBOL_REFRESH; danger[n] = false; act[n++] = B_RESTORE;
         }
-        items[n] = TX(XSTR_BK_WIPE); icons[n] = LV_SYMBOL_TRASH; danger[n] = true; act[n++] = B_WIPE;
+        if (!s_bk_nopw) {        // nothing is removed without the password
+            items[n] = TX(XSTR_BK_WIPE); icons[n] = LV_SYMBOL_TRASH; danger[n] = true; act[n++] = B_WIPE;
+        }
+        if (n == 0) return;
         static char sub[300];
         if (f->ours) snprintf(sub, sizeof(sub), TX(XSTR_BK_FILE_SUB), f->version,
                               (unsigned)(f->size >> 20));
@@ -1980,7 +1992,7 @@ static void bk_file_menu(const mw_bk_file_t* f) {
     }
 }
 
-void mw_settings_backup(void) {
+static void backup_menu(bool rescue) {
     int focus = 0;
     for (;;) {
         if (mw_sd_ensure() != MW_OK) {
@@ -1994,9 +2006,16 @@ void mw_settings_backup(void) {
         static char labels[MW_BK_MAX][64];
         const char* items[MW_BK_MAX + 2];
         const char* icons[MW_BK_MAX + 2];
+        int file_of[MW_BK_MAX + 2];       // row -> copy, -1: not a copy
         int n = 0;
-        items[n] = TX(XSTR_BK_NEW); icons[n++] = LV_SYMBOL_PLUS;
+        int new_row = -1;
+        if (!rescue) {
+            new_row = n; file_of[n] = -1;
+            items[n] = TX(XSTR_BK_NEW); icons[n++] = LV_SYMBOL_PLUS;
+        }
         for (int i = 0; i < nf; i++) {
+            if (rescue && !files[i].ours) continue;     // only this device's
+            file_of[n] = i;
             if (files[i].ours)
                 snprintf(labels[i], sizeof(labels[i]), "%s  %s", files[i].name, files[i].version);
             else
@@ -2008,9 +2027,11 @@ void mw_settings_backup(void) {
         // message): as a subtitle it ate the screen on 240x320 and left the
         // rows only a thin scrolling strip.
         const int info_row = n;
-        items[n] = TX(XSTR_BK_INFO); icons[n++] = LV_SYMBOL_LIST;
-        static char sub[160];
-        snprintf(sub, sizeof(sub), TX(XSTR_BK_SUB), bk_mb());
+        file_of[n] = -1;
+        items[n] = TX(rescue ? XSTR_RCV_NOPW_WHY : XSTR_BK_INFO); icons[n++] = LV_SYMBOL_LIST;
+        static char sub[200];
+        if (rescue) snprintf(sub, sizeof(sub), "%s", TX(XSTR_BK_RESCUE_SUB));
+        else        snprintf(sub, sizeof(sub), TX(XSTR_BK_SUB), bk_mb());
         mw_menu_t mm;
         memset(&mm, 0, sizeof(mm));
         mm.title = TX(XSTR_BK_TITLE);
@@ -2024,14 +2045,82 @@ void mw_settings_backup(void) {
         const int r = mw_ui_menu_run(&mm);
         if (r < 0) return;
         focus = r;
-        if (r == 0) (void)mw_settings_backup_create();
+        if (rescue && !bk_nopw_ok()) return;     // the record reads as valid now
+        if (r == new_row) (void)mw_settings_backup_create();
         else if (r == info_row) {
             static char info[720];   // the Russian text is about 450 bytes
-            snprintf(info, sizeof(info), TX(XSTR_BK_INFO_TEXT), bk_mb());
+            if (rescue) snprintf(info, sizeof(info), "%s", TX(XSTR_RCV_NOPW_INFO));
+            else        snprintf(info, sizeof(info), TX(XSTR_BK_INFO_TEXT), bk_mb());
             mw_ui_message(TX(XSTR_BK_TITLE), info);
         }
-        else bk_file_menu(&files[r - 1]);
+        else if (file_of[r] >= 0) bk_file_menu(&files[file_of[r]]);
     }
+}
+
+void mw_settings_backup(void) {
+    s_bk_nopw = false;
+    backup_menu(false);
+}
+
+void mw_settings_backup_rescue(void) {
+    if (!mw_fw_recovery() || mw_device_auth_state() == MW_AUTH_SET) return;
+    MW_LOGE("backup", "recovery without a checkable password: restore only");
+    s_bk_nopw = true;
+    backup_menu(true);
+    s_bk_nopw = false;
+}
+
+// 0.3.29 (owner's ask): Format SD = erase the whole card, read it all back
+// (blank?), then a new FAT; the progress page (with the logo) all the way.
+static int s_fmt_stage = -1, s_fmt_pm = -1;
+static bool fmt_prog(int stage, int pm) {
+    pm = pm / 5 * 5;                              // the page only when it moves
+    if (stage != s_fmt_stage || pm != s_fmt_pm) {
+        s_fmt_stage = stage;
+        s_fmt_pm = pm;
+        const mw_xstr_id_t t = stage == MW_SD_FMT_ERASE  ? XSTR_FMT_ST_ERASE
+                             : stage == MW_SD_FMT_VERIFY ? XSTR_FMT_ST_VERIFY
+                                                         : XSTR_FMT_ST_MKFS;
+        mw_ui_progress(T(STR_SETTINGS_FORMAT_SD), pm, TX(t));
+    }
+    return !mw_ui_progress_cancelled();           // Cancel: the check is skipped
+}
+
+static void sd_format_run(void) {
+    mw_sd_format_report_t rep;
+    memset(&rep, 0, sizeof(rep));
+    s_fmt_stage = s_fmt_pm = -1;
+    mw_ui_progress_cancellable(true);
+    (void)fmt_prog(MW_SD_FMT_ERASE, 0);
+    const mw_err_t e = (mw_sd_ensure() == MW_OK) ? mw_sd_format_ex(fmt_prog, &rep) : MW_ERR_IO;
+    mw_ui_progress_close();
+    mw_ui_progress_cancellable(false);
+    mw_sd_release();          // flush and unmount before the message
+    MW_LOGI("settings", "SD format -> %s (erased %d, checked %u/%u, non-blank %u, read errors %u)",
+            mw_err_str(e), (int)rep.erased, (unsigned)rep.checked, (unsigned)rep.sectors,
+            (unsigned)rep.nonblank, (unsigned)rep.read_errors);
+    if (e != MW_OK) {
+        mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e));
+        return;
+    }
+    char msg[500];
+    int n;
+    if (!rep.erased)
+        n = snprintf(msg, sizeof(msg), "%s", TX(XSTR_FMT_NOERASE));
+    else if (rep.nonblank)
+        n = snprintf(msg, sizeof(msg), TX(XSTR_FMT_DIRTY), (unsigned)rep.nonblank,
+                     (unsigned)rep.first_nonblank);
+    else if (rep.read_errors)
+        n = snprintf(msg, sizeof(msg), "%s", TX(XSTR_FMT_DONE));
+    else if (!rep.verified)                       // cancelled
+        n = snprintf(msg, sizeof(msg), TX(XSTR_FMT_SKIPPED), (unsigned)(rep.checked >> 11),
+                     (unsigned)(rep.sectors >> 11), (unsigned)rep.nonblank);
+    else
+        n = snprintf(msg, sizeof(msg), TX(XSTR_FMT_OK), (unsigned)(rep.checked >> 11));
+    if (rep.read_errors && n > 0 && (size_t)n < sizeof(msg))
+        snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_FMT_RDERR), (unsigned)rep.read_errors);
+    const bool good = rep.erased && rep.verified && !rep.nonblank;
+    mw_ui_message(good ? T(STR_SUCCESS) : T(STR_SETTINGS_FORMAT_SD), msg);
 }
 
 // Burning the eFuses that lock JTAG and the download modes (v0.3).
@@ -2220,11 +2309,7 @@ void mw_screen_settings_run(void) {
                 mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
             } else if (mw_ui_confirm_code(T(STR_SETTINGS_FORMAT_SD),
                                           TX(XSTR_FORMAT_SD_Q))) {
-                const mw_err_t e = (mw_sd_ensure() == MW_OK) ? mw_sd_format() : MW_ERR_IO;
-                mw_sd_release();          // flush and unmount before the message
-                MW_LOGI("settings", "SD format -> %s", mw_err_str(e));
-                mw_ui_message(e == MW_OK ? T(STR_SUCCESS) : T(STR_ERR_GENERIC),
-                              e == MW_OK ? T(STR_SUCCESS) : mw_err_str(e));
+                sd_format_run();
             }
             mw_sd_release();
             break;
