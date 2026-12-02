@@ -59,6 +59,7 @@ mw_err_t mw_sd_wstream_write(const uint8_t* b, size_t l) { (void)b; (void)l; ret
 mw_err_t mw_sd_wstream_close(void) { return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_mkdir(const char* p) { (void)p; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_free_bytes(uint64_t* o) { if (o) *o = 0; return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_erase_file(const char* p) { (void)p; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_set_mtime(const char* p, int64_t t) { (void)p; (void)t; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_ensure(void) { return MW_ERR_NOT_SUPPORTED; }
 void     mw_sd_release(void) {}
@@ -178,8 +179,10 @@ mw_err_t mw_sd_init(void)
     return MW_OK;
 }
 #else
+static uint32_t s_sd_hz = MW_SD_SAFE_HZ;   // the clock of the current mount
 static bool sd_mount(uint32_t hz)
 {
+    s_sd_hz = hz;
     return SD.begin((uint8_t)SD_CS, SPI, hz, MW_SD_MOUNT, 5 /* max open files */,
                     false /* never format behind the user's back */);
 }
@@ -673,12 +676,6 @@ static mw_err_t sd_rm_tree(const char* path, int depth)
     return rc;
 }
 
-mw_err_t mw_sd_format(void)
-{
-    if (!s_sd_ready) return MW_ERR_IO;
-    return sd_rm_tree("/", 0);
-}
-
 mw_err_t mw_sd_unlink(const char* path)
 {
     char full[MW_SD_PATH_MAX];
@@ -688,6 +685,212 @@ mw_err_t mw_sd_unlink(const char* path)
     if (err != MW_OK) return err;
     if (!SDFS.exists(full)) return MW_ERR_IO;
     return SDFS.remove(full) ? MW_OK : MW_ERR_IO;
+}
+
+// --------------------------------------------------------------------------
+// Erase a file's data on the card (0.3.27, device backup wipe)
+// --------------------------------------------------------------------------
+// Sends the card's own ERASE (CMD32/CMD33/CMD38) for every sector that holds
+// the file's data, found through the FAT cluster chain; the FAT entries and
+// the directory entry are left alone, so the file is still there afterwards
+// and is removed as usual (mw_sd_unlink). It tells the card's controller
+// that those blocks are free, so it may really clear them instead of keeping
+// them as spares. Best effort: a card or a bus that cannot erase just returns
+// an error, and the caller goes on with the plain remove.
+#include "ff.h"
+#if MW_SD_SDMMC
+#include "sdmmc_cmd.h"
+#endif
+
+namespace {
+
+// The FatFS drive and the card live in protected members of the Arduino
+// file system classes; a derived class may read them. (decltype: SDFS is a
+// macro for the mounted object in this file.)
+#if MW_SD_SDMMC
+typedef decltype(SD_MMC) sd_fs_t;
+struct sd_peek : public sd_fs_t {
+    static uint8_t pdrv(sd_fs_t& s) { return s.*(&sd_peek::_pdrv); }
+    static sdmmc_card_t* card(sd_fs_t& s) { return s.*(&sd_peek::_card); }
+};
+#else
+typedef decltype(SD) sd_fs_t;
+struct sd_peek : public sd_fs_t {
+    static uint8_t pdrv(sd_fs_t& s) { return s.*(&sd_peek::_pdrv); }
+};
+#endif
+
+#define MW_SD_ERASE_CHUNK 8192u      // sectors (4 MB) per ERASE command, a file
+#define MW_SD_ERASE_CHUNK_ALL 524288u // sectors (256 MB) per command, whole card
+
+#if MW_SD_SDMMC
+mw_err_t sd_erase_run(uint32_t start, uint32_t count)
+{
+    sdmmc_card_t* card = sd_peek::card(SD_MMC);
+    if (!card) return MW_ERR_NOT_SUPPORTED;
+    const esp_err_t e = sdmmc_erase_sectors(card, start, count, SDMMC_ERASE_ARG);
+    if (e == ESP_ERR_NOT_SUPPORTED) return MW_ERR_NOT_SUPPORTED;
+    return e == ESP_OK ? MW_OK : MW_ERR_IO;
+}
+#else
+// SPI mode: the Arduino SD library has no erase, so the three commands go
+// out here, on the same bus and chip select, inside one bus transaction.
+uint8_t sd_crc7(const uint8_t* d, int n)
+{
+    uint8_t crc = 0;
+    for (int i = 0; i < n; i++) {
+        uint8_t b = d[i];
+        for (int k = 0; k < 8; k++) {
+            crc <<= 1;
+            if ((b ^ crc) & 0x80) crc ^= 0x09;
+            b <<= 1;
+        }
+    }
+    return crc & 0x7F;
+}
+
+bool sd_spi_ready(uint32_t ms)
+{
+    const uint32_t t0 = millis();
+    do {
+        if (SPI.transfer(0xFF) == 0xFF) return true;
+    } while (millis() - t0 < ms);
+    return false;
+}
+
+// R1 of one command (0 = accepted). A valid CRC is always sent, so it works
+// whether or not the library turned CRC checking on.
+uint8_t sd_spi_cmd(uint8_t cmd, uint32_t arg)
+{
+    uint8_t p[6] = { (uint8_t)(0x40 | cmd), (uint8_t)(arg >> 24), (uint8_t)(arg >> 16),
+                     (uint8_t)(arg >> 8), (uint8_t)arg, 0 };
+    p[5] = (uint8_t)((sd_crc7(p, 5) << 1) | 1);
+    if (!sd_spi_ready(500)) return 0xFF;
+    SPI.writeBytes(p, sizeof p);
+    uint8_t r = 0xFF;
+    for (int i = 0; i < 10; i++) {
+        r = SPI.transfer(0xFF);
+        if (!(r & 0x80)) break;
+    }
+    return r;
+}
+
+mw_err_t sd_erase_run(uint32_t start, uint32_t count)
+{
+    const sdcard_type_t t = SD.cardType();
+    if (t != CARD_SDHC && t != CARD_SD) return MW_ERR_NOT_SUPPORTED;   // MMC: other commands
+    const uint32_t end = start + count - 1;
+    // SDHC/SDXC address sectors, old SDSC cards address bytes.
+    const uint32_t a0 = t == CARD_SDHC ? start : start << 9;
+    const uint32_t a1 = t == CARD_SDHC ? end : end << 9;
+    if (t != CARD_SDHC && end >= (1u << 23)) return MW_ERR_NOT_SUPPORTED;
+
+    SPI.beginTransaction(SPISettings(s_sd_hz, MSBFIRST, SPI_MODE0));
+    digitalWrite(SD_CS, LOW);
+    mw_err_t e = MW_ERR_IO;
+    if (sd_spi_cmd(32, a0) == 0 && sd_spi_cmd(33, a1) == 0 && sd_spi_cmd(38, 0) == 0) {
+        // R1b: the card holds the line low until the erase is done
+        // (30 s, plus 1 s for every 8 MB of a long range).
+        e = sd_spi_ready(30000u + count / 16u) ? MW_OK : MW_ERR_IO;
+    }
+    digitalWrite(SD_CS, HIGH);
+    SPI.transfer(0xFF);
+    SPI.endTransaction();
+    return e;
+}
+#endif
+
+mw_err_t sd_erase_sectors(uint32_t start, uint32_t count, uint32_t chunk = MW_SD_ERASE_CHUNK)
+{
+    while (count) {
+        const uint32_t n = count < chunk ? count : chunk;
+        const mw_err_t e = sd_erase_run(start, n);
+        if (e != MW_OK) return e;
+        start += n;
+        count -= n;
+    }
+    return MW_OK;
+}
+
+}  // namespace
+
+mw_err_t mw_sd_erase_file(const char* path)
+{
+    char full[MW_SD_PATH_MAX];
+    if (!s_sd_ready) return MW_ERR_NOT_SUPPORTED;
+    mw_err_t err = sd_path(full, path);
+    if (err != MW_OK) return err;
+    if (s_wstream) return MW_ERR_IO;           // the file must be closed
+
+    const uint8_t pdrv = sd_peek::pdrv(SDFS);
+    if (pdrv >= FF_VOLUMES) return MW_ERR_NOT_SUPPORTED;
+    char fpath[MW_SD_PATH_MAX + 4];
+    snprintf(fpath, sizeof fpath, "%u:%s", (unsigned)pdrv, full);
+
+    FIL fil;
+    if (f_open(&fil, fpath, FA_READ) != FR_OK) return MW_ERR_IO;
+    FATFS* fs = fil.obj.fs;
+#if FF_MAX_SS != FF_MIN_SS
+    const uint32_t ss = fs->ssize;
+#else
+    const uint32_t ss = FF_MAX_SS;
+#endif
+    const FSIZE_t size = fil.obj.objsize;
+    const uint32_t csize = fs->csize;
+    const FSIZE_t bcs = (FSIZE_t)csize * ss;
+    const uint64_t nclust = (size + bcs - 1) / bcs;
+
+    // Walk the chain with f_lseek: an offset one sector into cluster k leaves
+    // fil.clust on cluster k (FatFS stops on the cluster before at an exact
+    // boundary). Neighbouring clusters are erased as one run.
+    uint32_t run0 = 0, runn = 0;
+    mw_err_t e = MW_OK;
+    for (uint64_t k = 0; k < nclust && e == MW_OK; k++) {
+        FSIZE_t ofs = (FSIZE_t)k * bcs + ss;
+        if (ofs > size) ofs = size;
+        if (f_lseek(&fil, ofs) != FR_OK) { e = MW_ERR_IO; break; }
+        const DWORD clst = fil.clust;
+        if (clst < 2 || clst >= fs->n_fatent) { e = MW_ERR_IO; break; }
+        const uint32_t sect = (uint32_t)(fs->database + (LBA_t)(clst - 2) * csize);
+        if (runn && sect == run0 + runn) { runn += csize; continue; }
+        if (runn) e = sd_erase_sectors(run0, runn);
+        run0 = sect;
+        runn = csize;
+    }
+    if (e == MW_OK && runn) e = sd_erase_sectors(run0, runn);
+    f_close(&fil);
+    return e;
+}
+
+// Format (Settings > Format SD): the card's ERASE over the whole card first,
+// so the controller drops every old block, then a fresh FAT volume
+// (f_mkfs: partition table + FAT16/FAT32 as FatFS picks for the size), then
+// a fresh mount. A card or bus that cannot erase is still formatted.
+mw_err_t mw_sd_format(void)
+{
+    if (!s_sd_ready) return MW_ERR_IO;
+    mw_sd_stream_close();
+    if (s_wstream) (void)mw_sd_wstream_close();
+
+    const uint8_t pdrv = sd_peek::pdrv(SDFS);
+    if (pdrv >= FF_VOLUMES) return sd_rm_tree("/", 0);   // no FatFS drive: delete the files
+
+    const uint32_t n = (uint32_t)SDFS.numSectors();
+    const mw_err_t ee = n ? sd_erase_sectors(0, n, MW_SD_ERASE_CHUNK_ALL) : MW_ERR_NOT_SUPPORTED;
+    (void)ee;   // best effort: the format below goes on either way
+
+    const char drv[3] = { (char)('0' + pdrv), ':', '\0' };
+    const UINT wlen = 32768;
+    void* work = malloc(wlen);
+    if (!work) return MW_ERR_MEMORY;
+    const MKFS_PARM opt = { FM_ANY, 0, 0, 0, 0 };
+    const FRESULT fr = f_mkfs(drv, &opt, work, wlen);
+    free(work);
+    if (fr != FR_OK) return MW_ERR_IO;
+
+    // The mounted volume still describes the old file system: mount afresh.
+    mw_sd_release();
+    return mw_sd_init();
 }
 
 #endif  // HAS_SD

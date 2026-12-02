@@ -540,6 +540,11 @@ mw_err_t mw_bk_restore(const mw_bk_io_t* io, const char* bin, const mw_bk_meta_t
 mw_err_t mw_bk_wipe(const mw_bk_io_t* io, const char* path) {
     if (!io || !path) return MW_ERR_INVALID_ARG;
     uint32_t size = 0;
+    // The card's own erase for the file's blocks first: overwriting blocks
+    // the card still counts as used lets it move the writes to fresh blocks
+    // and keep the old ones as spares. A card that cannot erase is still
+    // overwritten and the file removed.
+    if (io->f_erase) (void)io->f_erase(io->ctx, path);
     for (int pass = 0; pass < MW_BK_WIPE_PASSES; pass++) {
         if (io->f_wopen(io->ctx, path, &size) != MW_OK) return MW_ERR_IO;
         mw_err_t e = MW_OK;

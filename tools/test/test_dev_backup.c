@@ -97,6 +97,14 @@ static mw_err_t f_get(void* c, const char* p, uint8_t* b, size_t cap, size_t* n)
     memcpy(b, f->d, f->len); *n = f->len; return MW_OK;
 }
 static mw_err_t f_remove(void* c, const char* p) { (void)c; file_t* f = ffind(p); if (!f) return MW_ERR_IO; f->used = false; return MW_OK; }
+static int g_erases, g_erase_fail, g_erase_at_write;
+// the card's erase: the file must still be there (erase comes before remove)
+static mw_err_t f_erase(void* c, const char* p) {
+    (void)c; file_t* f = ffind(p); if (!f) return MW_ERR_IO;
+    g_erases++; g_erase_at_write = g_wipe_writes;
+    if (g_erase_fail) return MW_ERR_NOT_SUPPORTED;
+    memset(f->d, 0, f->len); return MW_OK;
+}
 static mw_err_t f_remount(void* c) {
     (void)c; g_remounts++;
     if (g_flip_after_remount >= 0) {
@@ -120,7 +128,7 @@ static mw_bk_io_t io(void) {
     x.fl_read = fl_read; x.fl_erase = fl_erase; x.fl_write = fl_write;
     x.f_create = f_create; x.f_wopen = f_wopen; x.f_write = f_write; x.f_close = f_close;
     x.f_open = f_open; x.f_seek = f_seek; x.f_read = f_read; x.f_rclose = f_rclose;
-    x.f_put = f_put; x.f_get = f_get; x.f_remove = f_remove; x.f_remount = f_remount;
+    x.f_put = f_put; x.f_get = f_get; x.f_remove = f_remove; x.f_remount = f_remount; x.f_erase = f_erase;
     x.slot_check = slot_check; x.rng = rng; x.auth = auth;
     x.buf = g_b1; x.buf2 = g_b2; x.buf_len = BUFN;
     return x;
@@ -160,7 +168,7 @@ static void self_meta(mw_bk_meta_t* m) {
 static void reset_all(void) {
     for (int i = 0; i < 8; i++) { free(g_f[i].d); memset(&g_f[i], 0, sizeof g_f[i]); }
     g_open = g_wr = -1; g_remounts = 0; g_flip_after_remount = -1;
-    g_haskey = true; g_slot_ok = 1; g_slot_checks = 0; g_wipe_writes = 0;
+    g_haskey = true; g_slot_ok = 1; g_slot_checks = 0; g_wipe_writes = 0; g_erases = 0; g_erase_fail = 0;
     g_corrupt_flash_at = 0xFFFFFFFFu;
     memset(g_key, 0x42, 32);
     srand(7);
@@ -421,9 +429,28 @@ MW_TEST(test_wipe_overwrites_then_removes) {
     CHECK_EQ_INT(g_wipe_writes, MW_BK_WIPE_PASSES);
     CHECK(ffind(BIN) == NULL);
     CHECK(memcmp(d, g_fl, 4096) != 0);
+    CHECK_EQ_INT(g_erases, 1);                    // erased while the file was there
+    CHECK_EQ_INT(g_erase_at_write, 0);            // ...and before the first overwrite
+    CHECK_EQ_INT(mw_bk_wipe(&x, MET), MW_OK);
+    CHECK(ffind(MET) == NULL);
+    CHECK_EQ_INT(g_erases, 2);
+}
+
+MW_TEST(test_wipe_without_card_erase) {
+    mw_bk_io_t x = io();
+    mw_bk_meta_t m;
+    reset_all();
+    make_copy(&m);
+    file_t* f = ffind(BIN);
+    uint8_t* d = f->d;
+    g_erase_fail = 1;                             // the card cannot erase
+    CHECK_EQ_INT(mw_bk_wipe(&x, BIN), MW_OK);
+    CHECK_EQ_INT(g_erases, 1);
+    CHECK(ffind(BIN) == NULL);                    // removed all the same
     int zeros = 0;
     for (int i = 0; i < 4096; i++) zeros += d[i] == 0;
-    CHECK(zeros < 200);                           // not the zero pass last
+    CHECK(zeros < 200);                           // the last pass is random
+    x.f_erase = NULL;                             // no erase at all
     CHECK_EQ_INT(mw_bk_wipe(&x, MET), MW_OK);
     CHECK(ffind(MET) == NULL);
 }
@@ -439,5 +466,6 @@ int main(void)
     RUN_TEST(test_restore_bad_boot_slot_stops_before_data);
     RUN_TEST(test_restore_epoch_and_flash_readback);
     RUN_TEST(test_wipe_overwrites_then_removes);
+    RUN_TEST(test_wipe_without_card_erase);
     return mw_test_summary();
 }

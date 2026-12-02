@@ -583,6 +583,11 @@ mw_err_t mw_sd_wstream_close(void);
 mw_err_t mw_sd_mkdir(const char* path);
 // Free bytes on the mounted card.
 mw_err_t mw_sd_free_bytes(uint64_t* out);
+// Sends the card's ERASE command for the sectors holding the file's data
+// (found through the FAT chain); the file itself stays and is removed with
+// mw_sd_unlink(). Best effort: MW_ERR_NOT_SUPPORTED / MW_ERR_IO when the card
+// or the bus cannot do it. The file must not be open.
+mw_err_t mw_sd_erase_file(const char* path);
 // Sets the FAT modification time (the device has no clock of its own).
 mw_err_t mw_sd_set_mtime(const char* path, int64_t unix_time);
 // Fresh mount for one piece of work: whatever was mounted before is released

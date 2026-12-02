@@ -132,6 +132,9 @@ typedef struct {
     mw_err_t (*f_put)(void* ctx, const char* path, const uint8_t* buf, size_t len);
     mw_err_t (*f_get)(void* ctx, const char* path, uint8_t* buf, size_t cap, size_t* len);
     mw_err_t (*f_remove)(void* ctx, const char* path);
+    // the card's own ERASE for the file's sectors, before the remove. NULL or
+    // an error: the file is removed all the same.
+    mw_err_t (*f_erase)(void* ctx, const char* path);
     mw_err_t (*f_remount)(void* ctx);                                 // unmount + mount
     // the firmware in slot `p` would start on this device (image, signature,
     // board, layout, epoch). NULL: not checked.
@@ -230,7 +233,8 @@ mw_err_t mw_bk_restore(const mw_bk_io_t* io, const char* bin, const mw_bk_meta_t
 
 // ---- remove a copy ------------------------------------------------------------------
 // Overwrites the file MW_BK_WIPE_PASSES times (random, zeros, random), each
-// pass flushed to the card, then removes it. The card's own wear levelling
+// pass flushed to the card, then sends the card's ERASE for its sectors
+// (f_erase, best effort) and removes it. The card's own wear levelling
 // may keep old blocks: see the doc.
 mw_err_t mw_bk_wipe(const mw_bk_io_t* io, const char* path);
 

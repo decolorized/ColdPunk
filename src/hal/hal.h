@@ -95,6 +95,8 @@ bool     mw_sd_present(void);
 mw_err_t mw_sd_read_file(const char* path, uint8_t* buf, size_t cap, size_t* len);
 mw_err_t mw_sd_write_file(const char* path, const uint8_t* buf, size_t len);
 mw_err_t mw_sd_list(const char* dir, char (*names)[64], int max, int* count);
+// Card ERASE over the whole card (best effort), then a fresh FAT volume
+// (f_mkfs) and a fresh mount.
 mw_err_t mw_sd_format(void);
 mw_err_t mw_sd_unlink(const char* path);
 // (The block-level API that USB mass storage used to need is gone: the card

@@ -124,6 +124,13 @@ mw_err_t f_read(void* c, uint8_t* b, size_t n, size_t* got)
 mw_err_t f_put(void* c, const char* p, const uint8_t* b, size_t n) { (void)c; return mw_sd_write_file(p, b, n); }
 mw_err_t f_get(void* c, const char* p, uint8_t* b, size_t cap, size_t* n) { (void)c; return mw_sd_read_file(p, b, cap, n); }
 mw_err_t f_remove(void* c, const char* p) { (void)c; return mw_sd_unlink(p); }
+mw_err_t f_erase(void* c, const char* p)
+{
+    (void)c;
+    const mw_err_t e = mw_sd_erase_file(p);
+    MW_LOGI("backup", "card erase %s: %s", p, mw_err_str(e));
+    return e;
+}
 
 mw_err_t f_remount(void* c)
 {
@@ -231,6 +238,7 @@ void make_io(mw_bk_io_t* io, bufs_t* bf, mw_bk_prog_fn progress)
     io->f_create = f_create; io->f_wopen = f_wopen; io->f_write = f_write; io->f_close = f_close;
     io->f_open = f_open; io->f_seek = f_seek; io->f_read = f_read; io->f_rclose = f_rclose;
     io->f_put = f_put; io->f_get = f_get; io->f_remove = f_remove; io->f_remount = f_remount;
+    io->f_erase = f_erase;
     io->slot_check = slot_check;
     io->rng = rng;
     io->auth = auth;
