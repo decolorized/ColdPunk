@@ -126,6 +126,9 @@ void mw_ui_autolock_arm(bool on);
 void mw_ui_autolock_tick(void);
 bool mw_ui_lock_requested(void);
 void mw_ui_lock_request(void);
+// 0.3.29: counts as user input for the autolock (and the screen timeout):
+// long operations the user waits on (Format SD) call it now and then.
+void mw_ui_activity_kick(void);
 
 #ifdef __cplusplus
 }

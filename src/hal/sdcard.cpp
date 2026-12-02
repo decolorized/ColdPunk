@@ -64,6 +64,8 @@ mw_err_t mw_sd_free_bytes(uint64_t* o) { if (o) *o = 0; return MW_ERR_NOT_SUPPOR
 mw_err_t mw_sd_erase_file(const char* p) { (void)p; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_set_mtime(const char* p, int64_t t) { (void)p; (void)t; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_ensure(void) { return MW_ERR_NOT_SUPPORTED; }
+mw_err_t mw_sd_init_formatting(void) { return MW_ERR_NOT_SUPPORTED; }
+bool     mw_sd_present_raw(void) { return false; }
 void     mw_sd_release(void) {}
 void     mw_sd_watch_start(void) {}
 void     mw_sd_watch_stop(void) {}
@@ -95,6 +97,9 @@ bool     mw_sd_mounted(void) { return false; }
 #define MW_SD_SAFE_HZ  4000000U
 
 static bool s_sd_ready = false;
+// 0.3.29: true only inside mw_sd_init_formatting(): the library may create a
+// FAT on a card that has none (never otherwise).
+static bool s_sd_mkfs_ok = false;
 // 0.3.27: the write stream (mw_sd_wstream_*), closed by mw_sd_release().
 static File s_wstream;
 static bool s_wstream_err = false;
@@ -151,7 +156,7 @@ static bool sd_mount_sdmmc(void)
 {
 #if MW_SD_TRY_4BIT
     if (SD_MMC.setPins(SD_CLK, SD_CMD, SD_D0, SD_D1, SD_D2, SD_D3) &&
-        SD_MMC.begin(MW_SD_MOUNT, false /* 4-bit */, false /* never format */,
+        SD_MMC.begin(MW_SD_MOUNT, false /* 4-bit */, s_sd_mkfs_ok /* never, but for Format SD */,
                      SDMMC_FREQ_DEFAULT, 5)) {
         return true;
     }
@@ -160,7 +165,7 @@ static bool sd_mount_sdmmc(void)
     // 1-bit: only CLK/CMD/D0 (on 1-bit boards DAT3 is pulled/driven high
     // elsewhere); also the fallback for a card or slot that refuses 4-bit.
     return SD_MMC.setPins(SD_CLK, SD_CMD, SD_D0) &&
-           SD_MMC.begin(MW_SD_MOUNT, true /* 1-bit */, false /* never format */,
+           SD_MMC.begin(MW_SD_MOUNT, true /* 1-bit */, s_sd_mkfs_ok /* never, but for Format SD */,
                         SDMMC_FREQ_DEFAULT, 5);
 }
 
@@ -186,7 +191,7 @@ static bool sd_mount(uint32_t hz)
 {
     s_sd_hz = hz;
     return SD.begin((uint8_t)SD_CS, SPI, hz, MW_SD_MOUNT, 5 /* max open files */,
-                    false /* never format behind the user's back */);
+                    s_sd_mkfs_ok /* never behind the user's back: only Format SD */);
 }
 
 mw_err_t mw_sd_init(void)
@@ -212,6 +217,14 @@ mw_err_t mw_sd_init(void)
     SPI.begin(SD_SCK, SD_MISO, SD_MOSI, -1);
 #endif
 
+    // Format SD on a card without a file system: one mount at 4 MHz that may
+    // create the FAT (the library initialises the card at 400 kHz itself).
+    if (s_sd_mkfs_ok) {
+        if (!sd_mount(MW_SD_SAFE_HZ)) return MW_ERR_IO;
+        if (SD.cardType() == CARD_NONE) { SD.end(); return MW_ERR_IO; }
+        s_sd_ready = true;
+        return MW_OK;
+    }
     // Slow probe, then remount at speed.  If the fast mount fails - long
     // jumper wires, a marginal card - fall back to 4 MHz rather than giving up.
     if (!sd_mount(MW_SD_INIT_HZ)) return MW_ERR_IO;
@@ -226,6 +239,25 @@ mw_err_t mw_sd_init(void)
     return MW_OK;
 }
 #endif
+
+// 0.3.29: Settings > Format SD on a card that does not mount (no or a
+// broken file system, e.g. a format cut short): the mount may create a FAT,
+// after which mw_sd_format_ex() runs as usual.
+mw_err_t mw_sd_init_formatting(void)
+{
+    mw_sd_release();
+    s_sd_mkfs_ok = true;
+    const mw_err_t e = mw_sd_init();
+    s_sd_mkfs_ok = false;
+    return e;
+}
+
+bool mw_sd_present_raw(void)
+{
+    if (SD_DETECT < 0) return true;
+    pinMode(SD_DETECT, INPUT_PULLUP);
+    return digitalRead(SD_DETECT) == LOW;
+}
 
 bool mw_sd_present(void)
 {
@@ -866,14 +898,18 @@ mw_err_t mw_sd_erase_file(const char* path)
     return e;
 }
 
-// Format (Settings > Format SD), 0.3.29 (owner's ask):
+// Format (Settings > Format SD), 0.3.29 (owner's asks):
 //   1. the card's ERASE over the whole card, so the controller drops every
 //      old block (a card or bus that cannot erase is still formatted);
-//   2. the whole card read back: after an erase every sector must be all
-//      0x00 or all 0xFF (DATA_STAT_AFTER_ERASE: cards give either). Skipped
-//      when the erase did not run, and stopped when prog() returns false;
-//   3. a fresh FAT volume (f_mkfs: partition table + FAT16/FAT32 as FatFS
-//      picks for the size), then a fresh mount.
+//   2. a fresh FAT volume at once (f_mkfs: partition table + FAT16/FAT32 as
+//      FatFS picks for the size), so a check cut short (Cancel, power,
+//      lock) never leaves the card without a file system;
+//   3. the whole card read back: every sector of the data area must be all
+//      0x00 or all 0xFF (DATA_STAT_AFTER_ERASE: cards give either). The
+//      sectors before the data area (partition table, boot sector, FATs)
+//      hold what f_mkfs just wrote and are only counted. Skipped when the
+//      erase did not run; stopped when prog() returns false;
+//   4. a fresh mount.
 static bool sd_sector_blank(const uint8_t* s)
 {
     const uint8_t v = s[0];
@@ -910,50 +946,59 @@ mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep)
     }
     r.erased = (ee == MW_OK);
 
-    // 2. Read-back: 64 sectors at a time into DMA-capable RAM (smaller when
+    // 2. A new FAT volume, mounted again by FatFS to learn where data starts.
+    if (prog) (void)prog(MW_SD_FMT_MKFS, 0);
+    const char drv[3] = { (char)('0' + pdrv), ':', '\0' };
+    {
+        const UINT wlen = 32768;
+        void* work = malloc(wlen);
+        if (!work) return MW_ERR_MEMORY;
+        const MKFS_PARM opt = { FM_ANY, 0, 0, 0, 0 };
+        const FRESULT fr = f_mkfs(drv, &opt, work, wlen);
+        free(work);
+        if (fr != FR_OK) { if (rep) *rep = r; return MW_ERR_IO; }
+    }
+    DWORD nfree = 0;
+    FATFS* fs = NULL;
+    uint32_t data0 = 0;
+    if (f_getfree(drv, &nfree, &fs) == FR_OK && fs) data0 = (uint32_t)fs->database;
+    if (prog) (void)prog(MW_SD_FMT_MKFS, 1000);
+
+    // 3. Read-back: 64 sectors at a time into DMA-capable RAM (smaller when
     // RAM is short).
-    if (r.erased) {
+    if (r.erased && data0) {
+        r.data_start = data0;
         uint32_t blk = 64;
         uint8_t* buf = NULL;
         while (blk && !(buf = (uint8_t*)heap_caps_malloc(blk * 512, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)))
             blk /= 2;
-        if (!buf) return MW_ERR_MEMORY;
-        bool go = true;
-        if (prog) go = prog(MW_SD_FMT_VERIFY, 0);
-        uint32_t s = 0;
-        while (s < n && go) {
-            const uint32_t k = n - s < blk ? n - s : blk;
-            if (disk_read(pdrv, buf, (LBA_t)s, (UINT)k) != RES_OK) {
-                r.read_errors++;
-            } else {
-                for (uint32_t i = 0; i < k; i++) {
-                    if (sd_sector_blank(buf + i * 512)) continue;
-                    if (!r.nonblank) r.first_nonblank = s + i;
-                    r.nonblank++;
+        if (buf) {
+            bool go = true;
+            if (prog) go = prog(MW_SD_FMT_VERIFY, 0);
+            uint32_t s = 0;
+            while (s < n && go) {
+                const uint32_t k = n - s < blk ? n - s : blk;
+                if (disk_read(pdrv, buf, (LBA_t)s, (UINT)k) != RES_OK) {
+                    r.read_errors++;
+                } else {
+                    for (uint32_t i = 0; i < k; i++) {
+                        if (sd_sector_blank(buf + i * 512)) continue;
+                        if (s + i < data0) { r.sys_sectors++; continue; }   // f_mkfs wrote it
+                        if (!r.nonblank) r.first_nonblank = s + i;
+                        r.nonblank++;
+                    }
+                    r.checked += k;
                 }
-                r.checked += k;
+                s += k;
+                if (prog) go = prog(MW_SD_FMT_VERIFY, (int)((uint64_t)s * 1000 / n));
             }
-            s += k;
-            if (prog) go = prog(MW_SD_FMT_VERIFY, (int)((uint64_t)s * 1000 / n));
+            r.verified = (s >= n) && r.read_errors == 0;
+            heap_caps_free(buf);
         }
-        r.verified = (s >= n) && r.read_errors == 0;
-        heap_caps_free(buf);
     }
-
-    // 3. A new FAT volume.
-    if (prog) (void)prog(MW_SD_FMT_MKFS, 0);
-    const char drv[3] = { (char)('0' + pdrv), ':', '\0' };
-    const UINT wlen = 32768;
-    void* work = malloc(wlen);
-    if (!work) { if (rep) *rep = r; return MW_ERR_MEMORY; }
-    const MKFS_PARM opt = { FM_ANY, 0, 0, 0, 0 };
-    const FRESULT fr = f_mkfs(drv, &opt, work, wlen);
-    free(work);
     if (rep) *rep = r;
-    if (fr != FR_OK) return MW_ERR_IO;
-    if (prog) (void)prog(MW_SD_FMT_MKFS, 1000);
 
-    // The mounted volume still describes the old file system: mount afresh.
+    // 4. Mount afresh, so the Arduino side sees the new volume.
     mw_sd_release();
     return mw_sd_init();
 }

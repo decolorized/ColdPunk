@@ -886,6 +886,8 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_FMT_SKIPPED] = "Карта стёрта и отформатирована. Проверка чтением прервана: прочитано %u из %u МБ, непустых секторов в них: %u.",
     [XSTR_FMT_DIRTY] = "После стирания на карте остались непустые сектора: %u (первый: %u). Карта, видимо, не стирает по-настоящему: не храните на ней секреты. Карта отформатирована.",
     [XSTR_FMT_DONE] = "Карта стёрта и отформатирована.",
+    [XSTR_FORMAT_NOFS_Q] = "Карта не читается: на ней нет файловой системы или она повреждена (например, прерванное форматирование).\n\nОтформатировать её? Всё на карте будет стёрто.",
+    [XSTR_FORMAT_NOFS_FAIL] = "Карта не отвечает. Проверьте, что она вставлена, или отформатируйте её на компьютере (FAT32 или exFAT).",
     [XSTR_FMT_RDERR] = "\n\nНе прочитались участки карты: %u. Проверка неполная.",
 };
 
@@ -1607,6 +1609,8 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_FMT_SKIPPED] = "The card was erased and formatted. The read-back check was cancelled: %u of %u MB read, non-blank sectors in them: %u.",
     [XSTR_FMT_DIRTY] = "After the erase %u sectors are not blank (the first: %u). The card does not seem to really erase: keep no secrets on it. The card is formatted.",
     [XSTR_FMT_DONE] = "The card was erased and formatted.",
+    [XSTR_FORMAT_NOFS_Q] = "The card cannot be read: it has no file system or a broken one (e.g. a format cut short).\n\nFormat it? Everything on it will be erased.",
+    [XSTR_FORMAT_NOFS_FAIL] = "The card does not answer. Check that it is inserted, or format it on a computer (FAT32 or exFAT).",
     [XSTR_FMT_RDERR] = "\n\nParts of the card could not be read: %u. The check is incomplete.",
 };
 

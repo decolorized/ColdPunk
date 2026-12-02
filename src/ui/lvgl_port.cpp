@@ -785,6 +785,17 @@ void mw_ui_autolock_arm(bool on) { s_autolock_armed = on; if (!on) s_lock_reques
 bool mw_ui_lock_requested(void)  { return s_lock_requested; }
 void mw_ui_lock_request(void)    { mw_touch_trace(false); s_lock_requested = true; }
 
+void mw_ui_activity_kick(void) {
+    if (!s_inited) return;
+    mw_ui_lock();
+#if LVGL_VERSION_MAJOR >= 9
+    lv_display_trigger_activity(NULL);
+#else
+    lv_disp_trig_activity(NULL);
+#endif
+    mw_ui_unlock();
+}
+
 void mw_ui_autolock_tick(void) {
     if (!s_inited || !s_autolock_armed || s_lock_requested) return;
     const uint16_t minutes = mw_ui_settings()->autolock_min;

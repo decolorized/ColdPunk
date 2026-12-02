@@ -97,8 +97,9 @@ mw_err_t mw_sd_write_file(const char* path, const uint8_t* buf, size_t len);
 mw_err_t mw_sd_list(const char* dir, char (*names)[64], int max, int* count);
 // Card ERASE over the whole card (best effort), then a fresh FAT volume
 // (f_mkfs) and a fresh mount. mw_sd_format_ex(): the same with progress and
-// (0.3.29, owner's ask) a read-back of the whole card after the erase: every
-// sector must be all 0x00 or all 0xFF (cards give either after an erase).
+// (0.3.29, owner's ask) a read-back of the whole card after the new FAT is
+// written: every data-area sector must be all 0x00 or all 0xFF (cards give
+// either after an erase).
 enum { MW_SD_FMT_ERASE = 0, MW_SD_FMT_VERIFY, MW_SD_FMT_MKFS };
 // stage MW_SD_FMT_*, permille 0..1000; false: skip the rest of the check.
 typedef bool (*mw_sd_format_prog_fn)(int stage, int permille);
@@ -110,9 +111,17 @@ typedef struct {
     uint32_t nonblank;         // of them, neither all 0x00 nor all 0xFF
     uint32_t first_nonblank;   // the first such sector (nonblank > 0)
     uint32_t read_errors;      // blocks that could not be read
+    uint32_t data_start;       // first sector of the data area after f_mkfs
+    uint32_t sys_sectors;      // non-blank sectors before it (written by f_mkfs)
 } mw_sd_format_report_t;
 mw_err_t mw_sd_format(void);
 mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep);
+// Mounts a card that has no (or a broken) file system by letting the mount
+// create a FAT; only for Settings > Format SD. MW_OK: mounted.
+mw_err_t mw_sd_init_formatting(void);
+// false only when the board's card-detect pin says the slot is empty (true
+// on boards without one: a card may be there and just not mount).
+bool     mw_sd_present_raw(void);
 mw_err_t mw_sd_unlink(const char* path);
 // (The block-level API that USB mass storage used to need is gone: the card
 // is only ever a file courier now - task2 item 2.)

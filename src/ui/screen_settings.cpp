@@ -2073,7 +2073,15 @@ void mw_settings_backup_rescue(void) {
 // 0.3.29 (owner's ask): Format SD = erase the whole card, read it all back
 // (blank?), then a new FAT; the progress page (with the logo) all the way.
 static int s_fmt_stage = -1, s_fmt_pm = -1;
+static uint32_t s_fmt_kick_ms = 0;
 static bool fmt_prog(int stage, int pm) {
+    // The format runs for minutes to hours: no autolock meanwhile (it cut a
+    // read-back short and left the card without a file system, 0.3.29).
+    const uint32_t now = mw_millis();
+    if (now - s_fmt_kick_ms >= 5000) {
+        s_fmt_kick_ms = now;
+        mw_ui_activity_kick();
+    }
     pm = pm / 5 * 5;                              // the page only when it moves
     if (stage != s_fmt_stage || pm != s_fmt_pm) {
         s_fmt_stage = stage;
@@ -2086,13 +2094,18 @@ static bool fmt_prog(int stage, int pm) {
     return !mw_ui_progress_cancelled();           // Cancel: the check is skipped
 }
 
-static void sd_format_run(void) {
+// mounted: the card is mounted already (mw_sd_init_formatting() for a card
+// without a file system); otherwise a fresh mount first.
+static void sd_format_run(bool mounted) {
     mw_sd_format_report_t rep;
     memset(&rep, 0, sizeof(rep));
     s_fmt_stage = s_fmt_pm = -1;
+    s_fmt_kick_ms = mw_millis();
+    mw_ui_activity_kick();
     mw_ui_progress_cancellable(true);
     (void)fmt_prog(MW_SD_FMT_ERASE, 0);
-    const mw_err_t e = (mw_sd_ensure() == MW_OK) ? mw_sd_format_ex(fmt_prog, &rep) : MW_ERR_IO;
+    const mw_err_t e = (mounted || mw_sd_ensure() == MW_OK) ? mw_sd_format_ex(fmt_prog, &rep)
+                                                            : MW_ERR_IO;
     mw_ui_progress_close();
     mw_ui_progress_cancellable(false);
     mw_sd_release();          // flush and unmount before the message
@@ -2305,11 +2318,20 @@ void mw_screen_settings_run(void) {
 
         case SET_FORMAT:
             // Fresh mount: the card may have been swapped since boot.
-            if (mw_sd_ensure() != MW_OK) {
+            if (mw_sd_ensure() == MW_OK) {
+                if (mw_ui_confirm_code(T(STR_SETTINGS_FORMAT_SD), TX(XSTR_FORMAT_SD_Q)))
+                    sd_format_run(false);
+            } else if (mw_sd_present_raw() &&
+                       mw_ui_confirm_code(T(STR_SETTINGS_FORMAT_SD), TX(XSTR_FORMAT_NOFS_Q))) {
+                // 0.3.29: a card that does not mount (no or a broken file
+                // system): the mount itself creates a FAT, then as usual.
+                mw_ui_progress(T(STR_SETTINGS_FORMAT_SD), 0, TX(XSTR_FMT_ST_MKFS));
+                const mw_err_t me = mw_sd_init_formatting();
+                mw_ui_progress_close();
+                if (me == MW_OK) sd_format_run(true);
+                else mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_FORMAT_NOFS_FAIL));
+            } else if (!mw_sd_present_raw()) {
                 mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
-            } else if (mw_ui_confirm_code(T(STR_SETTINGS_FORMAT_SD),
-                                          TX(XSTR_FORMAT_SD_Q))) {
-                sd_format_run();
             }
             mw_sd_release();
             break;

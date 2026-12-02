@@ -385,6 +385,9 @@ static mw_err_t host_rm_tree(const char* path, int depth)
 
 // 0.3.29: no card erase on the host; the files are removed and nothing is
 // read back (report: not erased).
+mw_err_t mw_sd_init_formatting(void) { return mw_sd_init(); }
+bool     mw_sd_present_raw(void) { return true; }
+
 mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep)
 {
     if (rep) memset(rep, 0, sizeof *rep);
