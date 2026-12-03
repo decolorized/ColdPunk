@@ -123,6 +123,7 @@ void mw_ui_task_register(void);
 // Autolock: armed by the shell while the device is unlocked; the LVGL task
 // calls mw_ui_autolock_tick() once a second.
 void mw_ui_autolock_arm(bool on);
+bool mw_ui_autolock_armed(void);   // 0.3.32
 void mw_ui_autolock_tick(void);
 bool mw_ui_lock_requested(void);
 void mw_ui_lock_request(void);

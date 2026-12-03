@@ -118,7 +118,32 @@ typedef struct {
     uint32_t random_written;   // sectors written with random data
     uint32_t write_errors;     // blocks that could not be written
     uint32_t reseed_fails;     // TRNG reseeds refused by the health tests
+    // 0.3.32: details for the debug page shown after the format.
+    uint8_t  bus;              // MW_SD_BUS_*
+    uint8_t  card_type;        // MW_SD_CARD_*
+    uint32_t bus_khz;          // bus clock of the mount
+    char     card_name[8];     // CID product name (SDMMC), "" otherwise
+    uint8_t  card_mfg;         // CID manufacturer id (SDMMC)
+    uint32_t buf_sectors;      // sectors per read / write
+    int32_t  erase_err;        // mw_err_t of the erase (0 = MW_OK)
+    uint32_t erase_cmds;       // ERASE ranges sent (256 MB each)
+    uint32_t erase_fail_at;    // first sector of the range that failed
+    uint32_t zero_sectors;     // blank sectors read as all 0x00
+    uint32_t ff_sectors;       // blank sectors read as all 0xFF
+    uint32_t first_read_error; // sector (read_errors > 0)
+    uint32_t first_write_error;// sector (write_errors > 0)
+    uint32_t reseeds;          // TRNG reseeds done (incl. the first)
+    int8_t   cancel_stage;     // MW_SD_FMT_* where Cancel was pressed, -1 none
+    int16_t  cancel_permille;  // progress of that stage then
+    int32_t  mkfs_fr;          // FatFS f_mkfs result (0 = FR_OK), -1 not run
+    int32_t  mount_err;        // mount after f_mkfs (0 = MW_OK), -1 not run
+    uint8_t  fs_type;          // FatFS FS_FAT12/16/32/EXFAT (1..4), 0 unknown
+    uint32_t cluster_bytes;    // of the new volume
+    uint64_t free_bytes;       // of the new volume after the mount
+    uint32_t ms_erase, ms_verify, ms_random, ms_mkfs;   // time of each step
 } mw_sd_format_report_t;
+enum { MW_SD_BUS_UNKNOWN = 0, MW_SD_BUS_SDMMC4, MW_SD_BUS_SDMMC1, MW_SD_BUS_SPI };
+enum { MW_SD_CARD_UNKNOWN = 0, MW_SD_CARD_MMC, MW_SD_CARD_SDSC, MW_SD_CARD_SDHC };
 mw_err_t mw_sd_format(void);
 mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep);
 // Mounts a card that has no (or a broken) file system by letting the mount

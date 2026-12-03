@@ -782,6 +782,7 @@ mw_err_t mw_ui_set_rotation(uint8_t quarter_turns) {
 // ---------------------------------------------------------------------------
 
 void mw_ui_autolock_arm(bool on) { s_autolock_armed = on; if (!on) s_lock_requested = false; }
+bool mw_ui_autolock_armed(void)  { return s_autolock_armed; }
 bool mw_ui_lock_requested(void)  { return s_lock_requested; }
 void mw_ui_lock_request(void)    { mw_touch_trace(false); s_lock_requested = true; }
 

@@ -45,7 +45,7 @@ mw_err_t mw_sd_list(const char* d, char (*n)[64], int m, int* c)
 { (void)d; (void)n; (void)m; if (c) *c = 0; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_format(void) { return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn p, mw_sd_format_report_t* r)
-{ (void)p; if (r) memset(r, 0, sizeof *r); return MW_ERR_NOT_SUPPORTED; }
+{ (void)p; if (r) { memset(r, 0, sizeof *r); r->cancel_stage = -1; r->mkfs_fr = -1; r->mount_err = -1; } return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_unlink(const char* p) { (void)p; return MW_ERR_NOT_SUPPORTED; }
 mw_err_t mw_sd_list_files(const char* d, mw_sd_entry_t* o, int m, int* c)
 { (void)d; (void)o; (void)m; if (c) *c = 0; return MW_ERR_NOT_SUPPORTED; }
@@ -902,30 +902,73 @@ mw_err_t mw_sd_erase_file(const char* path)
 
 // Format (Settings > Format SD), 0.3.31 (owner's order, see hal.h):
 // erase -> read back (blank?) -> random data over the whole card -> FAT.
-static bool sd_sector_blank(const uint8_t* s)
+// 1: all 0x00, 2: all 0xFF, 0: anything else.
+static int sd_sector_kind(const uint8_t* s)
 {
     const uint8_t v = s[0];
-    if (v != 0x00 && v != 0xFF) return false;
+    if (v != 0x00 && v != 0xFF) return 0;
     const uint32_t w = v ? 0xFFFFFFFFu : 0u;
     const uint32_t* p = (const uint32_t*)s;        // the buffer is 4-aligned
     for (int i = 0; i < 512 / 4; i++)
-        if (p[i] != w) return false;
-    return true;
+        if (p[i] != w) return 0;
+    return v ? 2 : 1;
 }
 
 #define MW_SD_RESEED_SECTORS (64u * 2048u)          // fresh TRNG every 64 MB
+
+// prog() with the first Cancel noted in the report (0.3.32, debug page).
+static bool sd_fmt_step(mw_sd_format_prog_fn prog, mw_sd_format_report_t* r, int stage, int pm)
+{
+    if (!prog) return true;
+    const bool go = prog(stage, pm);
+    if (!go && r->cancel_stage < 0) {
+        r->cancel_stage = (int8_t)stage;
+        r->cancel_permille = (int16_t)pm;
+    }
+    return go;
+}
+
+// Bus, clock and card of the current mount, for the debug page.
+static void sd_fmt_card_info(mw_sd_format_report_t* r)
+{
+    const sdcard_type_t t = SDFS.cardType();
+    r->card_type = t == CARD_MMC ? MW_SD_CARD_MMC : t == CARD_SD ? MW_SD_CARD_SDSC
+                 : t == CARD_SDHC ? MW_SD_CARD_SDHC : MW_SD_CARD_UNKNOWN;
+#if MW_SD_SDMMC
+    sdmmc_card_t* card = sd_peek::card(SD_MMC);
+    if (card) {
+        r->bus = card->log_bus_width >= 2 ? MW_SD_BUS_SDMMC4 : MW_SD_BUS_SDMMC1;
+        r->bus_khz = (uint32_t)card->real_freq_khz;
+        for (int i = 0; i < 7 && card->cid.name[i]; i++) {
+            const char c = card->cid.name[i];
+            r->card_name[i] = (c >= 0x20 && c < 0x7F) ? c : '?';
+        }
+        r->card_mfg = (uint8_t)card->cid.mfg_id;
+    }
+#else
+    r->bus = MW_SD_BUS_SPI;
+    r->bus_khz = s_sd_hz / 1000u;
+#endif
+}
 
 mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep)
 {
     mw_sd_format_report_t r;
     memset(&r, 0, sizeof r);
+    r.cancel_stage = -1;
+    r.mkfs_fr = -1;
+    r.mount_err = -1;
     if (rep) *rep = r;
     if (!s_sd_ready) return MW_ERR_IO;
     mw_sd_stream_close();
     if (s_wstream) (void)mw_sd_wstream_close();
 
+    sd_fmt_card_info(&r);
     const uint8_t pdrv = sd_peek::pdrv(SDFS);
-    if (pdrv >= FF_VOLUMES) return sd_rm_tree("/", 0);   // no FatFS drive: delete the files
+    if (pdrv >= FF_VOLUMES) {                       // no FatFS drive: delete the files
+        if (rep) *rep = r;
+        return sd_rm_tree("/", 0);
+    }
     r.sectors = (uint32_t)SDFS.numSectors();
     const uint32_t n = r.sectors;
 
@@ -934,86 +977,123 @@ mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep)
     uint8_t* buf = NULL;
     while (blk && !(buf = (uint8_t*)heap_caps_malloc(blk * 512, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)))
         blk /= 2;
-    if (!buf) return MW_ERR_MEMORY;
+    if (!buf) { if (rep) *rep = r; return MW_ERR_MEMORY; }
+    r.buf_sectors = blk;
     bool go = true;                                 // false after Cancel
+    uint32_t t0 = millis();
 
     // 1. Erase, 256 MB per command.
-    if (prog) (void)prog(MW_SD_FMT_ERASE, 0);
+    (void)sd_fmt_step(prog, &r, MW_SD_FMT_ERASE, 0);
     mw_err_t ee = n ? MW_OK : MW_ERR_NOT_SUPPORTED;
     for (uint32_t s = 0; s < n && ee == MW_OK;) {
         const uint32_t k = n - s < MW_SD_ERASE_CHUNK_ALL ? n - s : MW_SD_ERASE_CHUNK_ALL;
         ee = sd_erase_sectors(s, k, MW_SD_ERASE_CHUNK_ALL);
+        r.erase_cmds++;
+        if (ee != MW_OK) { r.erase_fail_at = s; break; }
         s += k;
-        if (prog) go = prog(MW_SD_FMT_ERASE, (int)((uint64_t)s * 1000 / n)) && go;
+        go = sd_fmt_step(prog, &r, MW_SD_FMT_ERASE, (int)((uint64_t)s * 1000 / n)) && go;
     }
     r.erased = (ee == MW_OK);
+    r.erase_err = (int32_t)ee;
+    r.ms_erase = millis() - t0;
 
     // 2. Read-back: blank everywhere (skipped when the erase did not run).
     if (r.erased && go) {
-        if (prog) go = prog(MW_SD_FMT_VERIFY, 0);
+        t0 = millis();
+        go = sd_fmt_step(prog, &r, MW_SD_FMT_VERIFY, 0);
         uint32_t s = 0;
         while (s < n && go) {
             const uint32_t k = n - s < blk ? n - s : blk;
             if (disk_read(pdrv, buf, (LBA_t)s, (UINT)k) != RES_OK) {
+                if (!r.read_errors) r.first_read_error = s;
                 r.read_errors++;
             } else {
                 for (uint32_t i = 0; i < k; i++) {
-                    if (sd_sector_blank(buf + i * 512)) continue;
+                    const int kind = sd_sector_kind(buf + i * 512);
+                    if (kind == 1) { r.zero_sectors++; continue; }
+                    if (kind == 2) { r.ff_sectors++; continue; }
                     if (!r.nonblank) r.first_nonblank = s + i;
                     r.nonblank++;
                 }
                 r.checked += k;
             }
             s += k;
-            if (prog) go = prog(MW_SD_FMT_VERIFY, (int)((uint64_t)s * 1000 / n));
+            go = sd_fmt_step(prog, &r, MW_SD_FMT_VERIFY, (int)((uint64_t)s * 1000 / n));
         }
         r.verified = (s >= n) && r.read_errors == 0;
+        r.ms_verify = millis() - t0;
     }
 
     // 3. Random data over the whole card. The DRBG (ChaCha20) is seeded
     // from the hardware TRNG and takes 64 fresh TRNG bytes, health-tested,
     // every 64 MB.
     if (go) {
+        t0 = millis();
+        r.reseeds++;
         if (mw_random_reseed() != MW_RNG_OK) r.reseed_fails++;
-        if (prog) go = prog(MW_SD_FMT_RANDOM, 0);
+        go = sd_fmt_step(prog, &r, MW_SD_FMT_RANDOM, 0);
         uint32_t s = 0, since = 0;
         while (s < n && go) {
             const uint32_t k = n - s < blk ? n - s : blk;
             mw_random_bytes(buf, k * 512);
-            if (disk_write(pdrv, buf, (LBA_t)s, (UINT)k) != RES_OK) r.write_errors++;
-            else r.random_written += k;
+            if (disk_write(pdrv, buf, (LBA_t)s, (UINT)k) != RES_OK) {
+                if (!r.write_errors) r.first_write_error = s;
+                r.write_errors++;
+            } else {
+                r.random_written += k;
+            }
             s += k;
             since += k;
             if (since >= MW_SD_RESEED_SECTORS) {
                 since = 0;
+                r.reseeds++;
                 if (mw_random_reseed() != MW_RNG_OK) r.reseed_fails++;
             }
-            if (prog) go = prog(MW_SD_FMT_RANDOM, (int)((uint64_t)s * 1000 / n));
+            go = sd_fmt_step(prog, &r, MW_SD_FMT_RANDOM, (int)((uint64_t)s * 1000 / n));
         }
         r.random_full = (s >= n) && r.write_errors == 0;
         mw_memzero(buf, blk * 512);
+        r.ms_random = millis() - t0;
     }
     heap_caps_free(buf);
     (void)disk_ioctl(pdrv, CTRL_SYNC, NULL);
 
     // 4. A new FAT volume, always (also after Cancel).
-    if (prog) (void)prog(MW_SD_FMT_MKFS, 0);
-    const char drv[3] = { (char)('0' + pdrv), ':', '\0' };
+    t0 = millis();
+    (void)sd_fmt_step(prog, &r, MW_SD_FMT_MKFS, 0);
     {
+        const char drv[3] = { (char)('0' + pdrv), ':', '\0' };
         const UINT wlen = 32768;
         void* work = malloc(wlen);
-        if (!work) { if (rep) *rep = r; return MW_ERR_MEMORY; }
+        if (!work) { r.ms_mkfs = millis() - t0; if (rep) *rep = r; return MW_ERR_MEMORY; }
         const MKFS_PARM opt = { FM_ANY, 0, 0, 0, 0 };
         const FRESULT fr = f_mkfs(drv, &opt, work, wlen);
         free(work);
-        if (fr != FR_OK) { if (rep) *rep = r; return MW_ERR_IO; }
+        r.mkfs_fr = (int32_t)fr;
+        if (fr != FR_OK) { r.ms_mkfs = millis() - t0; if (rep) *rep = r; return MW_ERR_IO; }
     }
-    if (prog) (void)prog(MW_SD_FMT_MKFS, 1000);
-    if (rep) *rep = r;
+    (void)sd_fmt_step(prog, &r, MW_SD_FMT_MKFS, 1000);
 
     // Mount afresh, so the Arduino side sees the new volume.
     mw_sd_release();
-    return mw_sd_init();
+    const mw_err_t me = mw_sd_init();
+    r.mount_err = (int32_t)me;
+    if (me == MW_OK) {
+        const uint8_t pd = sd_peek::pdrv(SDFS);
+        if (pd < FF_VOLUMES) {
+            const char drv[3] = { (char)('0' + pd), ':', '\0' };
+            FATFS* fs = NULL;
+            DWORD nfree = 0;
+            if (f_getfree(drv, &nfree, &fs) == FR_OK && fs) {
+                r.fs_type = (uint8_t)fs->fs_type;
+                r.cluster_bytes = (uint32_t)fs->csize * 512u;
+                r.free_bytes = (uint64_t)nfree * fs->csize * 512u;
+            }
+        }
+    }
+    r.ms_mkfs = millis() - t0;
+    if (rep) *rep = r;
+    return me;
 }
 
 mw_err_t mw_sd_format(void)

@@ -390,7 +390,13 @@ bool     mw_sd_present_raw(void) { return true; }
 
 mw_err_t mw_sd_format_ex(mw_sd_format_prog_fn prog, mw_sd_format_report_t* rep)
 {
-    if (rep) memset(rep, 0, sizeof *rep);
+    if (rep) {
+        memset(rep, 0, sizeof *rep);
+        rep->cancel_stage = -1;
+        rep->erase_err = MW_ERR_NOT_SUPPORTED;
+        rep->mkfs_fr = -1;
+        rep->mount_err = -1;
+    }
     if (prog) (void)prog(MW_SD_FMT_MKFS, 0);
     const mw_err_t e = mw_sd_format();
     if (prog) (void)prog(MW_SD_FMT_MKFS, 1000);

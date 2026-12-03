@@ -893,6 +893,7 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_FMT_RND_FULL] = "\n\nВся карта (%u МБ) перезаписана случайными данными, затем создана файловая система.",
     [XSTR_FMT_RND_PART] = "\n\nЗапись случайных данных не закончена: %u из %u МБ.",
     [XSTR_FMT_WRERR] = "\n\nНе записались участки карты: %u.",
+    [XSTR_FMT_DEBUG] = "Отладка форматирования SD",
 };
 
 static const char* const X_EN[XSTR_COUNT] = {
@@ -1620,6 +1621,7 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_FMT_RND_FULL] = "\n\nThe whole card (%u MB) was written with random data, then the file system was made.",
     [XSTR_FMT_RND_PART] = "\n\nThe random fill did not finish: %u of %u MB.",
     [XSTR_FMT_WRERR] = "\n\nParts of the card could not be written: %u.",
+    [XSTR_FMT_DEBUG] = "SD format debug",
 };
 
 /* ------------------------------------------------------------------ */

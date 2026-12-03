@@ -58,6 +58,7 @@
 #include "../hal/touch_map.h"
 #include "../hal/display_drivers.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2095,11 +2096,128 @@ static bool fmt_prog(int stage, int pm) {
     return !mw_ui_progress_cancelled();           // Cancel: check and random fill skipped
 }
 
+// 0.3.32 (owner): after the format a debug page with the details of every
+// step. It stays until the user closes it: the autolock is off meanwhile
+// (and for the result message before it). ASCII only, monospace.
+static const char* fmt_stage_name(int st) {
+    return st == MW_SD_FMT_ERASE ? "ERASE" : st == MW_SD_FMT_VERIFY ? "VERIFY"
+         : st == MW_SD_FMT_RANDOM ? "RANDOM" : st == MW_SD_FMT_MKFS ? "FAT" : "-";
+}
+static void fmt_put_time(char* out, size_t cap, uint32_t ms) {
+    const uint32_t s = ms / 1000u;
+    if (s >= 3600u)
+        snprintf(out, cap, "%u:%02u:%02u", (unsigned)(s / 3600u), (unsigned)(s / 60u % 60u),
+                 (unsigned)(s % 60u));
+    else
+        snprintf(out, cap, "%u.%01u s", (unsigned)s, (unsigned)(ms % 1000u / 100u));
+}
+// MB/s * 10 for `sectors` in `ms`.
+static unsigned fmt_rate10(uint32_t sectors, uint32_t ms) {
+    if (!ms) return 0;
+    return (unsigned)((uint64_t)sectors * 512u * 10u / 1048576u * 1000u / ms);
+}
+static void sd_format_debug(mw_err_t e, const mw_sd_format_report_t* r, uint32_t ms_total) {
+    static char body[1600];
+    char t[24];
+    size_t n = 0;
+    body[0] = 0;
+    auto put = [&](const char* fmt, ...) {
+        if (n + 1 >= sizeof(body)) return;
+        va_list ap;
+        va_start(ap, fmt);
+        const int k = vsnprintf(body + n, sizeof(body) - n, fmt, ap);
+        va_end(ap);
+        if (k > 0) n += (size_t)k < sizeof(body) - n ? (size_t)k : sizeof(body) - n - 1;
+    };
+    static const char* const bus[] = { "?", "SDMMC 4-bit", "SDMMC 1-bit", "SPI" };
+    static const char* const card[] = { "?", "MMC", "SDSC", "SDHC/XC" };
+    static const char* const fst[] = { "?", "FAT12", "FAT16", "FAT32", "exFAT" };
+    put("fw %s\n", MW_FIRMWARE_VERSION);
+    put("result: %s\n", mw_err_str(e));
+    fmt_put_time(t, sizeof t, ms_total);
+    put("total: %s\n", t);
+    if (r->cancel_stage >= 0)
+        put("cancel: %s %u.%u%%\n", fmt_stage_name(r->cancel_stage),
+            (unsigned)(r->cancel_permille / 10), (unsigned)(r->cancel_permille % 10));
+    else
+        put("cancel: no\n");
+
+    put("\n-- card --\n");
+    put("type: %s\n", card[r->card_type < 4 ? r->card_type : 0]);
+    if (r->card_name[0]) put("name: %.7s mfg 0x%02X\n", r->card_name, (unsigned)r->card_mfg);
+    put("size: %u MB\n", (unsigned)(r->sectors >> 11));
+    put("sectors: %u\n", (unsigned)r->sectors);
+    put("bus: %s\n", bus[r->bus < 4 ? r->bus : 0]);
+    put("clock: %u kHz\n", (unsigned)r->bus_khz);
+    put("block: %u sect\n", (unsigned)r->buf_sectors);
+
+    put("\n-- 1 ERASE --\n");
+    put("status: %s\n", r->erased ? "OK" : mw_err_str((mw_err_t)r->erase_err));
+    put("ranges: %u x 256 MB\n", (unsigned)r->erase_cmds);
+    if (!r->erased && r->erase_cmds) put("fail at: sect %u\n", (unsigned)r->erase_fail_at);
+    fmt_put_time(t, sizeof t, r->ms_erase);
+    put("time: %s\n", t);
+
+    put("\n-- 2 VERIFY (blank) --\n");
+    if (!r->erased) {
+        put("not run (no erase)\n");
+    } else if (!r->checked && !r->read_errors) {
+        put("not run (cancel)\n");
+    } else {
+        put("read: %u / %u sect\n", (unsigned)r->checked, (unsigned)r->sectors);
+        put("all 0x00: %u\n", (unsigned)r->zero_sectors);
+        put("all 0xFF: %u\n", (unsigned)r->ff_sectors);
+        put("not blank: %u\n", (unsigned)r->nonblank);
+        if (r->nonblank) put("first: sect %u\n", (unsigned)r->first_nonblank);
+        put("read err: %u\n", (unsigned)r->read_errors);
+        if (r->read_errors) put("first: sect %u\n", (unsigned)r->first_read_error);
+        put("complete: %s\n", r->verified ? "yes" : "no");
+        fmt_put_time(t, sizeof t, r->ms_verify);
+        const unsigned v = fmt_rate10(r->checked, r->ms_verify);
+        put("time: %s\n", t);
+        put("speed: %u.%u MB/s\n", v / 10, v % 10);
+    }
+
+    put("\n-- 3 RANDOM --\n");
+    if (!r->reseeds) {
+        put("not run (cancel)\n");
+    } else {
+        put("written: %u / %u sect\n", (unsigned)r->random_written, (unsigned)r->sectors);
+        put("write err: %u\n", (unsigned)r->write_errors);
+        if (r->write_errors) put("first: sect %u\n", (unsigned)r->first_write_error);
+        put("TRNG reseeds: %u\n", (unsigned)r->reseeds);
+        put("reseed fails: %u\n", (unsigned)r->reseed_fails);
+        put("complete: %s\n", r->random_full ? "yes" : "no");
+        fmt_put_time(t, sizeof t, r->ms_random);
+        const unsigned v = fmt_rate10(r->random_written, r->ms_random);
+        put("time: %s\n", t);
+        put("speed: %u.%u MB/s\n", v / 10, v % 10);
+    }
+
+    put("\n-- 4 FAT --\n");
+    if (r->mkfs_fr < 0) put("f_mkfs: not run\n");
+    else                put("f_mkfs: FR %d%s\n", (int)r->mkfs_fr, r->mkfs_fr == 0 ? " (OK)" : "");
+    if (r->mount_err == -1) put("mount: not run\n");
+    else                    put("mount: %s\n", mw_err_str((mw_err_t)r->mount_err));
+    if (r->fs_type) {
+        put("fs: %s\n", fst[r->fs_type < 5 ? r->fs_type : 0]);
+        put("cluster: %u KB\n", (unsigned)(r->cluster_bytes / 1024u));
+        put("free: %u MB\n", (unsigned)(r->free_bytes >> 20));
+    }
+    fmt_put_time(t, sizeof t, r->ms_mkfs);
+    put("time: %s\n", t);
+    mw_ui_text_view(TX(XSTR_FMT_DEBUG), body);
+}
+
 // mounted: the card is mounted already (mw_sd_init_formatting() for a card
 // without a file system); otherwise a fresh mount first.
 static void sd_format_run(bool mounted) {
     mw_sd_format_report_t rep;
     memset(&rep, 0, sizeof(rep));
+    rep.cancel_stage = -1;
+    rep.mkfs_fr = -1;
+    rep.mount_err = -1;
+    const uint32_t t_start = mw_millis();
     s_fmt_stage = s_fmt_pm = -1;
     s_fmt_kick_ms = mw_millis();
     mw_ui_activity_kick();
@@ -2110,6 +2228,10 @@ static void sd_format_run(bool mounted) {
     mw_ui_progress_close();
     mw_ui_progress_cancellable(false);
     mw_sd_release();          // flush and unmount before the message
+    const uint32_t t_total = mw_millis() - t_start;
+    // 0.3.32: the result and the debug page stay until the user closes them.
+    const bool armed = mw_ui_autolock_armed();
+    if (armed) mw_ui_autolock_arm(false);
     MW_LOGI("settings", "SD format -> %s (erased %d, checked %u/%u, non-blank %u, read errors %u, "
             "random %u%s, write errors %u, reseed fails %u)",
             mw_err_str(e), (int)rep.erased, (unsigned)rep.checked, (unsigned)rep.sectors,
@@ -2117,6 +2239,8 @@ static void sd_format_run(bool mounted) {
             rep.random_full ? " full" : "", (unsigned)rep.write_errors, (unsigned)rep.reseed_fails);
     if (e != MW_OK) {
         mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e));
+        sd_format_debug(e, &rep, t_total);
+        if (armed) { mw_ui_activity_kick(); mw_ui_autolock_arm(true); }
         return;
     }
     char msg[500];
@@ -2148,6 +2272,8 @@ static void sd_format_run(bool mounted) {
         snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_FMT_WRERR), (unsigned)rep.write_errors);
     const bool good = rep.erased && rep.verified && !rep.nonblank && rep.random_full && !rep.write_errors;
     mw_ui_message(good ? T(STR_SUCCESS) : T(STR_SETTINGS_FORMAT_SD), msg);
+    sd_format_debug(e, &rep, t_total);
+    if (armed) { mw_ui_activity_kick(); mw_ui_autolock_arm(true); }
 }
 
 // Burning the eFuses that lock JTAG and the download modes (v0.3).
