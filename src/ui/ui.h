@@ -56,7 +56,9 @@ void mw_ui_progress(const char* title, int permille, const char* detail);
 typedef enum {
     MW_KB_MODE_SEED_LEGACY = 0,   // constrained to the 1626-word list
     MW_KB_MODE_SEED_POLYSEED,     // constrained to the 2048-word list
-    MW_KB_MODE_FREE_TEXT          // passphrase / wallet name
+    MW_KB_MODE_FREE_TEXT,         // passphrase / wallet name
+    MW_KB_MODE_SEED_SLIP39        // 0.3.33: constrained to the 1024-word SLIP-39 list
+    // BIP-39 phrases use MW_KB_MODE_SEED_POLYSEED: the lists are identical.
 } mw_kb_mode_t;
 
 typedef struct {

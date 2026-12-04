@@ -18,12 +18,13 @@
 
 #include "wordlist_monero_en.h"
 #include "wordlist_polyseed_en.h"
+#include "wordlist_slip39_en.h"
 
 // NOTE: the generated Monero table is in upstream english.h order, which
 // happens to be alphabetical, but Monero makes no such guarantee, so the
 // descriptor below declares it unsorted and every lookup uses a linear scan
 // (1626 short comparisons - a few microseconds on the ESP32-S3).
-static const mw_wordlist_t g_wordlists[2] = {
+static const mw_wordlist_t g_wordlists[3] = {
     {
         MW_WL_MONERO_EN,
         monero_en_words,
@@ -39,6 +40,14 @@ static const mw_wordlist_t g_wordlists[2] = {
         POLYSEED_EN_PREFIX_LEN,
         1,              // sorted -> binary search
         "Polyseed (English)"
+    },
+    {
+        MW_WL_SLIP39_EN,
+        slip39_en_words,
+        SLIP39_EN_COUNT,
+        SLIP39_EN_PREFIX_LEN,
+        1,              // sorted -> binary search
+        "SLIP-39 (English)"
     }
 };
 
@@ -46,6 +55,7 @@ const mw_wordlist_t* mw_wordlist(mw_wordlist_id_t id)
 {
     if (id == MW_WL_MONERO_EN)   return &g_wordlists[0];
     if (id == MW_WL_POLYSEED_EN) return &g_wordlists[1];
+    if (id == MW_WL_SLIP39_EN)   return &g_wordlists[2];
     return NULL;
 }
 

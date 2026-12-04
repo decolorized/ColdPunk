@@ -52,6 +52,8 @@
 #include "../monero/file_formats.h"
 #include "../monero/key_image.h"
 #include "../monero/mnemonic.h"
+#include "../monero/foreign_seed.h"
+#include "../monero/slip39.h"
 #include "../monero/sign.h"
 #include "../monero/tx.h"
 #include "../transfer/transfer.h"
@@ -1035,6 +1037,373 @@ static mw_err_t ask_seed_words(mw_seed_type_t type, const char* title, uint16_t*
 }
 
 // ===========================================================================
+//  0.3.33: seeds from other wallets (foreign_seed.h, slip39.h)
+//    BIP-39 12-24 words: Trezor (SLIP-10 ed25519) or Cake / Unstoppable
+//    (BIP-32 secp256k1); Trezor SLIP-39 Shamir: one 20/33-word share or
+//    several. The result is stored as a legacy 25-word Monero seed (the same
+//    keys the other wallet uses), so nothing else in the firmware changes.
+// ===========================================================================
+
+// Types words start..end-1 of an n-word phrase (shown as "i of total"),
+// constrained to `wl` / `mode`. Back steps one word back (not below
+// `start`); a very long Back restarts from word 1 when start is 0.
+static mw_err_t ask_words_ex(mw_kb_mode_t mode, const mw_wordlist_t* wl,
+                             const char* title, uint16_t* indices, int start,
+                             int end, int total, int suspect) {
+    char word[MW_FLOW_WORD_CAP];
+    mw_err_t e = MW_OK;
+    memset(word, 0, sizeof(word));
+    for (int i = start; i < end; ) {
+        mw_kb_ctx_t kc;
+        memset(&kc, 0, sizeof(kc));
+        kc.mode       = mode;
+        kc.type       = mw_ui_settings()->keyboard;
+        kc.title      = title;
+        kc.word_index = i + 1;
+        kc.word_total = total;
+        kc.allow_back = (i > start);
+        kc.highlight  = (i == suspect);
+
+        const mw_err_t r = mw_kb_run(&kc, word, sizeof(word));
+        if (r == MW_KB_BACK)    { if (i > start) i--; continue; }
+        if (r == MW_KB_RESTART) {
+            if (start == 0) {
+                i = 0; suspect = -1;
+                memset(indices, 0, sizeof(uint16_t) * (size_t)total);
+            }
+            continue;
+        }
+        if (r != MW_OK)         { e = MW_ERR_ABORTED; break; }
+
+        const int idx = mw_wordlist_find(wl, word);
+        if (idx < 0) {
+            char msg[64];
+            snprintf(msg, sizeof(msg), TX(XSTR_SEED_WORD_BAD), i + 1);
+            mw_ui_message(T(STR_ERR_GENERIC), msg);
+            continue;
+        }
+        indices[i] = (uint16_t)idx;
+        i++;
+    }
+    mw_memzero(word, sizeof(word));
+    return e;
+}
+
+// After a failed checksum: the user picks the word to retype (the list shows
+// what was typed), or retypes everything. MW_OK: fixed one word or retyped
+// all, check again.
+static mw_err_t fix_phrase(mw_kb_mode_t mode, const mw_wordlist_t* wl,
+                           const char* title, uint16_t* indices, int n) {
+    char  lines[MW_SLIP39_MAX_WORDS + 1][16];
+    const char* items[MW_SLIP39_MAX_WORDS + 1];
+    if (n > MW_SLIP39_MAX_WORDS) n = MW_SLIP39_MAX_WORDS;
+    for (int i = 0; i < n; i++) {
+        const char* w = mw_wordlist_word(wl, indices[i]);
+        snprintf(lines[i], sizeof(lines[i]), "%d. %s", i + 1, w ? w : "?");
+        items[i] = lines[i];
+    }
+    snprintf(lines[n], sizeof(lines[n]), "%s", "");
+    items[n] = TX(XSTR_IMP_RETYPE);
+    const int pick = mw_ui_choose(TX(XSTR_IMP_FIX_Q), items, n + 1, 0);
+    mw_memzero(lines, sizeof(lines));
+    if (pick < 0) return MW_ERR_ABORTED;
+    if (pick == n) {
+        memset(indices, 0, sizeof(uint16_t) * (size_t)n);
+        return ask_words_ex(mode, wl, title, indices, 0, n, n, -1);
+    }
+    return ask_words_ex(mode, wl, title, indices, pick, pick + 1, n, pick);
+}
+
+// The other wallet's passphrase (Trezor hidden wallet / BIP-39 25th word).
+// It goes into the BIP-39 / SLIP-39 derivation, never into this device's
+// passphrase record. out = "" for none.
+static mw_err_t ask_foreign_passphrase(char* out, size_t cap) {
+    mw_ui_message(TX(XSTR_IMP_PP_TITLE), TX(XSTR_IMP_PP_INFO));
+    const char* items[] = { TX(XSTR_IMP_PP_NONE), TX(XSTR_IMP_PP_ENTER) };
+    for (;;) {
+        memset(out, 0, cap);
+        const int c = mw_ui_choose(TX(XSTR_IMP_PP_TITLE), items, 2, 0);
+        if (c < 0) return MW_ERR_ABORTED;
+        if (c == 0) return MW_OK;
+        if (ask_text(TX(XSTR_IMP_PP_TITLE), out, cap) != MW_OK) continue;
+        if (out[0]) return MW_OK;
+    }
+}
+
+// PBKDF2 progress for the BIP-39 / SLIP-39 key stretching.
+typedef struct { slow_progress_t sp; uint32_t total; uint32_t done; } kdf_progress_t;
+static void kdf_progress_cb(uint32_t iterations_done, void* u) {
+    kdf_progress_t* p = (kdf_progress_t*)u;
+    p->done += iterations_done;
+    const uint32_t pm = p->total ? (p->done >= p->total ? 1000u
+                                    : (uint32_t)((uint64_t)p->done * 1000u / p->total)) : 0u;
+    slow_progress_cb((int)pm, &p->sp);
+}
+static void kdf_progress_begin(kdf_progress_t* p, uint32_t total) {
+    memset(p, 0, sizeof(*p));
+    p->sp.title = TX(XSTR_IMP_DERIVE);
+    p->sp.last  = -1;
+    p->total    = total;
+    mw_ui_progress(p->sp.title, 0, NULL);
+    mw_pbkdf2_set_progress(kdf_progress_cb, p);
+}
+static void kdf_progress_end(void) {
+    mw_pbkdf2_set_progress(NULL, NULL);
+    mw_ui_progress_close();
+}
+
+// Shows the address and asks. 0 = matches/save, 1 = try the other scheme
+// (BIP-39 only), -1 = cancel.
+static int foreign_address_check(const uint8_t legacy[32], bool offer_other) {
+    mw_account_keys_t keys;
+    memset(&keys, 0, sizeof(keys));
+    if (mw_seed_to_keys(MW_SEED_MONERO_LEGACY, legacy, 32, "", &keys) != MW_OK) return -1;
+    show_address_text(&keys);
+    mw_memzero(&keys, sizeof(keys));
+    const char* items[] = { TX(XSTR_IMP_ADDR_OK), T(STR_CANCEL), TX(XSTR_IMP_ADDR_OTHER) };
+    const int c = mw_ui_choose(TX(XSTR_IMP_ADDR_Q), items, offer_other ? 3 : 2, 0);
+    if (c == 0) return 0;
+    if (c == 2) return 1;
+    return -1;
+}
+
+// Restore height, then the usual storing as a legacy wallet.
+static mw_err_t store_foreign_wallet(const char* name, const uint8_t legacy[32],
+                                     const char* how) {
+    char     height_txt[16];
+    uint32_t restore_height = 0;
+    uint32_t id = 0;
+    mw_account_keys_t keys;
+    memset(&keys, 0, sizeof(keys));
+    memset(height_txt, 0, sizeof(height_txt));
+    if (ask_text(TX(XSTR_RESTORE_HEIGHT_HINT), height_txt, sizeof(height_txt)) == MW_OK) {
+        restore_height = (uint32_t)strtoul(height_txt, NULL, 10);
+    }
+    mw_err_t e = store_seed_wallet(name, MW_SEED_MONERO_LEGACY, legacy, 32,
+                                   restore_height, "", &id, &keys);
+    if (e != MW_OK) { ui_err(e); goto out; }
+    mw_wallet_set_active(id);
+    MW_LOGI("wallet", "wallet imported (%s)", how);
+    if (mw_ui_confirm(T(STR_SUCCESS), TX(XSTR_IMP_SAVED), TX(XSTR_IMP_SHOW25),
+                      TX(XSTR_IMP_SKIP))) {
+        const mw_wordlist_t* lwl = mw_wordlist(MW_WL_MONERO_EN);
+        uint16_t    widx[MW_LEGACY_SEED_WORDS];
+        const char* words[MW_LEGACY_SEED_WORDS];
+        memset(words, 0, sizeof(words));
+        if (mw_legacy_seed_encode(legacy, lwl, widx) == MW_OK) {
+            for (int i = 0; i < MW_LEGACY_SEED_WORDS; i++) words[i] = mw_wordlist_word(lwl, widx[i]);
+            (void)mw_screen_seed_display_run(words, MW_LEGACY_SEED_WORDS);
+        }
+        mw_memzero(widx, sizeof(widx));
+        mw_memzero((void*)words, sizeof(words));
+    }
+out:
+    mw_memzero(&keys, sizeof(keys));
+    return e;
+}
+
+static mw_err_t flow_import_bip39(void) {
+    char     name[WALLET_NAME_LEN];
+    char     pass[MW_PASSPHRASE_MAX];
+    uint16_t idx[MW_BIP39_WORDS_MAX];
+    uint8_t  seed[64];
+    uint8_t  legacy[32];
+    int      scheme;
+    int      n;
+    mw_err_t e = MW_OK;
+    const mw_wordlist_t* wl = mw_wordlist(MW_WL_BIP39_EN);
+
+    memset(name, 0, sizeof(name));
+    memset(pass, 0, sizeof(pass));
+    memset(idx, 0, sizeof(idx));
+    memset(seed, 0, sizeof(seed));
+    memset(legacy, 0, sizeof(legacy));
+
+    if (!ensure_secure_key()) return MW_ERR_ABORTED;
+    {
+        const char* src[] = { TX(XSTR_IMP_SRC_TREZOR), TX(XSTR_IMP_SRC_CAKE) };
+        scheme = mw_ui_choose(TX(XSTR_IMP_SRC), src, 2, 0);
+        if (scheme < 0) return MW_ERR_ABORTED;
+    }
+    {
+        const char* cnt[] = { "12", "18", "24", "15", "21" };
+        static const int vals[] = { 12, 18, 24, 15, 21 };
+        const int c = mw_ui_choose(TX(XSTR_IMP_WORDS), cnt, 5, 0);
+        if (c < 0) return MW_ERR_ABORTED;
+        n = vals[c];
+    }
+    if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
+    if (name[0] == '\0') snprintf(name, sizeof(name), "%s", TX(XSTR_IMPORT_TITLE));
+
+    e = ask_words_ex(MW_KB_MODE_SEED_POLYSEED, wl, TX(XSTR_IMPORT_TITLE), idx, 0, n, n, -1);
+    while (e == MW_OK && (e = mw_bip39_check(idx, n)) == MW_ERR_CHECKSUM) {
+        mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_IMP_BIP39_BAD));
+        e = fix_phrase(MW_KB_MODE_SEED_POLYSEED, wl, TX(XSTR_IMPORT_TITLE), idx, n);
+    }
+    if (e != MW_OK) { if (e != MW_ERR_ABORTED) ui_err(e); goto fail; }
+    if (!seed_weak_confirm(mw_seed_check_words(idx, n, 2048u))) { e = MW_ERR_ABORTED; goto fail; }
+
+    e = ask_foreign_passphrase(pass, sizeof(pass));
+    if (e != MW_OK) goto fail;
+
+    {
+        kdf_progress_t kp;
+        kdf_progress_begin(&kp, 2048u);
+        e = mw_bip39_seed(idx, n, pass, seed);
+        kdf_progress_end();
+    }
+    mw_memzero(pass, sizeof(pass));
+    if (e != MW_OK) { ui_err(e); goto fail; }
+
+    for (;;) {
+        e = mw_foreign_to_legacy(scheme == 0 ? MW_FOREIGN_TREZOR : MW_FOREIGN_CAKE,
+                                 seed, sizeof(seed), 0, legacy);
+        if (e != MW_OK) { ui_err(e); goto fail; }
+        const int r = foreign_address_check(legacy, true);
+        if (r == 0) break;
+        if (r < 0) { e = MW_ERR_ABORTED; goto fail; }
+        scheme = 1 - scheme;
+    }
+    mw_memzero(seed, sizeof(seed));
+    e = store_foreign_wallet(name, legacy,
+                             scheme == 0 ? "BIP-39, Trezor" : "BIP-39, Cake/Unstoppable");
+
+fail:
+    mw_memzero(name, sizeof(name));
+    mw_memzero(pass, sizeof(pass));
+    mw_memzero(idx, sizeof(idx));
+    mw_memzero(seed, sizeof(seed));
+    mw_memzero(legacy, sizeof(legacy));
+    mw_session_wipe_input();
+    return e;
+}
+
+// "Groups needed / collected" summary after each accepted share.
+static void slip39_status_text(const mw_slip39_status_t* st, char* out, size_t cap) {
+    size_t used = 0;
+    int w = snprintf(out, cap, TX(XSTR_SLIP_STATUS_HEAD),
+                     st->group_threshold, st->group_count, st->groups_done);
+    used = (w > 0 && (size_t)w < cap) ? (size_t)w : cap - 1;
+    for (int g = 0; g < MW_SLIP39_MAX_GROUPS && used + 1 < cap; g++) {
+        if (!st->need[g]) continue;
+        w = snprintf(out + used, cap - used, "\n");
+        if (w > 0) used += (size_t)w;
+        if (used + 1 >= cap) break;
+        w = snprintf(out + used, cap - used, TX(XSTR_SLIP_STATUS_GROUP),
+                     g + 1, st->have[g] > st->need[g] ? st->need[g] : st->have[g], st->need[g]);
+        if (w > 0) used += ((size_t)w < cap - used) ? (size_t)w : cap - used - 1;
+    }
+}
+
+static mw_err_t flow_import_slip39(void) {
+    char     name[WALLET_NAME_LEN];
+    char     pass[MW_PASSPHRASE_MAX];
+    char     title[40];
+    uint16_t idx[MW_SLIP39_MAX_WORDS];
+    uint8_t  ms[MW_SLIP39_MAX_SECRET];
+    uint8_t  legacy[32];
+    size_t   ms_len = 0;
+    int      n = MW_SLIP39_WORDS_128;
+    mw_err_t e = MW_OK;
+    const mw_wordlist_t* wl = mw_wordlist(MW_WL_SLIP39_EN);
+    mw_slip39_set_t* set = (mw_slip39_set_t*)calloc(1, sizeof(mw_slip39_set_t));
+    if (set == NULL || wl == NULL) { free(set); ui_err(MW_ERR_MEMORY); return MW_ERR_MEMORY; }
+
+    memset(name, 0, sizeof(name));
+    memset(pass, 0, sizeof(pass));
+    memset(idx, 0, sizeof(idx));
+    memset(ms, 0, sizeof(ms));
+    memset(legacy, 0, sizeof(legacy));
+    mw_slip39_set_init(set);
+
+    if (!ensure_secure_key()) { e = MW_ERR_ABORTED; goto fail; }
+    mw_ui_message(TX(XSTR_IMP_SLIP39), TX(XSTR_SLIP_INFO));
+    {
+        const char* cnt[] = { "20", "33" };
+        const int c = mw_ui_choose(TX(XSTR_IMP_WORDS), cnt, 2, 0);
+        if (c < 0) { e = MW_ERR_ABORTED; goto fail; }
+        n = c == 0 ? MW_SLIP39_WORDS_128 : MW_SLIP39_WORDS_256;
+    }
+    if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK) { e = MW_ERR_ABORTED; goto fail; }
+    if (name[0] == '\0') snprintf(name, sizeof(name), "%s", TX(XSTR_IMPORT_TITLE));
+
+    for (int part = 1; ; ) {
+        mw_slip39_share_t sh;
+        snprintf(title, sizeof(title), TX(XSTR_SLIP_SHARE), part);
+        memset(idx, 0, sizeof(idx));
+        e = ask_words_ex(MW_KB_MODE_SEED_SLIP39, wl, title, idx, 0, n, n, -1);
+        while (e == MW_OK) {
+            e = mw_slip39_decode(idx, n, &sh);
+            if (e == MW_OK) break;
+            if (e != MW_ERR_CHECKSUM) {
+                mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_SLIP_FORMAT));
+                e = MW_ERR_FORMAT;
+                break;
+            }
+            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_SLIP_SHARE_BAD));
+            e = fix_phrase(MW_KB_MODE_SEED_SLIP39, wl, title, idx, n);
+        }
+        if (e == MW_ERR_ABORTED) goto fail;
+        if (e == MW_OK) {
+            const mw_slip39_add_t r = mw_slip39_set_add(set, &sh);
+            mw_memzero(&sh, sizeof(sh));
+            switch (r) {
+            case MW_SLIP39_ADDED:        part++; break;
+            case MW_SLIP39_DUPLICATE:    mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_SLIP_DUP)); break;
+            case MW_SLIP39_OTHER_BACKUP: mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_SLIP_OTHER)); break;
+            case MW_SLIP39_MISMATCH:     mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_SLIP_MISMATCH)); break;
+            case MW_SLIP39_GROUP_FULL:   mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_SLIP_GROUP_FULL)); break;
+            case MW_SLIP39_ENOUGH:       break;
+            case MW_SLIP39_FULL:
+            default:                     mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_SLIP_FULL));
+                                         e = MW_ERR_TOO_MANY; goto fail;
+            }
+        }
+        e = MW_OK;
+        mw_slip39_status_t st;
+        if (mw_slip39_status(set, &st)) break;
+        if (set->count == 0) continue;               // first share was refused
+        char msg[400];
+        slip39_status_text(&st, msg, sizeof(msg));
+        if (!mw_ui_confirm(TX(XSTR_IMP_SLIP39), msg, TX(XSTR_SLIP_NEXT), T(STR_CANCEL))) {
+            e = MW_ERR_ABORTED;
+            goto fail;
+        }
+    }
+    mw_memzero(idx, sizeof(idx));
+
+    e = ask_foreign_passphrase(pass, sizeof(pass));
+    if (e != MW_OK) goto fail;
+    {
+        kdf_progress_t kp;
+        kdf_progress_begin(&kp, 10000u << set->share[0].iter_exp);
+        e = mw_slip39_combine(set, pass, ms, &ms_len);
+        kdf_progress_end();
+    }
+    mw_memzero(pass, sizeof(pass));
+    mw_slip39_set_wipe(set);
+    if (e == MW_ERR_CHECKSUM) { mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_SLIP_DIGEST)); goto fail; }
+    if (e != MW_OK) { ui_err(e); goto fail; }
+
+    e = mw_foreign_to_legacy(MW_FOREIGN_TREZOR, ms, ms_len, 0, legacy);
+    mw_memzero(ms, sizeof(ms));
+    if (e != MW_OK) { ui_err(e); goto fail; }
+    if (foreign_address_check(legacy, false) != 0) { e = MW_ERR_ABORTED; goto fail; }
+    e = store_foreign_wallet(name, legacy, "SLIP-39, Trezor");
+
+fail:
+    mw_slip39_set_wipe(set);
+    free(set);
+    mw_memzero(name, sizeof(name));
+    mw_memzero(pass, sizeof(pass));
+    mw_memzero(idx, sizeof(idx));
+    mw_memzero(ms, sizeof(ms));
+    mw_memzero(legacy, sizeof(legacy));
+    mw_session_wipe_input();
+    return e;
+}
+
+// ===========================================================================
 //  Import wallet (TZ 4.2, 5.7, 5.8)
 // ===========================================================================
 static mw_err_t flow_import_wallet(void) {
@@ -1063,11 +1432,15 @@ static mw_err_t flow_import_wallet(void) {
     memset(&keys, 0, sizeof(keys));
 
     {
+        // 0.3.33: BIP-39 (Trezor / Cake / Unstoppable) and Trezor SLIP-39.
         const char* fmt_items[] = { T(STR_SEED_LEGACY25), T(STR_SEED_POLYSEED16),
+                                    TX(XSTR_IMP_BIP39), TX(XSTR_IMP_SLIP39),
                                     TX(XSTR_IMPORT_KEYS) };
-        const int   fmt = mw_ui_choose(T(STR_SEED_TYPE), fmt_items, 3, 0);
+        const int   fmt = mw_ui_choose(T(STR_SEED_TYPE), fmt_items, 5, 0);
         if (fmt < 0) return MW_ERR_ABORTED;
-        if (fmt == 2) return flow_import_keys();
+        if (fmt == 2) return flow_import_bip39();
+        if (fmt == 3) return flow_import_slip39();
+        if (fmt == 4) return flow_import_keys();
         type = (fmt == 1) ? MW_SEED_POLYSEED : MW_SEED_MONERO_LEGACY;
     }
     n_words = (type == MW_SEED_POLYSEED) ? MW_POLYSEED_WORDS : MW_LEGACY_SEED_WORDS;

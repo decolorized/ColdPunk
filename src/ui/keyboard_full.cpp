@@ -1051,6 +1051,7 @@ mw_err_t mw_kb_run(const mw_kb_ctx_t* ctx, char* out, size_t out_cap) {
     switch (ctx->mode) {
     case MW_KB_MODE_SEED_LEGACY:   s_kb.wl = mw_wordlist(MW_WL_MONERO_EN);   break;
     case MW_KB_MODE_SEED_POLYSEED: s_kb.wl = mw_wordlist(MW_WL_POLYSEED_EN); break;
+    case MW_KB_MODE_SEED_SLIP39:   s_kb.wl = mw_wordlist(MW_WL_SLIP39_EN);   break;
     case MW_KB_MODE_FREE_TEXT:
     default:                       s_kb.wl = NULL;                          break;
     }

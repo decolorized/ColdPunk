@@ -5,9 +5,9 @@
 
 ## Что это
 
-- Прошивка холодного кошелька Monero (polyseed и старый 25-словный seed) для ESP32-S3.
+- Прошивка холодного кошелька Monero (polyseed и старый 25-словный seed; импорт BIP39 Trezor/Cake/Unstoppable и SLIP-39 Trezor с 0.3.33) для ESP32-S3.
 - Arduino: esp32 core 3.3.11, LVGL 9.6 (предупреждения об устаревших API были и раньше, это не ошибки), Arduino_GFX 1.4.x.
-- Текущая версия прошивки: 0.3.28 (`MW_FIRMWARE_VERSION` в `src/config/app_config.h`).
+- Текущая версия прошивки: 0.3.33 (`MW_FIRMWARE_VERSION` в `src/config/app_config.h`).
 
 ## Где лежит
 
@@ -97,10 +97,18 @@
 - Старые загрузчики без метки: функция недоступна до `build-secure` + `flash full`.
 - Код: `src/wallet/efuse_counter.c/.h`, `efuse_counter_esp32.cpp`, `efuse_counter_host.c`, связка в `device_auth.c` (verify, attempt_ok, `mw_device_auth_efc_enable/_off`), экраны `screen_settings.cpp` (`mw_settings_efuse_counter`, `mw_settings_efc_force_off`), `flows.cpp` (`efc_gate`, проверка после входа). Тест `tools/test/test_efuse_counter.c`.
 
+### Импорт фраз Trezor, SLIP-39, Cake, Unstoppable (0.3.33, 2026-12-04)
+- Импорт > «BIP39, 12-24 слова (Trezor, Cake, Unstoppable)» и «Trezor Shamir, SLIP-39 (20/33 слова)». Док: `tools/docs/foreign_seeds.md`.
+- Trezor BIP39: SLIP-10 ed25519 `m/44'/128'/0'`, spend = sc_reduce32(k). Trezor SLIP-39: master secret (части + passphrase) как seed той же деривации. Cake / Unstoppable BIP39: BIP-32 secp256k1 `m/44'/128'/0'/0/0`, k mod l. Одна BIP39-фраза в Trezor и Cake даёт разные кошельки: устройство спрашивает источник, показывает адрес, есть «Нет, другая схема».
+- Результат сохраняется как legacy 25 слов (те же ключи), после сохранения можно показать эти 25 слов. Passphrase Trezor/BIP39 вводится при импорте, не хранится и не связана с passphrase устройства.
+- SLIP-39: части по одной, статус групп после каждой, все проверки спецификации (RS1024, digest, extendable). Неверная контрольная сумма: выбор слова для исправления из списка.
+- Код: `src/crypto/secp256k1.c` (свой, только для BIP-32), `src/monero/foreign_seed.c`, `src/monero/slip39.c`, словарь `src/data/wordlist_slip39_en.h` (BIP39 = словарь polyseed), `MW_KB_MODE_SEED_SLIP39`, `flows.cpp` (`flow_import_bip39/_slip39`). Тест `tools/test/test_foreign_seed.c` (1408 проверок).
+
 ## Что проверить на железе
 
 - 0.3.28 счётчик в eFuse: сборка загрузчика с `cp_mark` (влезает ли до 0x8000), что метка находится на защищённой плате, прожиг SECURE_VERSION (лучше на запасном чипе).
 - Скомпилировать все профили на ПК и исправить ошибки (часть UI проверялась только синтаксически на хосте).
+- 0.3.33 импорт BIP39/SLIP-39: компиляция, ввод 33 слов, время PBKDF2 (BIP39 2048 x SHA-512 программно, SLIP-39 10000<<e x SHA-256), сверка адреса с настоящим Trezor / Cake.
 - PIN, поворот экрана, обновление с SD на одном слоте, скрипты Windows, логотип на экране прогресса (0.3.12).
 
 ## Журнал
@@ -144,3 +152,5 @@
 - 2026-12-02: 0.3.31 (владелец: «Очищаешь карту, проверяешь на пустоту. Записываешь всю карту истинно рандомными данными. И после этого создаешь файловую систему»). `mw_sd_format_ex` теперь в 4 шага: 1) ERASE всей карты кусками по 256 МБ; 2) чтение всей карты, каждый сектор весь 0x00 или 0xFF; 3) запись всей карты случайными данными (`mw_random_bytes`: ChaCha20 DRBG от аппаратного TRNG, `mw_random_reseed` со свежими проверенными байтами TRNG каждые 64 МБ, буфер затирается `mw_memzero`); 4) `f_mkfs(FM_ANY)` и монтирование. Сырой TRNG для 32 ГБ слишком медленный, поэтому DRBG. Новый этап `MW_SD_FMT_RANDOM`, в отчёте `random_full/random_written/write_errors/reseed_fails` (старые `data_start/sys_sectors` убраны). Отмена липкая: пропускает остаток проверки и записи, FAT создаётся всегда; обрыв до шага 4 оставляет карту без FS, её ловит путь XSTR_FORMAT_NOFS_Q из 0.3.30. Логотип и прогресс на каждом шаге, автовыход отключён (kick раз в 5 с). Новые строки XSTR_FMT_ST_RANDOM, XSTR_FMT_RND_FULL, XSTR_FMT_RND_PART, XSTR_FMT_WRERR; обновлены XSTR_FORMAT_SD_Q и XSTR_FMT_ST_VERIFY. Оценка для 32 ГБ (не замерено): SDMMC 4-bit около 1,5–2 ч, SDMMC 1-bit около 3–4 ч, SPI 20 МГц около 15 ч. Правки: hal.h, sdcard.cpp, screen_settings.cpp, i18n.c, screen_common.h, app_config.h. Проверено синтаксисом (заглушки ff/diskio в режимах SPI и SDMMC, LVGL для screen_settings). Не закоммичено, на плате не проверено.
 
 - 2026-12-03: 0.3.32 (владелец: «после окончания форматирования выводилось окно отладки, которое не сбрасывается, показывало детальную информацию о проверках»). После итогового сообщения Format SD открывается окно «Отладка форматирования SD» (`sd_format_debug` в screen_settings.cpp, моноширинный `mw_ui_text_view`, ASCII, кнопка «Закрыть», без таймера). Пока открыты сообщение и окно, автовыход выключен (`mw_ui_autolock_armed()` новый геттер в ui.h/lvgl_port.cpp; потом kick и снова arm). Окно показывается и при ошибке форматирования. В `mw_sd_format_report_t` добавлено: шина (SDMMC 4/1-bit, SPI), частота, тип карты, CID name/mfg (SDMMC), размер блока, результат erase, число диапазонов и сектор сбоя, отдельно 0x00 и 0xFF сектора, первый сектор ошибки чтения и записи, число пересевов TRNG, этап и процент отмены, результат f_mkfs (FR), монтирование, тип ФС, кластер, свободно, время каждого шага (скорость MB/s считается в окне). `sd_sector_blank` заменён на `sd_sector_kind`, прогресс идёт через `sd_fmt_step` (запоминает отмену). Правки: hal.h, sdcard.cpp, hal_host.c, screen_settings.cpp, i18n.c (XSTR_FMT_DEBUG), screen_common.h, ui.h, lvgl_port.cpp, app_config.h. Проверено синтаксисом (заглушки SPI/SDMMC, LVGL). Не закоммичено, на плате не проверено.
+
+- 2026-12-04: 0.3.33 импорт фраз из других кошельков (просьба владельца: Trezor, в т.ч. 20 слов; разделяемая фраза Trezor из нескольких частей; 12-24 слова Cake Wallet / Unstoppable). Схемы взяты из исходников trezor-firmware, cake_wallet, monero-kit-android и MoneroKit.Swift (подробно в `tools/docs/foreign_seeds.md`). Новое: `src/crypto/secp256k1.c/.h`, `src/monero/foreign_seed.c/.h`, `src/monero/slip39.c/.h`, `src/data/wordlist_slip39_en.h`, `tools/test/test_foreign_seed.c` + `test_foreign_vectors.h` + `gen_foreign_vectors.py`, `tools/docs/foreign_seeds.md`. Правки: wordlist.c/.h (MW_WL_SLIP39_EN, MW_WL_BIP39_EN = polyseed), ui.h + keyboard_full.cpp (MW_KB_MODE_SEED_SLIP39), flows.cpp (два пункта в меню формата импорта, keys сдвинулся на 5-й), i18n.c + screen_common.h (XSTR_IMP_*, XSTR_SLIP_*), app_config.h. Проверено на хосте с ASan/UBSan: secp256k1 (207 случайных ключей против эталона на Python), SLIP-10 и BIP-32 test vector 1, все BIP39 векторы python-mnemonic, все векторы python-shamir-mnemonic (верные и неверные), адреса Monero Trezor из тестов trezor-firmware (счета 0-2), 25-словные фразы Cake из его тестов (счета 0-1); test_wordlist/test_mnemonic/test_polyseed проходят. flows.cpp/keyboard_full.cpp/i18n.c проверены синтаксисом с LVGL 9.2.2. Не проверено внешним вектором: адрес Monero от SLIP-39 (собран из проверенных частей); Unstoppable только по коду. Не закоммичено, на плате не проверено.

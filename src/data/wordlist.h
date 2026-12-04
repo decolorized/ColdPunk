@@ -21,8 +21,15 @@ extern "C" {
 
 typedef enum {
     MW_WL_MONERO_EN = 0,  // 1626 words, 3-char unique prefix
-    MW_WL_POLYSEED_EN = 1 // 2048 words, 4-char unique prefix, sorted
+    MW_WL_POLYSEED_EN = 1, // 2048 words, 4-char unique prefix, sorted
+    MW_WL_SLIP39_EN = 2    // 1024 words, 4-char unique prefix, sorted (Trezor Shamir)
 } mw_wordlist_id_t;
+
+// The BIP-39 English list (Trezor / Cake / Unstoppable 12-24 words) is word
+// for word the polyseed English list (tevador/polyseed reuses it; checked
+// against bitcoin/bips bip-0039/english.txt on 2026-12-04), so it has no
+// table of its own.
+#define MW_WL_BIP39_EN MW_WL_POLYSEED_EN
 
 typedef struct {
     mw_wordlist_id_t id;
