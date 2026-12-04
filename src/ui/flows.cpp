@@ -1038,8 +1038,8 @@ static mw_err_t ask_seed_words(mw_seed_type_t type, const char* title, uint16_t*
 
 // ===========================================================================
 //  0.3.33: seeds from other wallets (foreign_seed.h, slip39.h)
-//    BIP-39 12-24 words: Trezor (SLIP-10 ed25519) or Cake / Unstoppable
-//    (BIP-32 secp256k1); Trezor SLIP-39 Shamir: one 20/33-word share or
+//    BIP-39 12-24 words: Trezor (SLIP-10 ed25519), Cake / Unstoppable
+//    (BIP-32 secp256k1) or Ledger (BIP-32 secp256k1 + keccak); Trezor SLIP-39 Shamir: one 20/33-word share or
 //    several. The result is stored as a legacy 25-word Monero seed (the same
 //    keys the other wallet uses), so nothing else in the firmware changes.
 // ===========================================================================
@@ -1220,11 +1220,11 @@ static mw_err_t flow_import_bip39(void) {
     memset(legacy, 0, sizeof(legacy));
 
     if (!ensure_secure_key()) return MW_ERR_ABORTED;
-    {
-        const char* src[] = { TX(XSTR_IMP_SRC_TREZOR), TX(XSTR_IMP_SRC_CAKE) };
-        scheme = mw_ui_choose(TX(XSTR_IMP_SRC), src, 2, 0);
-        if (scheme < 0) return MW_ERR_ABORTED;
-    }
+    // Index = mw_foreign_scheme_t (Trezor 0, Cake/Unstoppable 1, Ledger 2).
+    const char* src[] = { TX(XSTR_IMP_SRC_TREZOR), TX(XSTR_IMP_SRC_CAKE),
+                          TX(XSTR_IMP_SRC_LEDGER) };
+    scheme = mw_ui_choose(TX(XSTR_IMP_SRC), src, 3, 0);
+    if (scheme < 0) return MW_ERR_ABORTED;
     {
         const char* cnt[] = { "12", "18", "24", "15", "21" };
         static const int vals[] = { 12, 18, 24, 15, 21 };
@@ -1256,17 +1256,20 @@ static mw_err_t flow_import_bip39(void) {
     if (e != MW_OK) { ui_err(e); goto fail; }
 
     for (;;) {
-        e = mw_foreign_to_legacy(scheme == 0 ? MW_FOREIGN_TREZOR : MW_FOREIGN_CAKE,
-                                 seed, sizeof(seed), 0, legacy);
+        e = mw_foreign_to_legacy((mw_foreign_scheme_t)scheme, seed, sizeof(seed), 0, legacy);
         if (e != MW_OK) { ui_err(e); goto fail; }
         const int r = foreign_address_check(legacy, true);
         if (r == 0) break;
         if (r < 0) { e = MW_ERR_ABORTED; goto fail; }
-        scheme = 1 - scheme;
+        // Address did not match: pick another wallet (same phrase and passphrase).
+        const int other = mw_ui_choose(TX(XSTR_IMP_SRC), src, 3, (scheme + 1) % 3);
+        if (other < 0) { e = MW_ERR_ABORTED; goto fail; }
+        scheme = other;
     }
     mw_memzero(seed, sizeof(seed));
     e = store_foreign_wallet(name, legacy,
-                             scheme == 0 ? "BIP-39, Trezor" : "BIP-39, Cake/Unstoppable");
+                             scheme == 0 ? "BIP-39, Trezor"
+                             : scheme == 2 ? "BIP-39, Ledger" : "BIP-39, Cake/Unstoppable");
 
 fail:
     mw_memzero(name, sizeof(name));

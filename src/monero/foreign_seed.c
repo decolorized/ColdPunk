@@ -169,15 +169,21 @@ mw_err_t mw_foreign_to_legacy(mw_foreign_scheme_t scheme, const uint8_t* seed,
         const uint32_t path[3] = { 44u | MW_HD_HARDENED, 128u | MW_HD_HARDENED,
                                    account | MW_HD_HARDENED };
         e = mw_slip10_ed25519(seed, seed_len, path, 3, k, NULL);
-    } else if (scheme == MW_FOREIGN_CAKE) {
+    } else if (scheme == MW_FOREIGN_CAKE || scheme == MW_FOREIGN_LEDGER) {
         const uint32_t path[5] = { 44u | MW_HD_HARDENED, 128u | MW_HD_HARDENED,
                                    account | MW_HD_HARDENED, 0u, 0u };
         e = mw_bip32_secp256k1(seed, seed_len, path, 5, k, NULL);
     } else {
         return MW_ERR_NOT_SUPPORTED;
     }
+    if (e == MW_OK && scheme == MW_FOREIGN_LEDGER) {
+        uint8_t h[32];
+        mw_keccak256(k, 32, h);                  // Ledger: monero_keccak_F(seed)
+        memcpy(k, h, 32);
+        mw_memzero(h, sizeof(h));
+    }
     if (e == MW_OK) {
-        // Both wallets read the 32 key bytes as a little-endian number and
+        // Trezor and Cake read the 32 key bytes as a little-endian number and
         // reduce it mod l (Trezor decodeint, Cake _reduceECKey).
         mw_scalar_t s;
         memcpy(s.b, k, 32);

@@ -267,6 +267,39 @@ MW_TEST(test_cake_legacy_seed) {
     }
 }
 
+// ------------------------------------------------------------ Ledger
+// LedgerHQ/app-monero tests/monero_client/monero_cmd.py: test seed
+// "abandon x11 about", keys a/b/A/B and the stagenet address.
+MW_TEST(test_ledger_monero_keys) {
+    uint16_t w[12];
+    const int n = split_words(mw_wordlist(MW_WL_BIP39_EN),
+        "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        w, 12);
+    CHECK_EQ_INT(n, 12);
+    uint8_t seed[64], legacy[32], e[32];
+    CHECK_EQ_INT(mw_bip39_seed(w, n, "", seed), MW_OK);
+    CHECK_EQ_INT(mw_foreign_to_legacy(MW_FOREIGN_LEDGER, seed, 64, 0, legacy), MW_OK);
+    mw_account_keys_t keys;
+    CHECK_EQ_INT(mw_seed_to_keys(MW_SEED_MONERO_LEGACY, legacy, 32, "", &keys), MW_OK);
+    unhex("3b094ca7218f175e91fa2402b4ae239a2fe8262792a3e718533a1a357a1e4109", e, NULL);
+    CHECK_EQ_MEM(keys.sec.spend.b, e, 32);
+    unhex("0f3fe25d0c6d4c94dde0c0bcc214b233e9c72927f813728b0f01f28f9d5e1201", e, NULL);
+    CHECK_EQ_MEM(keys.sec.view.b, e, 32);
+    unhex("dae41d6b13568fdd71ec3d20c2f614c65fe819f36ca5da8d24df3bd89b2bad9d", e, NULL);
+    CHECK_EQ_MEM(keys.pub.spend.b, e, 32);
+    unhex("865cbfab852a1d1ccdfc7328e4dac90f78fc2154257d07522e9b79e637326dfa", e, NULL);
+    CHECK_EQ_MEM(keys.pub.view.b, e, 32);
+    mw_address_t addr;
+    char str[MW_ADDRESS_STR_MAX];
+    CHECK_EQ_INT(mw_address_from_keys(&keys, MW_NET_STAGENET, &addr), MW_OK);
+    CHECK_EQ_INT(mw_address_encode(&addr, str, sizeof(str)), MW_OK);
+    CHECK_EQ_STR(str, "5A8FgbMkmG2e3J41sBdjvjaBUyz8qHohsQcGtRf63qEUTMBvmA45fpp5pSacMdSg7A3b71RejLzB8EkGbfjp5PELVHCRUaE");
+    // Same node as Cake, different wallet.
+    uint8_t cake[32];
+    CHECK_EQ_INT(mw_foreign_to_legacy(MW_FOREIGN_CAKE, seed, 64, 0, cake), MW_OK);
+    CHECK(memcmp(cake, legacy, 32) != 0);
+}
+
 // SLIP-39 master secret -> Trezor Monero: the master secret is the SLIP-10
 // seed. Cross-check: the single-share vector equals deriving from its secret.
 MW_TEST(test_slip39_to_trezor_monero) {
@@ -337,6 +370,7 @@ int main(void)
     RUN_TEST(test_slip39_vectors);
     RUN_TEST(test_trezor_monero_address);
     RUN_TEST(test_cake_legacy_seed);
+    RUN_TEST(test_ledger_monero_keys);
     RUN_TEST(test_slip39_to_trezor_monero);
     RUN_TEST(test_slip39_set_rules);
     return mw_test_summary();

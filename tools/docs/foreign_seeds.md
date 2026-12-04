@@ -2,7 +2,7 @@
 
 Кошелёк > Импорт > «Формат seed-фразы»:
 
-- `BIP39, 12-24 слова (Trezor, Cake, Unstoppable)`
+- `BIP39, 12-24 слова (Trezor, Ledger, Cake, Unstoppable)` (Ledger добавлен 2026-12-04, та же версия 0.3.33)
 - `Trezor Shamir, SLIP-39 (20/33 слова)`
 
 Результат всегда сохраняется как обычный кошелёк Monero legacy (25 слов, `MW_SEED_MONERO_LEGACY`):
@@ -18,19 +18,22 @@
 | Trezor (Monero GUI/CLI с Trezor) | BIP39 12/18/24 | seed = PBKDF2-HMAC-SHA512(фраза, "mnemonic"+passphrase, 2048); SLIP-10 **ed25519** `m/44'/128'/0'` | sc_reduce32(k) |
 | Trezor Model T / Safe, Shamir | SLIP-39 20/33 слова, одна часть или несколько | master secret = SLIP-39 (сборка частей + расшифровка passphrase), он же seed для SLIP-10 ed25519 `m/44'/128'/0'` | sc_reduce32(k) |
 | Cake Wallet (BIP39 Monero), Unstoppable | BIP39 12/18/24 | тот же BIP39 seed; BIP-32 **secp256k1** `m/44'/128'/0'/0/0` | k (байты как little-endian) mod l |
+| Ledger (приложение Monero, Monero GUI/CLI) | BIP39 24 (12/18 тоже) | тот же BIP39 seed (passphrase Ledger в PBKDF2); тот же узел BIP-32 **secp256k1** `m/44'/128'/0'/0/0` | sc_reduce32(**keccak256**(k)) |
 
 Ключ просмотра везде как в Monero: view = sc_reduce32(keccak256(spend)).
 
 Источники:
 - Trezor: `trezor-firmware/core/src/apps/monero/misc.py` (`get_creds`), `xmr/monero.py` (`generate_monero_keys`), `apps/monero/__init__.py` (CURVE = "ed25519", SLIP-44 128), `apps/common/mnemonic.py` (`get_seed`: для SLIP-39 seed = decrypt(master secret, passphrase)).
 - Cake Wallet: `cake_wallet/cw_monero/lib/bip39_seed.dart` (`getLegacySeedFromBip39`), `monero_wallet_service.dart` (`_restoreFromBip39`: passphrase идёт в BIP39, offset Monero пустой).
+- Ledger: `LedgerHQ/app-monero/src/monero_init.c` (`monero_init_private_key`: `os_derive_bip32_no_throw(CX_CURVE_SECP256K1, m/44'/128'/account'/0/0)`, затем `monero_keccak_F` + `monero_reduce` для b, и ещё раз для a).
 - Unstoppable: `monero-kit-android/.../CakeWalletStyleConverter.kt` и `MoneroKit.Swift/Sources/MoneroKit/Helpers.swift` (`legacySeedFromBip39`) — та же схема, что у Cake.
 - SLIP-39: `satoshilabs/slips/slip-0039.md`, эталон `trezor/python-shamir-mnemonic`.
 
-Одна и та же BIP39-фраза даёт в Trezor и в Cake/Unstoppable **разные** кошельки, поэтому устройство
-спрашивает, откуда фраза, показывает адрес и предлагает «Нет, другая схема», если адрес не совпал.
+Одна и та же BIP39-фраза даёт в Trezor, Ledger и Cake/Unstoppable три **разных** кошелька (Ledger и Cake
+берут один узел, но Ledger ещё хэширует ключ keccak). Поэтому устройство спрашивает, откуда фраза,
+показывает адрес и при «Нет, другая схема» снова даёт выбрать кошелёк (фраза и passphrase остаются).
 
-Trezor Suite сам Monero не показывает; кошелёк Monero на Trezor открывают Monero GUI / CLI, номер счёта 0.
+Trezor Suite и Ledger Live сами Monero не показывают; кошелёк Monero на Trezor и Ledger открывают Monero GUI / CLI, номер счёта 0.
 Другие номера счёта (`m/44'/128'/1'`, ...) в интерфейсе не предлагаются (функция `mw_foreign_to_legacy`
 их умеет).
 
@@ -73,6 +76,7 @@ Passphrase Trezor / BIP39 («скрытый кошелёк») вводится �
 - Все векторы trezor/python-shamir-mnemonic, включая неверные (кроме длин, которых устройство не принимает).
 - Адреса Monero Trezor для фразы `alcohol woman abuse ...` на счетах 0, 1, 2 (из тестов trezor-firmware).
 - 25-словные фразы Cake Wallet для двух BIP39-фраз на счетах 0 и 1 (из тестов cake_wallet).
+- Ledger: фраза `abandon x11 about` -> секретные и открытые ключи траты и просмотра и stagenet-адрес из `app-monero/tests/monero_client/monero_cmd.py`.
 
 Не проверено внешним вектором: адрес Monero от SLIP-39 фразы (готового вектора нет). Он собран из
 проверенных частей: master secret (векторы SLIP-39) + та же деривация, что у BIP39 Trezor (векторы адресов).

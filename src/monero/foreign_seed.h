@@ -21,7 +21,14 @@
 //      spend = k (its 32 bytes read little-endian) mod l, i.e. sc_reduce32(k)
 //      -> encoded as the legacy 25-word Monero seed, restored with no offset.
 //
-// All three end in a 32-byte legacy seed (already reduced mod l): stored as
+//  Ledger (Nano S/X/S Plus/Stax/Flex, Monero app; LedgerHQ/app-monero
+//  src/monero_init.c monero_init_private_key()), BIP-39 24 (or 12/18) words:
+//      seed  = BIP-39 seed as above (Ledger passphrase goes into PBKDF2)
+//      k     = BIP-32 secp256k1 private key at m/44'/128'/account'/0/0
+//              (the same node as Cake, but then hashed:)
+//      spend = sc_reduce32(keccak256(k)), view = sc_reduce32(keccak256(spend))
+//
+// All of them end in a 32-byte legacy seed (already reduced mod l): stored as
 // MW_SEED_MONERO_LEGACY it gives exactly the keys the other wallet uses, and
 // its 25-word phrase restores the same wallet in Feather / monero-cli.
 #ifndef MW_FOREIGN_SEED_H
@@ -67,7 +74,8 @@ mw_err_t mw_bip32_secp256k1(const uint8_t* seed, size_t seed_len,
 // ---------------- wallet schemes ------------------------------------------
 typedef enum {
     MW_FOREIGN_TREZOR = 0,   // SLIP-10 ed25519 m/44'/128'/account'
-    MW_FOREIGN_CAKE   = 1    // BIP-32 secp256k1 m/44'/128'/account'/0/0 (Cake, Unstoppable)
+    MW_FOREIGN_CAKE   = 1,   // BIP-32 secp256k1 m/44'/128'/account'/0/0 (Cake, Unstoppable)
+    MW_FOREIGN_LEDGER = 2    // same node, spend = sc_reduce32(keccak256(k))
 } mw_foreign_scheme_t;
 
 // seed: the 64-byte BIP-39 seed, or the 16/32-byte SLIP-39 master secret
