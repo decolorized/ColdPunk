@@ -384,6 +384,11 @@ void     mw_link_inbox_clear(mw_file_kind_id_t kind);
 mw_err_t mw_link_outbox_put(mw_file_kind_id_t kind, const uint8_t* buf, size_t len);
 bool     mw_link_outbox_pending(mw_file_kind_id_t kind, size_t* len);
 void     mw_link_outbox_clear(mw_file_kind_id_t kind);
+// 0.3.35: empties the slot and returns true only when the host has not GOT
+// (nor CLEARed) the file since it was put; false = the host has it, or the
+// slot is empty. Used at an autolock: a signed set the PC never took is
+// marked not sent.
+bool     mw_link_outbox_take_back(mw_file_kind_id_t kind);
 
 // Blocking wait used by mw_transfer_receive(MW_CHANNEL_USB_LINK). Polls the
 // inbox every MW_LINK_POLL_MS; the hook (if any) is called on every poll and

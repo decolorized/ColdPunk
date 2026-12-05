@@ -337,6 +337,8 @@ static struct {
     uint8_t         caps;
     slot_t          inbox[MW_LINK_FILE_KINDS];
     slot_t          outbox[MW_LINK_FILE_KINDS];
+    // 0.3.35: the host has GOT (or CLEARed) the outbox file since its put.
+    bool            out_fetched[MW_LINK_FILE_KINDS];
     mw_link_port_t  port;
     mw_link_info_fn info_fn;
     void*           info_ctx;
@@ -535,9 +537,20 @@ mw_err_t mw_link_outbox_put(mw_file_kind_id_t kind, const uint8_t* buf, size_t l
     if (len > MW_LINK_MAX_PAYLOAD) return MW_ERR_TOO_MANY;
     store_lock();
     mw_err_t e = slot_set(&g.outbox[kind], buf, len);
-    if (e == MW_OK) g.seq++;
+    if (e == MW_OK) { g.seq++; g.out_fetched[kind] = false; }
     store_unlock();
     return e;
+}
+
+// 0.3.35: takes the outbox file back if the host has not fetched it yet
+// (GET or CLEAR since the put). Atomic against a GET from the link task.
+bool mw_link_outbox_take_back(mw_file_kind_id_t kind) {
+    if (!g.inited || !kind_ok((unsigned)kind)) return false;
+    store_lock();
+    const bool back = g.outbox[kind].data != NULL && !g.out_fetched[kind];
+    if (back) slot_clear(&g.outbox[kind]);
+    store_unlock();
+    return back;
 }
 
 bool mw_link_outbox_pending(mw_file_kind_id_t kind, size_t* len) {
@@ -785,6 +798,7 @@ size_t mw_link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t c
         }
         memcpy(p, s->data, s->len);
         n = mw_link_msg_finish(out, (uint32_t)s->len);
+        if (n) g.out_fetched[m.arg] = true;
         store_unlock();
         return n;
     }
@@ -794,8 +808,12 @@ size_t mw_link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t c
             return reply_error(MW_LINK_ERR_BAD_KIND, "bad file kind", out, cap);
         store_lock();
         if (m.arg == MW_LINK_KIND_ALL) {
-            for (int i = 0; i < MW_LINK_FILE_KINDS; ++i) slot_clear(&g.outbox[i]);
+            for (int i = 0; i < MW_LINK_FILE_KINDS; ++i) {
+                if (g.outbox[i].data) g.out_fetched[i] = true;
+                slot_clear(&g.outbox[i]);
+            }
         } else {
+            if (g.outbox[m.arg].data) g.out_fetched[m.arg] = true;
             slot_clear(&g.outbox[m.arg]);
         }
         store_unlock();

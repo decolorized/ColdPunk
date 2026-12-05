@@ -635,6 +635,8 @@ static void slow_progress_cb(int permille, void* u) {
         permille < 1000) return;
     p->last = permille;
     mw_ui_progress(p->title, permille, NULL);
+    // 0.3.35: a running operation is not "no input": no autolock meanwhile.
+    mw_ui_activity_kick();
 }
 
 // Opens the progress page and routes the slow hash into it until
@@ -1626,6 +1628,9 @@ static void ops_progress(void* user, const char* stage, uint32_t done, uint32_t 
     }
     p->last = permille;
     mw_ui_progress(p->title, permille, stage);
+    // 0.3.35: signing and key image sync count as activity, so the autolock
+    // can no longer fire in the middle (it took the USB result away).
+    mw_ui_activity_kick();
 }
 
 // ===========================================================================
@@ -1859,6 +1864,11 @@ static void record_signed(const mw_tx_review_t* rv) {
     (void)ki_save();
 }
 
+// 0.3.35: the last signed set put in the USB outbox. If the device locks
+// before the PC GETs it, lock_device() would throw it away while the list
+// says "sent": wallet_home() takes it back and marks it not sent.
+static struct { bool armed; uint32_t first_seq, n; } s_usb_signed;
+
 // The signed set never left the device: its inputs are not pending.
 static void undo_signed(uint32_t first_seq, uint32_t n) {
     if (!first_seq) return;
@@ -1962,6 +1972,9 @@ static void handle_unsigned(const mw_account_keys_t* keys, uint8_t* file, size_t
             goto done;
         }
         MW_LOGI("file", "signed transaction set ready (%u bytes)", (unsigned)out_len);
+        s_usb_signed.armed = (sink == &s_link_sink) && first_seq != 0;
+        s_usb_signed.first_seq = first_seq;
+        s_usb_signed.n = n_txes;
         if (!(mw_wallet_store_opts() & MW_ACC_OPT_NO_BALANCE)) {
             mw_ui_progress(T(STR_SIGNING), 1000, TX(XSTR_SAVING));
             record_signed(rv);
@@ -2854,6 +2867,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
     bool reopen_pp = false, reopen_base = false;
     const wallet_entry_t* w = mw_wallet_get(id);
     memset(&s_open, 0, sizeof(s_open));
+    s_usb_signed.armed = false;                   // 0.3.35: only this wallet's
     s_open.open = true;
     s_open.id = id;
     s_open.variant = variant;
@@ -3022,6 +3036,18 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         }
         if (reopen_pp || reopen_base) break;
     }
+    // 0.3.35: locked before the PC took the signed set over USB: it never
+    // left the device, so its transactions are "not sent" (like the user's
+    // own cancel in the pending list) and the inputs are back.
+    if (lock_requested() && s_usb_signed.armed &&
+        mw_link_outbox_take_back(MW_FILE_KIND_SIGNED_TX)) {
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < s_usb_signed.n; ++i)
+            k += mw_ki_cache_pending_cancel(s_usb_signed.first_seq + i);
+        MW_LOGI("file", "locked before the PC took the signed set: %u input(s) back",
+                (unsigned)k);
+    }
+    s_usb_signed.armed = false;
     if (mw_ki_cache_dirty()) {
         mw_ui_progress(s_open.name, 1000, TX(XSTR_SAVING));
         const mw_err_t se = mw_ki_cache_save();

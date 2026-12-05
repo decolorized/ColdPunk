@@ -1149,7 +1149,47 @@ MW_TEST(test_info_crash_fields) {
     mw_link_deinit();
 }
 
+// 0.3.35: a signed set the host never fetched is taken back at an autolock;
+// one it GOT (or CLEARed) stays delivered.
+MW_TEST(test_outbox_take_back) {
+    static uint8_t req[MW_LINK_MAX_MSG], rsp[MW_LINK_MAX_MSG];
+    static uint8_t file[MW_LINK_MAX_PAYLOAD];
+    mw_link_msg_t m;
+    CHECK_EQ_INT(mw_link_init(), MW_OK);
+    mw_link_set_state(MW_LINK_STATE_WALLET, 0x1F);
+
+    // Empty slot: nothing to take back.
+    CHECK(!mw_link_outbox_take_back(MW_FILE_KIND_SIGNED_TX));
+
+    // Put, never fetched: taken back, the slot is empty.
+    fill_pattern(file, 700, 51);
+    CHECK_EQ_INT(mw_link_outbox_put(MW_FILE_KIND_SIGNED_TX, file, 700), MW_OK);
+    CHECK(mw_link_outbox_take_back(MW_FILE_KIND_SIGNED_TX));
+    CHECK(!mw_link_outbox_pending(MW_FILE_KIND_SIGNED_TX, NULL));
+
+    // Put, GOT by the host: delivered, not taken back, the file stays.
+    CHECK_EQ_INT(mw_link_outbox_put(MW_FILE_KIND_SIGNED_TX, file, 700), MW_OK);
+    roundtrip(MW_LINK_CMD_GET, MW_FILE_KIND_SIGNED_TX, NULL, 0, req, sizeof req, rsp, sizeof rsp, &m);
+    CHECK_EQ_INT(m.cmd, MW_LINK_RSP_FILE);
+    CHECK(!mw_link_outbox_take_back(MW_FILE_KIND_SIGNED_TX));
+    CHECK(mw_link_outbox_pending(MW_FILE_KIND_SIGNED_TX, NULL));
+
+    // A new put after the GET is unfetched again.
+    CHECK_EQ_INT(mw_link_outbox_put(MW_FILE_KIND_SIGNED_TX, file, 600), MW_OK);
+    CHECK(mw_link_outbox_take_back(MW_FILE_KIND_SIGNED_TX));
+
+    // A GET of another kind does not count.
+    CHECK_EQ_INT(mw_link_outbox_put(MW_FILE_KIND_SIGNED_TX, file, 600), MW_OK);
+    CHECK_EQ_INT(mw_link_outbox_put(MW_FILE_KIND_KEYIMAGES, file, 300), MW_OK);
+    roundtrip(MW_LINK_CMD_GET, MW_FILE_KIND_KEYIMAGES, NULL, 0, req, sizeof req, rsp, sizeof rsp, &m);
+    CHECK_EQ_INT(m.cmd, MW_LINK_RSP_FILE);
+    CHECK(mw_link_outbox_take_back(MW_FILE_KIND_SIGNED_TX));
+    mw_link_outbox_clear(MW_FILE_KIND_KEYIMAGES);
+    mw_link_deinit();
+}
+
 int main(void) {
+    RUN_TEST(test_outbox_take_back);
     RUN_TEST(test_cobs_vectors);
     RUN_TEST(test_cobs_long_runs);
     RUN_TEST(test_cobs_random_inplace);
