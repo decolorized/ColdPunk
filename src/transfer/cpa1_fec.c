@@ -7,7 +7,7 @@
 
 #include <string.h>
 
-#include "crypto/hash.h"
+#include "../crypto/hash.h"
 
 const cpa1_prof_t cpa1_data_prof[CPA1_N_DATA_PROF] = {
     {1, CPA1_R12, 4}, {1, CPA1_R12, 2}, {1, CPA1_R12, 1}, {2, CPA1_R12, 1},

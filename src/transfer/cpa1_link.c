@@ -11,11 +11,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "crypto/aead_chacha.h"
-#include "crypto/hash.h"
-#include "crypto/memzero.h"
-#include "crypto/random.h"
-#include "crypto/x25519.h"
+#include "../crypto/aead_chacha.h"
+#include "../crypto/hash.h"
+#include "../crypto/memzero.h"
+#include "../crypto/random.h"
+#include "../crypto/x25519.h"
 
 #define REC_HELLO     1
 #define REC_HELLO_R   2
