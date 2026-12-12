@@ -28,7 +28,7 @@ Usage:
     mwlink.py [...] put  [KIND|auto] FILE    raw PUT (default: auto)
     mwlink.py [...] get  KIND OUT [--keep]   saves the outbox file; clears it unless --keep
     mwlink.py [...] clear [KIND|all]
-    mwlink.py [...] request address|viewonly [--out DIR]
+    mwlink.py [...] request address|viewonly|pubkeys [--out DIR]
     mwlink.py [...] console                  print the device log until Ctrl-C
     mwlink.py [...] exchange [DIR]           watch DIR (default ./exchange next to this
                                              file): send new Feather files, save results
@@ -42,6 +42,15 @@ serial port when hidapi is missing or the board has no HID interface (USB Mode
 "Hardware CDC and JTAG"). `--serial PORT` without --hid still falls back to
 HID when that port cannot be opened.
 Dependencies: pyserial for serial, hidapi ("pip install hidapi") for HID.
+
+0.3.38: `--audio` runs the same commands over SOUND (CPA1, audio_transport.py,
+tools/docs/audio_link.md): open the wallet on the device, choose "Обмен
+звуком", put the device next to the PC speaker and microphone, then run
+`mwlink.py --audio info` (or any command). The program prints a 6-digit code;
+press "Совпадает" on the device when it shows the same code. `--audio-in` /
+`--audio-out` pick the sound devices (`mwlink.py --audio-list`), `--max-volume`
+the speaker limit in percent (default 70). Needs numpy scipy cryptography
+reedsolo sounddevice. Much slower than USB: a 20 KB file takes 15..60 s.
 
 If the device resets in the middle of a command (it says "read error" or the
 port vanishes), the tool waits up to 10 s for it to come back and prints why it
@@ -98,14 +107,15 @@ N_KINDS = len(KINDS)
 KIND_ALL = 0xFF
 KIND_AUTO = 0xFE
 
-REQ_ADDRESS, REQ_VIEWONLY = 1, 2
-REQ_NAMES = {"address": REQ_ADDRESS, "viewonly": REQ_VIEWONLY}
+REQ_ADDRESS, REQ_VIEWONLY, REQ_PUBKEYS = 1, 2, 3
+REQ_NAMES = {"address": REQ_ADDRESS, "viewonly": REQ_VIEWONLY, "pubkeys": REQ_PUBKEYS}
 
 STATE_NAMES = {0: "locked", 1: "menu", 2: "wallet open", 3: "busy"}
 STATE_LOCKED, STATE_MENU, STATE_WALLET, STATE_BUSY = 0, 1, 2, 3
 NETWORKS = {0: "mainnet", 1: "testnet", 2: "stagenet"}
 
 CAP_SERIAL, CAP_HID, CAP_MSC, CAP_AUTO_KIND, CAP_REQ = 1, 2, 4, 8, 16
+CAP_AUDIO, CAP_REQ_PUBKEYS = 32, 64          # 0.3.38: sound link, REQ 3 (public keys)
 
 # INFO bytes 92..97 (link.h, hal.h): why the device last restarted, and - only
 # while it is unlocked - what it was doing when it crashed.
@@ -513,12 +523,19 @@ def find_hid_path():
     return None
 
 
-def open_transport(kind="auto", port=None, timeout=10.0):
-    """kind: 'auto' | 'serial' | 'hid'.
+def open_transport(kind="auto", port=None, timeout=10.0, **audio):
+    """kind: 'auto' | 'serial' | 'hid' | 'audio'.
+
+    audio (0.3.38): the CPA1 sound link (audio_transport.py); it returns
+    only after the user confirmed the code on the device. Keyword arguments
+    go to AudioTransport (on_sas, on_status, max_volume_pct, input, output).
 
     auto: the port given is tried first, falling back to HID when it cannot
     be opened (held by another program); without a port the wallet's HID
     interface is preferred, then its serial port (found by VID/PID)."""
+    if kind == "audio":
+        from audio_transport import AudioTransport
+        return AudioTransport(timeout=timeout, **audio)
     if kind == "serial":
         return SerialTransport(port or find_serial_port() or _no_port(), timeout)
     if kind == "hid":
@@ -844,7 +861,8 @@ class Exchange:
             try:
                 import json
                 obj = json.loads(data.decode("utf-8"))
-                base = "viewonly" if "view_key" in obj else "address"
+                base = ("viewonly" if "view_key" in obj else
+                        "pubkeys" if "public_spend_key" in obj else "address")
             except Exception:
                 pass
             name = result_name(base, K_EXPORT, wallet=self.wallet_name)
@@ -956,7 +974,8 @@ def _print_boxes(st):
 def cmd_info(w, args):
     i = w.info()
     caps = [n for bit, n in ((CAP_SERIAL, "serial"), (CAP_HID, "hid"),
-                             (CAP_AUTO_KIND, "auto-kind"), (CAP_REQ, "requests"))
+                             (CAP_AUTO_KIND, "auto-kind"), (CAP_REQ, "requests"),
+                             (CAP_AUDIO, "sound"), (CAP_REQ_PUBKEYS, "public keys"))
             if i["caps"] & bit]
     print("firmware    %s" % i["fw"])
     print("board       %s" % i["board"])
@@ -1071,9 +1090,16 @@ def main(argv=None):
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--serial", metavar="PORT", help="COM port / tty of the CDC interface")
     g.add_argument("--hid", action="store_true", help="use the vendor HID interface")
+    g.add_argument("--audio", action="store_true",
+                   help="over sound (CPA1): 'Обмен звуком' must be open on the device")
+    g.add_argument("--audio-list", action="store_true", help="list the sound devices and exit")
+    ap.add_argument("--audio-in", metavar="DEV", help="microphone: sound device id or name")
+    ap.add_argument("--audio-out", metavar="DEV", help="speaker: sound device id or name")
+    ap.add_argument("--max-volume", type=int, default=70, metavar="PCT",
+                    help="sound: speaker limit, 10..100 %% (default 70)")
     ap.add_argument("--timeout", type=float, default=10.0, help="response timeout, seconds")
     ap.add_argument("--quiet", action="store_true", help="do not print device log lines")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd")
 
     p = sub.add_parser("ping"); p.add_argument("--count", type=int, default=3); p.add_argument("--size", type=int, default=32)
     p.set_defaults(fn=cmd_ping)
@@ -1090,11 +1116,31 @@ def main(argv=None):
     p = sub.add_parser("exchange"); p.add_argument("dir", nargs="?"); p.set_defaults(fn=cmd_exchange)
 
     args = ap.parse_args(argv)
-    kind = "hid" if args.hid else "auto"
+    if args.audio_list:
+        try:
+            from audio_transport import list_sound_devices
+            print(list_sound_devices())
+        except ImportError as e:
+            print("missing dependency: %s (pip install sounddevice numpy)" % e, file=sys.stderr)
+            return 2
+        return 0
+    if not args.cmd:
+        ap.error("a command is required")
+    kind = "hid" if args.hid else "audio" if args.audio else "auto"
+    extra = {}
+    if args.audio:
+        def dev(v):
+            return int(v) if v is not None and v.isdigit() else v
+        extra = dict(input=dev(args.audio_in), output=dev(args.audio_out),
+                     max_volume_pct=max(10, min(100, args.max_volume)),
+                     on_status=None if args.quiet else (lambda s: print("  " + s, file=sys.stderr)))
+        print("sound: listening for the device; 'Обмен звуком' must be open on it", file=sys.stderr)
     try:
-        t = open_transport(kind, args.serial, args.timeout)
+        t = open_transport(kind, args.serial, args.timeout, **extra)
     except ImportError as e:
-        print("missing dependency: %s (pip install pyserial hidapi)" % e, file=sys.stderr)
+        print("missing dependency: %s (pip install %s)" % (
+            e, "numpy scipy cryptography reedsolo sounddevice" if args.audio else "pyserial hidapi"),
+            file=sys.stderr)
         return 2
     except LinkError as e:
         print("error: %s" % e, file=sys.stderr)
@@ -1108,7 +1154,8 @@ def main(argv=None):
     except LinkDisconnected as e:
         print("error: %s" % e, file=sys.stderr)
         w.close()
-        report_after_reset(kind, args.serial, args.timeout)
+        if kind != "audio":
+            report_after_reset(kind, args.serial, args.timeout)
         return 1
     except (LinkError, OSError) as e:
         print("error: %s" % e, file=sys.stderr)

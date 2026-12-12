@@ -71,7 +71,7 @@ HISTORY_MAX  = 500
 
 SIDECAR_SUFFIX = ".json"
 
-TRANSPORT_LABELS = {"auto": "Авто", "serial": "Serial", "hid": "HID"}
+TRANSPORT_LABELS = {"auto": "Авто", "serial": "Serial", "hid": "HID", "audio": "Звук"}
 TRANSPORT_KEYS   = {v: k for k, v in TRANSPORT_LABELS.items()}
 
 DEFAULT_CONFIG = {
@@ -1137,7 +1137,7 @@ class App:
 
     def _on_transport_changed(self):
         kind = TRANSPORT_KEYS.get(self.transport_var.get(), "auto")
-        hid = (kind == "hid")
+        hid = (kind in ("hid", "audio"))
         state = "disabled" if hid else "normal"
         self.port_cb.configure(state=state)
         self.scan_btn.set_enabled(not hid)
@@ -1305,8 +1305,57 @@ class App:
         self._pull_config_from_ui()
         kind = self.cfg["transport"]
         port = self.port_var.get().strip() or None
+        if kind == "audio":
+            self._connect_audio()
+            return
         try:
             self.transport = mwlink.open_transport(kind, port, timeout=10.0)
+            self._connected()
+        except mwlink.LinkError as e:
+            self.log(f"❌ Не удалось открыть транспорт: {e}", "err")
+            messagebox.showerror("Ошибка подключения", str(e))
+            self._disconnect_device()
+
+    def _connect_audio(self):
+        """0.3.38: обмен звуком (CPA1). Соединение открывается только после
+        того, как пользователь сравнил код и нажал «Совпадает» на устройстве,
+        поэтому ждём в отдельном потоке."""
+        import threading
+        self.log("Звук: на устройстве должен быть открыт «Обмен звуком»; слушаю...", "ok")
+        self.connect_btn.set_enabled(False)
+
+        def on_sas(code):
+            self.root.after(0, lambda: self.log(
+                f"КОД: {code[:3]} {code[3:]} — сравните с экраном устройства и нажмите там «Совпадает»", "ok"))
+
+        def on_status(text):
+            self.root.after(0, lambda: self.log(f"звук: {text}"))
+
+        def job():
+            try:
+                t = mwlink.open_transport("audio", None, timeout=10.0, on_sas=on_sas, on_status=on_status)
+            except Exception as e:   # LinkError, ImportError (sounddevice / numpy ...)
+                err = e
+                def fail():
+                    self.connect_btn.set_enabled(True)
+                    self.log(f"❌ Звук: {err}", "err")
+                    messagebox.showerror("Ошибка подключения", str(err))
+                self.root.after(0, fail)
+                return
+            def ok():
+                self.connect_btn.set_enabled(True)
+                self.transport = t
+                try:
+                    self._connected()
+                except mwlink.LinkError as e:
+                    self.log(f"❌ Не удалось открыть транспорт: {e}", "err")
+                    self._disconnect_device()
+            self.root.after(0, ok)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _connected(self):
+        if True:
             self.log(f"Транспорт: {self.transport.describe()}", "ok")
             self.wallet = mwlink.Wallet(self.transport, on_log=self._device_log)
             self.exchange = mwlink.Exchange(self.wallet, EXCHANGE_DIR, watch=False)
@@ -1315,10 +1364,6 @@ class App:
             self.view_key_btn.set_enabled(True)
             self.address_btn.set_enabled(True)
             self.root.after(1500, self._do_ping)
-        except mwlink.LinkError as e:
-            self.log(f"❌ Не удалось открыть транспорт: {e}", "err")
-            messagebox.showerror("Ошибка подключения", str(e))
-            self._disconnect_device()
 
     def _do_ping(self):
         if self.wallet is None:

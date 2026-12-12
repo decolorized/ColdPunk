@@ -2160,6 +2160,8 @@ static void qr_exchange(const mw_account_keys_t* keys) {
 // the same confirmations (the view key only after "Да", §13.2).
 // While a message of 1 KiB or more moves, the page shows
 // "Принято / Отправлено X КБ из Y КБ" (§9.1).
+static bool handle_pending(const mw_account_keys_t* keys);   // below
+
 static unsigned au_kb(uint32_t b) { return (unsigned)((b + 1023u) / 1024u); }
 
 static void au_page(const char* text) {

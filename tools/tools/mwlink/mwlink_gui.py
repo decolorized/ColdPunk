@@ -43,7 +43,7 @@ from tkinter import ttk, filedialog, messagebox
 import mwlink
 from mwlink import (LinkError, LinkDisconnected, Wallet, Exchange, open_transport,
                     list_serial_ports, find_hid_path, find_serial_port, describe_reset,
-                    KINDS, LOG_LEVELS, STATE_NAMES, REQ_ADDRESS, REQ_VIEWONLY,
+                    KINDS, LOG_LEVELS, STATE_NAMES, REQ_ADDRESS, REQ_VIEWONLY, REQ_PUBKEYS,
                     RESET_CRASHES, default_exchange_dir)
 
 RECONNECT_S = 2.0
@@ -109,7 +109,16 @@ class Worker(threading.Thread):
             self.emit("conn", "connecting")
         t = None
         try:
-            t = open_transport(kind, port or None, timeout=10.0)
+            extra = {}
+            if kind == "audio":
+                # 0.3.38: over sound the link opens only after the user compared
+                # the code; until then this job waits (up to a few minutes).
+                self.log("sound: 'Обмен звуком' must be open on the device; listening...")
+                extra = dict(on_sas=lambda c: self.emit("error", "CODE %s %s - compare it with the "
+                                                        "device and press 'Совпадает' there"
+                                                        % (c[:3], c[3:])),
+                             on_status=lambda s: self.log(s))
+            t = open_transport(kind, port or None, timeout=10.0, **extra)
             w = Wallet(t, self.on_device_log)
             info = w.info()
             os.makedirs(os.path.join(self.folder, "sent"), exist_ok=True)
@@ -117,7 +126,9 @@ class Worker(threading.Thread):
         except ImportError as e:
             if t:
                 t.close()
-            self.emit("error", "Missing dependency: %s\n\npip install pyserial hidapi" % e)
+            self.emit("error", "Missing dependency: %s\n\npip install %s" % (
+                e, "numpy scipy cryptography reedsolo sounddevice" if kind == "audio"
+                else "pyserial hidapi"))
             self.emit("conn", "disconnected")
             return False
         except (LinkError, OSError) as e:
@@ -162,6 +173,10 @@ class Worker(threading.Thread):
 
     def _try_reconnect(self):
         kind, port = self._reconnect
+        if kind == "audio":                 # a new code would be needed: the user reconnects
+            self._reconnect = None
+            self.emit("conn", "disconnected")
+            return
         try:
             present = bool(find_hid_path() or find_serial_port() or
                            (port and any(p[0] == port for p in list_serial_ports())))
@@ -298,7 +313,7 @@ class App:
         conn.pack(fill="x", **pad)
         ttk.Label(conn, text="Transport:").grid(row=0, column=0, sticky="w", **pad)
         self.kind = tk.StringVar(value="auto")
-        ttk.Combobox(conn, textvariable=self.kind, values=["auto", "hid", "serial"],
+        ttk.Combobox(conn, textvariable=self.kind, values=["auto", "hid", "serial", "audio"],
                      width=8, state="readonly").grid(row=0, column=1, **pad)
         ttk.Label(conn, text="Port:").grid(row=0, column=2, sticky="w", **pad)
         # Empty = find the device by VID/PID. A port is used only when the
@@ -341,6 +356,10 @@ class App:
         self.btn_req_view = ttk.Button(ex, text="Request view-only wallet data", state="disabled",
                                        command=lambda: self._request(REQ_VIEWONLY))
         self.btn_req_view.grid(row=2, column=3, columnspan=2, sticky="we", **pad)
+        # 0.3.38: REQ 3, public spend / view keys (nothing secret).
+        self.btn_req_pub = ttk.Button(ex, text="Request public keys", state="disabled",
+                                      command=lambda: self._request(REQ_PUBKEYS))
+        self.btn_req_pub.grid(row=2, column=5, sticky="we", **pad)
         self.lbl_hint = ttk.Label(ex, text="connect the device first", foreground="#b36b00")
         self.lbl_hint.grid(row=3, column=0, columnspan=6, sticky="w", **pad)
 
@@ -514,7 +533,7 @@ class App:
         self.btn_connect.configure(state="disabled" if busy else "normal")
         self.btn_disconnect.configure(state="normal" if busy else "disabled")
         on = "normal" if state == "connected" else "disabled"
-        for b in (self.btn_send, self.btn_req_addr, self.btn_req_view):
+        for b in (self.btn_send, self.btn_req_addr, self.btn_req_view, self.btn_req_pub):
             b.configure(state=on)
         if state != "connected":
             self.dev_state = None
