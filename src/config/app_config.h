@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.38"
+#define MW_FIRMWARE_VERSION      "0.3.39"
 // 2026-12-01 (rollback_once.md): the format of what the firmware stores
 // (password record, directories, wallet and key image files, settings).
 // Raised whenever an older firmware could no longer read the files of a
@@ -145,6 +145,12 @@
 //                  tools/docs/audio_link.md), on boards whose header has
 //                  HAS_AUDIO 1 (ES3C28P). Started only from the wallet menu
 //                  item "Обмен звуком".
+//   MW_USE_BLE     0.3.39: the Bluetooth LE link CPB1 (tools/docs/ble_link.md),
+//                  OFF by default (owner 2026-12-12: a radio is a new attack
+//                  surface for a cold wallet). With 0 no NimBLE / controller
+//                  code is linked. With 1 the radio is on only while the
+//                  wallet menu item "Обмен по Bluetooth" is open, on boards
+//                  whose header does not set HAS_BLE 0.
 //
 // With MW_USE_SERIAL 0 (the default) and "USB CDC On Boot: Disabled" no COM
 // port appears at all; UART0 carries the text log.
@@ -173,12 +179,25 @@
 #ifndef MW_USE_AUDIO
 #define MW_USE_AUDIO  1
 #endif
+#ifndef MW_USE_BLE
+#define MW_USE_BLE    0
+#endif
+// ble_link.md §4.4: visible for 120 s without a connection.
+#ifndef MW_BLE_ADV_S
+#define MW_BLE_ADV_S  120
+#endif
+// §2.2: the controller needs internal RAM; refuse to start below this.
+#ifndef MW_BLE_MIN_FREE_INTERNAL
+#define MW_BLE_MIN_FREE_INTERNAL (96u * 1024u)
+#endif
 // §8.3: upper limit of the device speaker, % of full scale (70 % = -9 dBFS RMS).
 #ifndef MW_AUDIO_MAX_VOL_PCT
 #define MW_AUDIO_MAX_VOL_PCT  70
 #endif
 
-// TZ 8.4: no networking is ever compiled in.
+// TZ 8.4: no networking is ever compiled in. (0.3.39: the BLE link of
+// MW_USE_BLE is the owner's explicit, opt-in exception, built only with
+// LINKS=...,ble; Wi-Fi and Classic Bluetooth stay out.)
 #if defined(MW_ENABLE_WIFI) || defined(MW_ENABLE_BT)
 #error "Air-gapped build: Wi-Fi/BT must not be enabled"
 #endif

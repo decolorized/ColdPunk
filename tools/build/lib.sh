@@ -45,6 +45,8 @@ cp_no_antirollback() {
 # 0.3.38: audio = the sound exchange (speaker + microphone, boards with a
 # codec only). A coldpunk.conf with the old default hid,sd,camera (written
 # before audio existed) is read as the new default.
+# 0.3.39: ble = the Bluetooth LE exchange (ble_link.md), never in the default
+# (owner 2026-12-12: a radio on a cold wallet only when asked for).
 # The old kind "hid" alone is the links
 # list "hid" now.
 CP_LINKS_DEFAULT=hid,sd,camera,audio
@@ -58,10 +60,10 @@ cp_links_norm() {
     done
     l=$m
     for x in $(printf '%s' "$l" | tr ',' ' '); do
-        case "$x" in serial|hid|sd|camera|audio) ;; *) return 1 ;; esac
+        case "$x" in serial|hid|sd|camera|audio|ble) ;; *) return 1 ;; esac
     done
     o=
-    for x in serial hid sd camera audio; do
+    for x in serial hid sd camera audio ble; do
         case ",$l," in *",$x,"*) o="${o:+$o,}$x" ;; esac
     done
     printf '%s' "$o"
@@ -82,7 +84,7 @@ cp_init() {
             16|8ab|8|4ab|4) LAYOUT=$a ;;
             logo=auto|logo=raw|logo=lz4|logo=svg|logo=none) LOGO=${a#logo=} ;;
             *) n=$(cp_links_norm "$a") && [ -n "$n" ] ||
-                   die "unknown argument '$a' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera,audio, logo=auto|raw|lz4|svg|none)"
+                   die "unknown argument '$a' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera,audio,ble, logo=auto|raw|lz4|svg|none)"
                la="${la:+$la,}$n" ;;
         esac
     done
@@ -198,7 +200,7 @@ cp_links() {
         echo "// coldpunk.conf (configure) or the build arguments. Not in git."
         echo "// See src/config/app_config.h."
         if [ "$LINKS" != "$CP_LINKS_DEFAULT" ]; then
-            for x in serial hid sd camera audio; do
+            for x in serial hid sd camera audio ble; do
                 X=$(printf '%s' "$x" | tr a-z A-Z); v=0
                 case ",$LINKS," in *",$x,"*) v=1 ;; esac
                 echo "#define MW_USE_$X $v"

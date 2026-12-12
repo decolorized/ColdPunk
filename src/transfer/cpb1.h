@@ -1,0 +1,161 @@
+// ============================================================================
+// CPB1 - the Bluetooth LE link, device side (0.3.39).
+//
+// Normative description: tools/docs/ble_link.md (v1.2). Python reference and
+// tests: tools/ble_link/. This part has no platform code and is compiled
+// into the host tests (tools/test/test_ble.c):
+//
+//   frames   DATA / CREDIT / CLOSE (§6), seq check, credits counted per
+//            frame (§6.3), W0 before the first CREDIT
+//   records  type u8 | len u32 | body (§7.1), type and length checked from
+//            the header before a byte of the body is stored (§12.3)
+//   session  HELLO / HELLO_R / REVEAL, X25519 with commit, 6-digit code,
+//            HKDF-SHA256, ChaCha20-Poly1305 with strict counters (§8)
+//   protocol 3 inside SEALED{LINK}, LOG events levels 0/1 (§9.6)
+//   progress "X KB of Y KB" (§7.2), timeouts T_HELLO / T_REVEAL / T_SAS /
+//            T_IDLE (§11.3)
+//
+// The radio (NimBLE: advertising, GATT, address, power) lives in
+// hal/ble_nimble.cpp and calls this endpoint from its own task.
+//
+// SPDX-License-Identifier: MIT
+// ============================================================================
+#ifndef MW_CPB1_H
+#define MW_CPB1_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// ---------------------------------------------------------------- constants
+#define CPB1_W0              4096u        // credit before the first CREDIT
+#define CPB1_MAX_BODY        300000u
+#define CPB1_MTU_PREF        247u
+#define CPB1_RX_WINDOW       32768u       // what the device grants the PC (PSRAM)
+#define CPB1_T_HELLO_MS      10000u
+#define CPB1_T_REVEAL_MS     10000u
+#define CPB1_T_SAS_MS        120000u
+#define CPB1_T_IDLE_MS       600000u
+#define CPB1_PROGRESS_MIN    1024u
+#define CPB1_NAME_MAX        24           // device name in HELLO_R / ADV
+#define CPB1_PROG_MAX        32           // program name bytes in HELLO
+#define CPB1_PEER_SHOWN      (CPB1_PROG_MAX * 2 + 1)
+#define CPB1_INFO_MAX        (12 + CPB1_NAME_MAX)
+
+// GATT UUIDs, 128 bit, little-endian byte order as NimBLE wants them.
+// Service ac44b99c-f74b-4a07-8bda-81662550edd8; RX ..edd9, TX ..edda, INFO ..eddb.
+#define CPB1_UUID128_BASE \
+    0xd8, 0xed, 0x50, 0x25, 0x66, 0x81, 0xda, 0x8b, 0x07, 0x4a, 0x4b, 0xf7, 0x9c, 0xb9, 0x44, 0xac
+extern const uint8_t cpb1_uuid_svc[16];
+extern const uint8_t cpb1_uuid_rx[16];
+extern const uint8_t cpb1_uuid_tx[16];
+extern const uint8_t cpb1_uuid_info[16];
+
+// frame types
+#define CPB1_F_DATA    0x01
+#define CPB1_F_CREDIT  0x02
+#define CPB1_F_CLOSE   0x03
+
+// record types
+#define CPB1_R_HELLO   0x01
+#define CPB1_R_HELLO_R 0x02
+#define CPB1_R_REVEAL  0x03
+#define CPB1_R_ABORT   0x04
+#define CPB1_R_SEALED  0x10
+
+// ABORT / CLOSE reasons (§8.2)
+#define CPB1_E_COMMIT   1
+#define CPB1_E_USER     2
+#define CPB1_E_VERSION  3
+#define CPB1_E_SCREEN   4
+#define CPB1_E_TIMEOUT  5
+#define CPB1_E_CRYPTO   6
+#define CPB1_E_FORMAT   7
+#define CPB1_E_NAME     8
+
+// ---------------------------------------------------------------- helpers
+// "ColdPunk XXXX-XXXX" / "ColdPunk XXXX" / "ColdPunk ?XXXX" (§4.2).
+bool   cpb1_name_valid(const char* name);
+// Advertising data (flags + Complete Local Name) and scan response (128-bit
+// service UUID), §4.3. Return the length, 0 when the name does not fit.
+size_t cpb1_adv_data(const char* name, uint8_t out[31]);
+size_t cpb1_scan_rsp(uint8_t out[31]);
+// Value of the INFO characteristic (§5.3).
+size_t cpb1_info_value(const char* name, bool busy, uint8_t* out, size_t cap);
+// The program name of HELLO (§8.2): valid UTF-8, none of the forbidden
+// control / invisible code points. `shown` (may be NULL) gets the name for
+// the screen: ASCII and Cyrillic kept, every other character as '?'.
+bool   cpb1_prog_name_check(const uint8_t* s, size_t n, char* shown, size_t cap);
+
+// ---------------------------------------------------------------- device endpoint
+typedef struct {
+    // Protocol-3 dispatcher (mw_link_handle): one message in, the reply out.
+    size_t (*handle)(const uint8_t* msg, size_t len, uint8_t* out, size_t cap);
+    // Next log line for the PC (levels 0/1 only go out, §9.6).
+    bool   (*log_pop)(uint8_t* level, char* line, size_t cap);
+    // Random bytes for sk_dev / nonce_dev (NULL: mw_random_bytes).
+    void   (*random)(void* out, size_t n);
+    void*  (*alloc)(size_t n);            // NULL: malloc
+    void   (*free)(void* p);
+} cpb1_port_t;
+
+typedef enum {
+    CPB1_S_IDLE = 0,      // no connection
+    CPB1_S_CONNECTED,     // waiting for HELLO (T_HELLO)
+    CPB1_S_HELLO,         // HELLO_R queued, waiting for REVEAL (T_REVEAL)
+    CPB1_S_SAS,           // keys derived: show the code, wait for the user (T_SAS)
+    CPB1_S_READY,         // code confirmed, protocol 3 runs
+    CPB1_S_ENDED          // session over: the link must be dropped
+} cpb1_state_t;
+
+typedef struct {
+    cpb1_state_t state;
+    bool     subscribed;
+    bool     confirmed;          // this connection reached READY
+    uint8_t  end_reason;         // CPB1_E_* (0 = closed normally)
+    bool     end_by_peer;        // the PC sent ABORT / CLOSE
+    char     sas[8];             // "123456" while CPB1_S_SAS
+    char     peer_name[CPB1_PEER_SHOWN];
+    bool     rx_prog;  uint32_t rx_done, rx_total;    // §7.2, bytes
+    bool     tx_prog;  uint32_t tx_done, tx_total;
+    uint32_t last_rx_ms;         // last whole record from the PC
+} cpb1_status_t;
+
+typedef struct cpb1_dev cpb1_dev_t;
+
+// Allocates the endpoint with its record buffers (about 610 KB, PSRAM on the
+// device). rx_window: the credit window granted to the PC (>= W0).
+cpb1_dev_t* cpb1_dev_create(const cpb1_port_t* port, uint32_t rx_window);
+void        cpb1_dev_destroy(cpb1_dev_t* d);     // wipes keys and buffers
+// The name of HELLO_R (as advertised) and the ID of CONFIRMED ("XXXX-XXXX",
+// or "" without an eFuse key). Only between connections.
+bool        cpb1_dev_set_identity(cpb1_dev_t* d, const char* name, const char* id);
+// A PC connected / the link is gone. Every connection is a new session.
+void        cpb1_dev_connect(cpb1_dev_t* d, uint16_t mtu, uint32_t now_ms);
+void        cpb1_dev_disconnect(cpb1_dev_t* d);
+void        cpb1_dev_set_mtu(cpb1_dev_t* d, uint16_t mtu);
+void        cpb1_dev_subscribe(cpb1_dev_t* d, bool on);
+// One write to RX = one frame.
+void        cpb1_dev_on_frame(cpb1_dev_t* d, const uint8_t* f, size_t n, uint32_t now_ms);
+// The next notification for TX (CREDIT, DATA or CLOSE), 0 = nothing now.
+// `cap` >= MTU - 3.
+size_t      cpb1_dev_next_frame(cpb1_dev_t* d, uint8_t* out, size_t cap);
+// The session is over and everything that could be sent was handed out:
+// terminate the connection now.
+bool        cpb1_dev_drop_wanted(const cpb1_dev_t* d);
+void        cpb1_dev_tick(cpb1_dev_t* d, uint32_t now_ms);
+// The user's answer on the code screen.
+void        cpb1_dev_user_answer(cpb1_dev_t* d, bool match);
+// "Отключить" / the screen closes / lock: SEALED{CLOSE(reason)} when
+// confirmed, ABORT(reason) before, then drop.
+void        cpb1_dev_close(cpb1_dev_t* d, uint8_t reason);
+void        cpb1_dev_status(const cpb1_dev_t* d, cpb1_status_t* st);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

@@ -8,7 +8,7 @@ rem
 rem   build.bat            release build (sketch.yaml profile "coldpunk")
 rem   build.bat debug      core log at Info level ("coldpunk-debug")
 rem   build.bat hid,sd     the wallet's links with the PC (2026-11-28): any of
-rem                        serial, hid, sd, camera, audio; default hid,sd,camera,audio (no serial)
+rem                        serial, hid, sd, camera, audio, ble; default hid,sd,camera,audio (no serial, no ble)
 rem   build.bat logo=lz4   the Monero logo (2026-11-30): auto (default: the
 rem                        uncompressed sticker if the slot has room, else lz4, else svg),
 rem                        raw, lz4, svg or none; also LOGO= in coldpunk.conf

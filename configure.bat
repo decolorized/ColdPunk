@@ -38,7 +38,8 @@ rem LINKS   (2026-11-28) the wallet's links with the PC, each on or off:
 rem         serial (mwlink over a USB COM port), hid (USB HID,
 rem         MoneroPunkSigner), sd (files on the microSD card), camera
 rem         (animated QR scanned with the camera; the address / view key QR
-rem         codes stay), audio (0.3.38, sound exchange, boards with a codec).
+rem         codes stay), audio (0.3.38, sound exchange, boards with a codec),
+rem         ble (0.3.39, Bluetooth LE exchange, off by default).
 rem         A list like hid,sd,camera,audio
 rem         (the default: all but serial). The old KIND=hid is release with
 rem         the default links.

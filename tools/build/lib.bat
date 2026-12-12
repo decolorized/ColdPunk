@@ -18,7 +18,7 @@ rem ROOT (the caller's folder), TC, TD (short drive letter), PROFILE, SUFFIX,
 rem LINKS, the flash layout (LAYOUT, FLASH_MB, AB, PT_CSV; 2026-11,
 rem docs\flash_layouts.md). Any order, any left out (coldpunk.conf, then the
 rem defaults): "build.bat 8ab" is "build.bat release 8ab hid,sd,camera,audio". LINKS
-rem (2026-11-28): serial, hid, sd, camera, audio (0.3.38) (tools\build\links.ps1).
+rem (2026-11-28): serial, hid, sd, camera, audio (0.3.38), ble (0.3.39, off by default) (tools\build\links.ps1).
 :init
 set "SCRIPT=%~1"
 set "CLI_VERSION=1.5.1"

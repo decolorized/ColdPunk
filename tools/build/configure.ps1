@@ -44,7 +44,7 @@ function Layout-Out([string]$v) {
 
 # 2026-11-28: the wallet's links with the PC (lib.sh cp_links_norm).
 $LinksDefault = 'hid,sd,camera,audio'
-$LinkNames = @('serial', 'hid', 'sd', 'camera', 'audio')
+$LinkNames = @('serial', 'hid', 'sd', 'camera', 'audio', 'ble')
 function Links-Norm([string]$l) {
     $p = @($l.ToLower() -split '[,+ ]' | Where-Object { $_ -ne '' } | ForEach-Object { if ($_ -eq 'qr') { 'camera' } else { $_ } })
     foreach ($x in $p) { if ($LinkNames -notcontains $x) { return $null } }
@@ -140,7 +140,7 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     $links = $LinksDefault
     if ($ln.Trim(', ')) {
         $links = Links-Norm $ln
-        if (-not $links) { Fail "unknown links '$ln' (a list of serial, hid, sd, camera, audio; e.g. hid,sd,camera,audio)" }
+        if (-not $links) { Fail "unknown links '$ln' (a list of serial, hid, sd, camera, audio, ble; e.g. hid,sd,camera,audio)" }
     }
     $umax = Users-Max $l
     if (-not $u) { $u = "$umax" }
@@ -161,12 +161,18 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
                '# uncommented #define of board_config.h; BOARD here is for reference.',
                "BOARD=$b", "LAYOUT=$l", "TYPE=$t", "KIND=$k", "USERS=$un", "LINKS=$links",
                '# 0.3.38: LINKS above already had the audio choice (y/n)', 'AUDIO_ASKED=1',
+               '# 0.3.39: LINKS above already had the Bluetooth choice (y/n, default n)', 'BLE_ASKED=1',
                '# Monero logo: auto (raw sticker if the slot has room, else lz4, else svg), raw, lz4, svg, none',
                "LOGO=$logo")
     [IO.File]::WriteAllText($Conf, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
     Write-Host ''
     Write-Host "Saved: board $b, layout $(Layout-Out $l) (build scripts: $l), type $t, build $k, links $links."
     Board-LinksNote $b $links
+    if ((($links -split ',') -contains 'ble') -and $l -eq '4ab') {
+        Write-Host "WARNING: 'ble' adds about 150-250 KB to the firmware; the 4 MB two-slot layout"
+        Write-Host '         may have no room for it. If the build says the slot is too small,'
+        Write-Host '         configure again without ble.'
+    }
     if ($l -in @('8', '4')) {
         Write-Host "WARNING: UNSAFE - ONE OTA (firmware) slot ($(Layout-Out $l)): an update from the SD card"
         Write-Host '         is possible only at your own risk - it overwrites the running firmware,'
@@ -203,7 +209,7 @@ function Board-LinksNote([string]$b, [string]$links) {
     $au = $t -match '(?m)^#define\s+HAS_AUDIO\s+1'
     $on = $links -split ','
     $q = ($links -eq $LinksDefault)
-    $use = ($on -contains 'serial') -or ($on -contains 'hid')
+    $use = ($on -contains 'serial') -or ($on -contains 'hid') -or ($on -contains 'ble')
     if ($on -contains 'sd') { if ($sd) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no microSD slot: 'sd' does nothing there." } }
     if ($on -contains 'camera') { if ($cam) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no camera: 'camera' does nothing there." } }
     if ($on -contains 'audio') { if ($au) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no audio codec: 'audio' does nothing there." } }
@@ -475,6 +481,9 @@ Write-Host '   hid      USB HID, for MoneroPunkSigner (no COM port)'
 Write-Host '   sd       files on the microSD card'
 Write-Host '   camera   animated QR with the camera (Feather offline signing)'
 Write-Host '   audio    sound exchange, speaker + microphone (boards with a codec)'
+Write-Host '   ble      Bluetooth LE: exchange with the PC without a cable and without'
+Write-Host '            pairing (6-digit code on both screens). A radio: off unless you'
+Write-Host '            want it.'
 $cur = if ($c.LINKS) { $c.LINKS } else { $LinksDefault }
 $on = @()
 foreach ($x in $LinkNames) {

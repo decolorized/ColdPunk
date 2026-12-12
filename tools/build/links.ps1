@@ -7,7 +7,7 @@
 #   -Action write  src\config\links_config.h for -Links, as cp_links of
 #                  lib.sh: the MW_USE_* of app_config.h; the default
 #                  (hid,sd,camera,audio) writes nothing. Rewritten only on a change.
-# Links: serial, hid, sd, camera ("qr": the old name), audio (0.3.38), as one list (hid,sd or hid+sd; cmd splits the
+# Links: serial, hid, sd, camera ("qr": the old name), audio (0.3.38), ble (0.3.39, never in the default), as one list (hid,sd or hid+sd; cmd splits the
 # commas, so they also come as separate words). The old kind "hid" alone is
 # the links list "hid" now; KIND=hid in coldpunk.conf is release.
 [CmdletBinding(PositionalBinding = $false)]
@@ -19,7 +19,7 @@ $Default = 'hid,sd,camera,audio'
 # 0.3.38: coldpunk.conf written before audio existed (no AUDIO_ASKED=1) with
 # the old default means the default, which now includes audio.
 $OldDefault = 'hid,sd,camera'
-$Names = @('serial', 'hid', 'sd', 'camera', 'audio')
+$Names = @('serial', 'hid', 'sd', 'camera', 'audio', 'ble')
 
 # A list with , or + -> the known names in a fixed order; $null for an unknown one.
 function Norm([string]$l) {
@@ -67,7 +67,7 @@ foreach ($a in @($Rest)) {
   if (@('16', '8ab', '8', '4ab', '4') -contains $s.ToLower()) { $layout = $s.ToLower(); continue }
   $n = Norm $s
   if (-not $n) {
-    Write-Output "ERR=unknown argument '$s' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera,audio, logo=auto|raw|lz4|svg|none)"
+    Write-Output "ERR=unknown argument '$s' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera,audio,ble, logo=auto|raw|lz4|svg|none)"
     exit 0
   }
   $la += $n

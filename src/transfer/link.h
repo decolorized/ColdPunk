@@ -178,6 +178,7 @@ enum {
 #define MW_LINK_CAP_REQ         (1u << 4)
 #define MW_LINK_CAP_AUDIO       (1u << 5)   // the sound link (CPA1) is available
 #define MW_LINK_CAP_REQ_PUBKEYS (1u << 6)   // REQ 3 is understood
+#define MW_LINK_CAP_BLE         (1u << 7)   // 0.3.39: the Bluetooth LE link (CPB1) is on
 
 // INFO response payload, fixed layout (128 bytes):
 //     0   u8   protocol version
@@ -216,7 +217,8 @@ enum {
 typedef enum {
     MW_LINK_TRANSPORT_SERIAL = 0,
     MW_LINK_TRANSPORT_HID    = 1,
-    MW_LINK_TRANSPORT_AUDIO  = 2      // CPA1, tools/docs/audio_link.md (no framing here)
+    MW_LINK_TRANSPORT_AUDIO  = 2,     // CPA1, tools/docs/audio_link.md (no framing here)
+    MW_LINK_TRANSPORT_BLE    = 3      // CPB1, tools/docs/ble_link.md (no framing here)
 } mw_link_transport_t;
 
 // ---------------------------------------------------------------------------
@@ -338,6 +340,13 @@ bool     mw_link_inited(void);
 // 0.3.38: the sound link announces itself in INFO.caps (bit 5) while its
 // screen is open. Independent of the USB caps of mw_link_set_up().
 void     mw_link_set_audio(bool on);
+// 0.3.39: the Bluetooth LE link announces itself in INFO.caps (bit 7) while
+// its screen is open. While a BLE session is confirmed (`session`), the USB
+// link (mw_link_handle) answers PUT / GET / CLEAR / REQ with ERROR 10 busy;
+// PING, INFO and STATUS still work (ble_link.md §2.3). The BLE link itself
+// calls mw_link_handle_ble().
+void     mw_link_set_ble(bool on, bool session);
+size_t   mw_link_handle_ble(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap);
 void     mw_link_deinit(void);               // frees everything
 void     mw_link_set_port(const mw_link_port_t* port);
 void     mw_link_set_info_provider(mw_link_info_fn fn, void* ctx);

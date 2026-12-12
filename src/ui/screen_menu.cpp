@@ -36,6 +36,7 @@ typedef struct {
     mw_page_t     page;
     const mw_menu_t* m;
     lv_timer_t*   timer;
+    lv_obj_t*     subtitle;      // 0.3.39: label refreshed by m->live
     bool          done;
 } menu_ctx_t;
 
@@ -68,6 +69,14 @@ static void wake_timer_cb(lv_timer_t* t) {
     if (s_menu.m->wake && mw_ui_wake_seq() != s_menu.m->wake_seq) {
         MW_LOGD("menu", "wake");
         menu_finish(MW_MENU_WAKE);
+        return;
+    }
+    if (s_menu.m->live && s_menu.subtitle) {
+        char buf[512];
+        buf[0] = 0;
+        s_menu.m->live(buf, sizeof buf, s_menu.m->live_ctx);
+        if (buf[0] && strcmp(buf, lv_label_get_text(s_menu.subtitle)) != 0)
+            lv_label_set_text(s_menu.subtitle, buf);
     }
 }
 
@@ -82,7 +91,7 @@ static void menu_build(void* arg) {
     mw_ui_modal_set_cancel(cancel_now);
 
     if (m->subtitle && m->subtitle[0]) {
-        mw_ui_label(c->page.body, m->subtitle, mw_style_dim());
+        c->subtitle = mw_ui_label(c->page.body, m->subtitle, mw_style_dim());
     }
 
     lv_obj_t* list = mw_ui_list(c->page.body);
@@ -132,7 +141,7 @@ static void menu_build(void* arg) {
     // The row the user came back from: highlighted and in view.
     if (focus_row) mw_ui_focus_show(focus_row);
 
-    c->timer = m->wake ? lv_timer_create(wake_timer_cb, 120, NULL) : NULL;
+    c->timer = (m->wake || m->live) ? lv_timer_create(wake_timer_cb, 120, NULL) : NULL;
 }
 
 int mw_ui_menu_run(const mw_menu_t* m) {

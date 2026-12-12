@@ -43,6 +43,12 @@ typedef struct {
     // 0.3.38: "Макс. громкость" of the sound exchange, percent 10..100
     // (blob byte 43; 0 = MW_AUDIO_MAX_VOL_PCT, the default, 70 %).
     uint8_t         audio_vol;
+    // 0.3.39: Bluetooth options (ble_link.md §14.4): bits 0-1 power
+    // (0 normal, 1 low, 2 high, 3 normal), bit 2 name without the device ID.
+    // Stored in bits 1..3 of the options byte 40 (the 44-byte blob has no
+    // free byte; older firmware reads only bit 0 there, so a rollback keeps
+    // every other setting and just forgets these).
+    uint8_t         ble_opts;
     uint8_t         version;
 } mw_settings_t;
 

@@ -212,9 +212,19 @@
 #undef  HAS_AUDIO
 #define HAS_AUDIO 0
 #endif
+// 0.3.39: the Bluetooth LE link only when the build wants it (MW_USE_BLE,
+// off by default); every ESP32-S3 has the radio, a board may say HAS_BLE 0
+// (e.g. a metal case). Record buffers live in PSRAM, as for the sound link.
+#ifndef HAS_BLE
+#define HAS_BLE 1
+#endif
+#if !MW_USE_BLE || !HAS_PSRAM
+#undef  HAS_BLE
+#define HAS_BLE 0
+#endif
 // A wallet that cannot exchange files with the PC is of no use.
-#if !MW_USE_SERIAL && !MW_USE_HID && !HAS_SD && !(defined(HAS_CAMERA) && HAS_CAMERA) && !HAS_AUDIO
-#error "No exchange interface: enable MW_USE_SERIAL, MW_USE_HID, MW_USE_SD (on a board with HAS_SD), MW_USE_CAMERA (with HAS_CAMERA) or MW_USE_AUDIO (with HAS_AUDIO)"
+#if !MW_USE_SERIAL && !MW_USE_HID && !HAS_SD && !(defined(HAS_CAMERA) && HAS_CAMERA) && !HAS_AUDIO && !HAS_BLE
+#error "No exchange interface: enable MW_USE_SERIAL, MW_USE_HID, MW_USE_SD (on a board with HAS_SD), MW_USE_CAMERA (with HAS_CAMERA), MW_USE_AUDIO (with HAS_AUDIO) or MW_USE_BLE"
 #endif
 #ifndef SD_CS
 #define SD_CS -1

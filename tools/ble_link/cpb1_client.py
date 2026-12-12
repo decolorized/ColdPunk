@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+# ColdPunk BLE link "CPB1" - reference CLIENT core (the PC side), asyncio.
+# Normative together with ble_client.md / ble_link.md. Radio-agnostic: a
+# GATT adapter (bleak below, or WinRT / Android / Web Bluetooth) gives it
+#   await link.write(frame: bytes)       one Write Without Response to RX
+#   link.on_notify = callback(bytes)     every TX notification, in order
+#   link.mtu                             negotiated ATT MTU (23..517)
+#   await link.disconnect()
+# Needs: cryptography (and bleak only for BleakLink).
+import asyncio, hmac, os, secrets, struct
+from cpb1_ref import *
+
+class Cpb1Error(Exception):
+    def __init__(s, code, text): super().__init__(text); s.code = code
+
+# error codes of the client (what the UI shows, ble_client.md §8)
+E_TRANSPORT, E_ABORT, E_WRONG_DEVICE, E_REJECTED, E_CRYPTO, E_TIMEOUT, E_CLOSED, E_CODE, E_CANCELLED = range(1, 10)
+
+class Cpb1Client:
+    T_HELLO_R = 10.0          # HELLO -> HELLO_R
+    T_SAS     = 125.0         # REVEAL -> CONFIRMED and the code typed (device waits 120 s)
+    CODE_TRIES = 3            # typos allowed when the code is typed on the PC
+    T_REPLY   = 30.0          # protocol 3 request -> reply (PUT of 256 KiB on BT 4.0 fits)
+    RX_WINDOW = MAX_BODY + 64
+
+    def __init__(s, link, chosen_name, program="mwpc 1.0", ask_code=None, on_code=None,
+                 on_progress=None, on_log=None):
+        # ask_code(try_no) -> awaitable str (6 digits typed from the DEVICE screen) or None = cancel.
+        #   The PC never shows its own code before it was typed right (ble_link.md §8.1).
+        # on_code(event): "ok" after a right code, "wrong" after a wrong one.
+        s.link, s.chosen, s.program = link, chosen_name, program.encode()[:32].decode("utf-8", "ignore")
+        s.ask_code, s.on_code, s.on_progress, s.on_log = ask_code, on_code, on_progress, on_log
+        s.tx_seq = 0; s.rx_seq = 0
+        s.sent = 0; s.peer_limit = W0; s.peer_consumed = 0
+        s.rx_buf = bytearray(); s.rx_consumed = 0; s.rx_limit = s.RX_WINDOW
+        s.records = asyncio.Queue(); s.credit_evt = asyncio.Event()
+        s.ctr_tx = s.ctr_rx = 0; s.k_pd = s.k_dp = None; s.link_id = 0
+        s.device_id = None; s.failed = None; s.cur_in = None
+        link.on_notify = s._on_frame
+
+    # ---------------------------------------------------------- transport
+    def _fail(s, code, text):
+        if not s.failed:
+            s.failed = Cpb1Error(code, text); s.records.put_nowait(None); s.credit_evt.set()
+
+    def _on_frame(s, f):
+        try:
+            if not f: raise ValueError("empty frame")
+            t = f[0]
+            if t == F_DATA:
+                if len(f) < 4: raise ValueError("short DATA")
+                if struct.unpack("<H", f[1:3])[0] != s.rx_seq: raise ValueError("seq")
+                s.rx_seq = (s.rx_seq + 1) & 0xFFFF
+                if s.rx_consumed + len(s.rx_buf) + len(f) - 3 > s.rx_limit:
+                    raise ValueError("device broke our credit")
+                s.rx_buf += f[3:]; s._parse()
+                if s.rx_consumed + s.RX_WINDOW - s.rx_limit >= s.RX_WINDOW // 2:
+                    s.rx_limit = s.rx_consumed + s.RX_WINDOW      # re-grant (never goes back)
+                    asyncio.ensure_future(s.link.write(frame_credit(s.rx_consumed, s.RX_WINDOW)))
+            elif t == F_CREDIT:
+                if len(f) < 9: raise ValueError("short CREDIT")
+                c, w = struct.unpack("<II", f[1:9])
+                if c + w < s.peer_limit or c < s.peer_consumed: raise ValueError("credit went back")
+                s.peer_consumed, s.peer_limit = c, c + w; s.credit_evt.set()
+                s._progress_out()
+            elif t == F_CLOSE:
+                s._fail(E_CLOSED, "device closed the link (%d)" % (f[1] if len(f) > 1 else 0))
+            else: raise ValueError("frame type")
+        except ValueError as e:
+            s._fail(E_TRANSPORT, "transport error: %s" % e)
+
+    def _parse(s):
+        while len(s.rx_buf) >= 5:
+            t, n = struct.unpack("<BI", s.rx_buf[:5])
+            if t not in (0x02, 0x04, 0x10) or n > MAX_BODY: raise ValueError("record")
+            if s.on_progress and n >= 1024 + 49:
+                y = progress_total(n, t == 0x10); x = min(len(s.rx_buf), 5 + n) * y // (5 + n)
+                s.on_progress("in", min(x, y - 1) if len(s.rx_buf) < 5 + n else x, y)
+            if len(s.rx_buf) < 5 + n: break
+            body = bytes(s.rx_buf[5:5 + n]); del s.rx_buf[:5 + n]; s.rx_consumed += 5 + n
+            s.records.put_nowait((t, body))
+
+    async def _send_stream(s, data):
+        room = s.link.mtu - 6; i = 0
+        s.cur_out = (len(data), s.sent)
+        while i < len(data):
+            while s.sent >= s.peer_limit:
+                s.credit_evt.clear()
+                if s.failed: raise s.failed
+                await s.credit_evt.wait()
+            if s.failed: raise s.failed
+            n = min(room, len(data) - i, s.peer_limit - s.sent)
+            await s.link.write(frame_data(s.tx_seq, data[i:i + n]))
+            s.tx_seq = (s.tx_seq + 1) & 0xFFFF; s.sent += n; i += n
+
+    def _progress_out(s):
+        if s.on_progress and getattr(s, "cur_out", None):
+            total, start = s.cur_out
+            if total >= 1024 + 54:
+                y = total - 54; done = max(0, min(s.peer_consumed - start, total))
+                s.on_progress("out", done * y // total, y)
+
+    async def _record(s, timeout):
+        try: r = await asyncio.wait_for(s.records.get(), timeout)
+        except asyncio.TimeoutError: raise Cpb1Error(E_TIMEOUT, "no answer from the device")
+        if r is None: raise s.failed
+        return r
+
+    async def _abort(s, code, text=""):
+        try: await s._send_stream(record(0x04, bytes([code]) + text.encode()[:64]))
+        except Exception: pass
+        await s.link.disconnect()
+
+    # ---------------------------------------------------------- session
+    async def connect(s):
+        await s.link.write(frame_credit(0, s.RX_WINDOW))
+        sk = secrets.token_bytes(32); pk = x25519_pub(sk); nonce = secrets.token_bytes(16)
+        s.link_id = 0
+        while s.link_id == 0: s.link_id = struct.unpack("<I", secrets.token_bytes(4))[0]
+        hb = hello_body(s.link_id, commit(pk, nonce), s.program)
+        await s._send_stream(record(0x01, hb))
+        t, hrb = await s._record(s.T_HELLO_R)
+        if t == 0x04: raise Cpb1Error(E_ABORT, "device refused (%d)" % hrb[0])
+        if t != 0x02 or len(hrb) < 52 or hrb[0] != 1 or len(hrb) != 52 + hrb[51]:
+            await s._abort(7); raise Cpb1Error(E_TRANSPORT, "bad HELLO_R")
+        name = hrb[52:].decode("ascii", "replace")
+        if name != s.chosen:
+            await s._abort(8); raise Cpb1Error(E_WRONG_DEVICE, "another device answered: " + name)
+        pk_dev = hrb[2:34]
+        rb = reveal_body(pk, nonce)
+        await s._send_stream(record(0x03, rb))
+        try: shared = x25519(sk, pk_dev)
+        except ValueError: await s._abort(6); raise Cpb1Error(E_CRYPTO, "bad device key")
+        _, s.k_pd, s.k_dp, sas = session_keys(shared, transcript(hb, hrb, rb))
+        sk = shared = None
+        # Both, in any order: CONFIRMED from the device AND the right code typed on the PC.
+        conf = asyncio.ensure_future(s._record(s.T_SAS))
+        typed = asyncio.ensure_future(asyncio.wait_for(s._type_code(sas), s.T_SAS))
+        await asyncio.wait({conf, typed}, return_when=asyncio.FIRST_COMPLETED)
+        if not typed.done():                               # the device answered first
+            if conf.exception() is None and conf.result()[0] == 0x10:
+                await asyncio.wait({typed})                # CONFIRMED is held until the code is typed
+            else:
+                typed.cancel()                             # ABORT or failure: stop asking
+        if typed.done() and not typed.cancelled() and typed.exception() is not None:
+            conf.cancel()
+            if isinstance(typed.exception(), asyncio.TimeoutError):
+                await s._abort(5); raise Cpb1Error(E_TIMEOUT, "code not typed in time")
+            raise typed.exception()
+        t, body = await conf
+        if t == 0x04:
+            raise Cpb1Error(E_REJECTED if body[:1] == b"\x02" else E_ABORT, "device: code rejected" if body[:1] == b"\x02" else "device aborted (%d)" % body[0])
+        if t != 0x10: await s._abort(7); raise Cpb1Error(E_TRANSPORT, "unexpected record")
+        try: inner = open_sealed(s.k_dp, s.link_id, 0, body); s.device_id = confirmed_id(inner)
+        except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
+        nid = name_id(name)
+        if nid is not None and nid != s.device_id:
+            await s.link.disconnect(); raise Cpb1Error(E_WRONG_DEVICE, "ID mismatch")
+        s.ctr_rx = 1
+        return s.device_id
+
+    async def _type_code(s, sas):
+        if not s.ask_code: raise Cpb1Error(E_CODE, "no way to type the code")
+        for i in range(s.CODE_TRIES):
+            got = await s.ask_code(i)
+            if got is None:
+                await s._abort(2); raise Cpb1Error(E_CANCELLED, "cancelled")
+            digits = "".join(ch for ch in got if ch.isdigit()).encode()
+            if hmac.compare_digest(digits, sas.encode()):
+                if s.on_code: s.on_code("ok")
+                return
+            if s.on_code: s.on_code("wrong")
+        await s._abort(2); raise Cpb1Error(E_CODE, "code typed wrong %d times" % s.CODE_TRIES)
+
+    async def request(s, cmd, arg=0, payload=b"", timeout=None):
+        """One protocol 3 request -> reply (LOG events go to on_log)."""
+        await s._send_stream(seal(s.k_pd, s.link_id, s.ctr_tx, b"\x02" + p3_message(cmd, arg, payload)))
+        s.ctr_tx += 1
+        while True:
+            t, body = await s._record(timeout or s.T_REPLY)
+            if t != 0x10: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "plain record after CONFIRMED")
+            try: inner = open_sealed(s.k_dp, s.link_id, s.ctr_rx, body)
+            except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
+            s.ctr_rx += 1
+            if inner[0] == 0x03: await s.link.disconnect(); raise Cpb1Error(E_CLOSED, "device closed (%d)" % inner[1])
+            if inner[0] != 0x02: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "bad inner")
+            rc, ra, rp = p3_parse(inner[1:])
+            if rc == 0x90:
+                if s.on_log: s.on_log(ra, rp.decode("utf-8", "replace"))
+                continue
+            return rc, ra, rp
+
+    async def close(s):
+        try:
+            if s.k_pd and not s.failed:
+                await s._send_stream(seal(s.k_pd, s.link_id, s.ctr_tx, b"\x03\x00")); s.ctr_tx += 1
+        finally:
+            s.k_pd = s.k_dp = None
+            await s.link.disconnect()
+
+def p3_parse(m):
+    if len(m) < 24 or m[:8] != P3_MAGIC or m[8] != 3: raise Cpb1Error(E_CRYPTO, "bad message")
+    n = struct.unpack("<I", m[12:16])[0]
+    if struct.unpack("<I", m[16:20])[0] != crc32(m[:16]) or len(m) != 24 + n or \
+       struct.unpack("<I", m[20 + n:24 + n])[0] != crc32(m[:20 + n]): raise Cpb1Error(E_CRYPTO, "bad CRC")
+    return m[9], m[10], m[20:20 + n]
+
+# -------------------------------------------------------------- bleak adapter
+# (not run in the cloud; Windows / Linux / macOS through bleak >= 0.22)
+async def scan(seconds=5.0):
+    from bleak import BleakScanner
+    found = {}
+    def cb(dev, adv):
+        n = adv.local_name or dev.name or ""
+        try: name_id(n)
+        except ValueError:
+            if SVC_UUID not in [u.lower() for u in adv.service_uuids]: return
+        found[n or dev.address] = (dev, adv.rssi)
+    async with BleakScanner(cb, scanning_mode="active"):
+        await asyncio.sleep(seconds)
+    return found                                # name -> (BLEDevice, rssi)
+
+class BleakLink:
+    def __init__(s, device):
+        from bleak import BleakClient
+        s.cl = BleakClient(device, services=[SVC_UUID]); s.on_notify = None; s.mtu = 23
+    async def open(s):
+        await s.cl.connect()                    # no pair(): CPB1 never pairs
+        s.mtu = max(23, min(getattr(s.cl, "mtu_size", 23), 247))
+        info = await s.cl.read_gatt_char(INFO_UUID)
+        if info[:4] != b"CPB1" or info[4] != 1: raise Cpb1Error(E_TRANSPORT, "not a CPB1 v1 device")
+        await s.cl.start_notify(TX_UUID, lambda _c, d: s.on_notify(bytes(d)))
+        return info
+    async def write(s, frame):
+        await s.cl.write_gatt_char(RX_UUID, frame, response=False)
+    async def disconnect(s):
+        try: await s.cl.disconnect()
+        except Exception: pass

@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# ColdPunk BLE link "CPB1" - reference implementation of frames, records and
+# the secure session. Normative together with ble_link.md. Needs: cryptography.
+import hashlib, hmac, struct, zlib
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+# ----------------------------------------------------------------- GATT
+SVC_UUID  = "ac44b99c-f74b-4a07-8bda-81662550edd8"
+RX_UUID   = "ac44b99c-f74b-4a07-8bda-81662550edd9"   # PC -> device, write / write without response
+TX_UUID   = "ac44b99c-f74b-4a07-8bda-81662550edda"   # device -> PC, notify
+INFO_UUID = "ac44b99c-f74b-4a07-8bda-81662550eddb"   # read, public
+NAME_PREFIX = "ColdPunk "
+W0 = 4096                    # credit both sides may use before the first CREDIT frame
+MAX_BODY = 300000
+
+# ----------------------------------------------------------------- checksums
+def crc32(b): return zlib.crc32(b) & 0xFFFFFFFF
+
+# ----------------------------------------------------------------- transport frames
+F_DATA, F_CREDIT, F_CLOSE = 0x01, 0x02, 0x03
+def frame_data(seq, chunk):         return bytes([F_DATA]) + struct.pack("<H", seq & 0xFFFF) + chunk
+def frame_credit(consumed, window): return bytes([F_CREDIT]) + struct.pack("<II", consumed & 0xFFFFFFFF, window)
+def frame_close(reason):            return bytes([F_CLOSE, reason])
+
+def split_stream(data, mtu, seq0=0):
+    """Cut stream bytes into DATA frames for an ATT MTU (value <= mtu-3)."""
+    room = mtu - 3 - 3
+    out, seq = [], seq0
+    for i in range(0, len(data), room):
+        out.append(frame_data(seq, data[i:i + room])); seq += 1
+    return out
+
+def info_value(name, busy=False):
+    n = name.encode()
+    return b"CPB1" + bytes([1, 1 if busy else 0, 3]) + struct.pack("<HH", W0, 247) + bytes([len(n)]) + n
+
+# ----------------------------------------------------------------- protocol 3 message
+P3_MAGIC = bytes([0x4D, 0x57, 0x50, 0x4B, 0xC7, 0x3A, 0x5E, 0x91])
+def p3_message(cmd, arg, payload=b""):
+    h = P3_MAGIC + bytes([3, cmd, arg, 0]) + struct.pack("<I", len(payload))
+    h += struct.pack("<I", crc32(h))
+    m = h + payload
+    return m + struct.pack("<I", crc32(m))
+
+# ----------------------------------------------------------------- records
+def record(rtype, body): return struct.pack("<BI", rtype, len(body)) + body
+
+def hello_body(link_id, cmt, prog):
+    p = prog.encode(); return bytes([1, 0]) + struct.pack("<I", link_id) + cmt + bytes([len(p)]) + p
+def hello_r_body(pk_dev, nonce_dev, dev_name):
+    n = dev_name.encode(); return bytes([1, 0]) + pk_dev + nonce_dev + bytes([3, len(n)]) + n
+def reveal_body(pk_pc, nonce_pc): return pk_pc + nonce_pc
+
+# ----------------------------------------------------------------- crypto
+def hkdf_extract(salt, ikm): return hmac.new(salt, ikm, hashlib.sha256).digest()
+def hkdf_expand(prk, info, n):
+    out, t, i = b"", b"", 1
+    while len(out) < n:
+        t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest(); out += t; i += 1
+    return out[:n]
+def x25519_pub(sk):
+    return X25519PrivateKey.from_private_bytes(sk).public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+def x25519(sk, pk):
+    s = X25519PrivateKey.from_private_bytes(sk).exchange(X25519PublicKey.from_public_bytes(pk))
+    if s == bytes(32): raise ValueError("zero shared secret")
+    return s
+
+def commit(pk_pc, nonce_pc): return hashlib.sha256(b"cpb1 commit" + pk_pc + nonce_pc).digest()
+
+def transcript(hello_b, hello_r_b, reveal_b):
+    h = hashlib.sha256(b"ColdPunk-ble-v1")
+    for b in (hello_b, hello_r_b, reveal_b):
+        h.update(struct.pack("<I", len(b))); h.update(b)
+    return h.digest()
+
+def session_keys(shared, th):
+    prk = hkdf_extract(th, shared)
+    k_pd = hkdf_expand(prk, b"cpb1 key pc->dev", 32)
+    k_dp = hkdf_expand(prk, b"cpb1 key dev->pc", 32)
+    sas = struct.unpack(">I", hkdf_expand(prk, b"cpb1 sas", 4))[0] % 1000000
+    return prk, k_pd, k_dp, "%06d" % sas
+
+def _nonce_aad(link_id, ctr):
+    return b"\0\0\0\0" + struct.pack("<Q", ctr), b"CPB1" + struct.pack("<I", link_id) + b"\x10" + struct.pack("<Q", ctr)
+def seal(key, link_id, ctr, inner):
+    nonce, aad = _nonce_aad(link_id, ctr)
+    return record(0x10, struct.pack("<Q", ctr) + ChaCha20Poly1305(key).encrypt(nonce, inner, aad))
+def open_sealed(key, link_id, want_ctr, body):
+    ctr = struct.unpack("<Q", body[:8])[0]
+    if ctr != want_ctr: raise ValueError("ctr")
+    nonce, aad = _nonce_aad(link_id, ctr)
+    return ChaCha20Poly1305(key).decrypt(nonce, body[8:], aad)
+
+def confirmed_inner(dev_id):
+    i = dev_id.encode(); return bytes([0x01, len(i)]) + i
+def confirmed_id(inner):
+    if inner[0] != 0x01 or len(inner) < 2 or len(inner) < 2 + inner[1] or inner[1] > 16: raise ValueError("CONFIRMED")
+    return inner[2:2 + inner[1]].decode("ascii")
+
+import re
+NAME_RE = re.compile(r"^ColdPunk (\?[0-9A-F]{4}|[0-9A-F]{4}(-[0-9A-F]{4})?)$")
+def name_id(name):
+    """ID part of an advertised name with ID, else None (no-ID / no-eFuse names)."""
+    m = NAME_RE.match(name)
+    if not m: raise ValueError("not a ColdPunk name")
+    s = m.group(1); return s if len(s) == 9 else None
+
+def progress_total(body_len, sealed_link=True):
+    return body_len - 49 if sealed_link else body_len

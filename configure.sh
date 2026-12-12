@@ -42,6 +42,8 @@
 #         but serial). sd and camera need a board with the card slot / camera.
 #         "qr" is the old name of camera. audio (0.3.38): the sound exchange
 #         (speaker + microphone, only boards with a codec, ES3C28P); default on.
+#         ble (0.3.39): the Bluetooth LE exchange, no cable and no pairing,
+#         code check on both screens (tools/docs/ble_link.md); default OFF.
 #         The old KIND=hid is release with the default links.
 # USERS   account slots (2026-11-28): 1 up to what the layout holds (16, 8,
 #         8-1slot: 24; 4-1slot: 12; 4: 2), the default that maximum. Every
@@ -155,7 +157,7 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as c
     links=${6:-$CP_LINKS_DEFAULT}
     k=$4; [ "$k" != hid ] || k=release        # the old kind: release, the default links
     links=$(cp_links_norm "$links") && [ -n "$links" ] ||
-        die "unknown links '${6:-}' (a list of serial, hid, sd, camera, audio; e.g. hid,sd,camera,audio)"
+        die "unknown links '${6:-}' (a list of serial, hid, sd, camera, audio, ble; e.g. hid,sd,camera,audio)"
     set -- "$1" "$L" "$3" "$k"
     case "$3" in plain|secure) ;; *) die "unknown type '$3' (plain or secure)" ;; esac
     case "$4" in release|debug) ;; *) die "unknown build '$4' (release or debug)" ;; esac
@@ -175,12 +177,19 @@ write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as c
         echo "LINKS=$links"
         echo "# 0.3.38: LINKS above already had the audio choice (y/n)"
         echo "AUDIO_ASKED=1"
+        echo "# 0.3.39: LINKS above already had the Bluetooth choice (y/n, default n)"
+        echo "BLE_ASKED=1"
         echo "# Monero logo: auto (raw sticker if the slot has room, else lz4, else svg), raw, lz4, svg, none"
         echo "LOGO=$logo"
     } > "$CONF"
     echo
     echo "Saved: board $1, layout $(layout_out "$2") (build scripts: $2), type $3, build $4, links $links."
     board_links_note "$1" "$links"
+    case ",$links,:$2" in *,ble,*:4ab)
+        echo "WARNING: 'ble' adds about 150-250 KB to the firmware; the 4 MB two-slot layout"
+        echo "         may have no room for it. If the build says the slot is too small,"
+        echo "         configure again without ble." ;;
+    esac
     case "$2" in 8|4)
         echo "WARNING: UNSAFE - ONE OTA (firmware) slot ($(layout_out "$2")): an update from the SD card"
         echo "         is possible only at your own risk - it overwrites the running firmware,"
@@ -211,7 +220,7 @@ board_links_note() {
     hv() { v=$(sed -n "s/^#define[[:space:]]\{1,\}$1[[:space:]]\{1,\}\([0-9]\).*/\1/p" "$ROOT/boards/$f" | head -n 1); echo "${v:-0}"; }
     sd=$(hv HAS_SD); cam=$(hv HAS_CAMERA); au=$(hv HAS_AUDIO); use=0; q=
     [ "$2" != "$CP_LINKS_DEFAULT" ] || q=1    # the default: no notes
-    case ",$2," in *,serial,*|*,hid,*) use=1 ;; esac
+    case ",$2," in *,serial,*|*,hid,*|*,ble,*) use=1 ;; esac
     case ",$2," in *,sd,*) if [ "$sd" = 1 ]; then use=1; elif [ -z "$q" ]; then echo "NOTE: board $1 has no microSD slot: 'sd' does nothing there."; fi ;; esac
     case ",$2," in *,camera,*) if [ "$cam" = 1 ]; then use=1; elif [ -z "$q" ]; then echo "NOTE: board $1 has no camera: 'camera' does nothing there."; fi ;; esac
     case ",$2," in *,audio,*) if [ "$au" = 1 ]; then use=1; elif [ -z "$q" ]; then echo "NOTE: board $1 has no audio codec: 'audio' does nothing there."; fi ;; esac
@@ -497,9 +506,12 @@ echo "   hid      USB HID, for MoneroPunkSigner (no COM port)"
 echo "   sd       files on the microSD card"
 echo "   camera   animated QR with the camera (Feather offline signing)"
 echo "   audio    sound exchange, speaker + microphone (boards with a codec)"
+echo "   ble      Bluetooth LE: exchange with the PC without a cable and without"
+echo "            pairing (6-digit code on both screens). A radio: off unless you"
+echo "            want it."
 cur=${CONF_LINKS:-$CP_LINKS_DEFAULT}
 links=
-for x in serial hid sd camera audio; do
+for x in serial hid sd camera audio ble; do
     d=n; case ",$cur," in *",$x,"*) d=y ;; esac
     case "$(ask "   $x (y/n)" "$d")" in
         y|Y|yes|YES|Yes|1) links="${links:+$links,}$x" ;;

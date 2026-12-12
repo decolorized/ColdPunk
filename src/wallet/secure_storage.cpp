@@ -827,7 +827,7 @@ static void settings_serialize(const mw_settings_t* s, uint8_t b[MW_SETTINGS_BLO
     for (int i = 0; i < 6; i++) put_i32(b + 12 + 4 * i, s->touch_calib[i]);
     b[36] = s->debug_log ? 1u : 0u;
     memcpy(b + 37, s->touch_cal_tag, 3);
-    b[40] = s->game ? 1u : 0u;              // v3: options (bit 0: game)   // touch calibration tag
+    b[40] = (uint8_t)((s->game ? 1u : 0u) | ((s->ble_opts & 7u) << 1));  // v3 options: bit 0 game, 0.3.39 bits 1..3 ble_opts
     b[41] = (uint8_t)(s->rotation & 3u);    // 0.3.11: screen rotation
     b[42] = (uint8_t)(s->logo & 7u);        // 0.3.20: logo choice (0.3.25: 3 bits)
     b[43] = (s->audio_vol >= 10u && s->audio_vol <= 100u) ? s->audio_vol : 0u;  // 0.3.38
@@ -858,6 +858,8 @@ static mw_err_t settings_deserialize(mw_settings_t* s, const uint8_t* b, size_t 
     s->logo             = v2 ? 0u : (uint8_t)(b[42] & 7u);
     // 0.3.38: older firmware left byte 43 zero: the default volume limit.
     s->audio_vol        = (!v2 && b[43] >= 10u && b[43] <= 100u) ? b[43] : 0u;
+    // 0.3.39: older firmware left bits 1..3 of byte 40 zero: BLE defaults.
+    s->ble_opts         = v2 ? 0u : (uint8_t)((b[40] >> 1) & 7u);
     s->version          = MW_SETTINGS_VERSION;
     return MW_OK;
 }

@@ -336,6 +336,7 @@ static struct {
     bool            up;
     uint8_t         caps;
     bool            audio;
+    volatile bool   ble, ble_session;
     slot_t          inbox[MW_LINK_FILE_KINDS];
     slot_t          outbox[MW_LINK_FILE_KINDS];
     // 0.3.35: the host has GOT (or CLEARed) the outbox file since its put.
@@ -434,6 +435,7 @@ void mw_link_set_info_provider(mw_link_info_fn fn, void* ctx) {
 
 void    mw_link_set_up(bool up, uint8_t caps) { g.up = up; g.caps = caps; }
 void    mw_link_set_audio(bool on)            { g.audio = on; }
+void    mw_link_set_ble(bool on, bool session) { g.ble = on; g.ble_session = on && session; }
 bool    mw_link_inited(void)                  { return g.inited; }
 bool    mw_link_is_up(void)                   { return g.inited && g.up; }
 uint8_t mw_link_caps(void)                    { return g.caps; }
@@ -627,7 +629,7 @@ static size_t reply_info(uint8_t* out, size_t cap) {
 
     p[0] = MW_LINK_PROTO_VERSION;
     p[1] = (uint8_t)(g.caps | MW_LINK_CAP_AUTO_KIND | MW_LINK_CAP_REQ | MW_LINK_CAP_REQ_PUBKEYS |
-                     (g.audio ? MW_LINK_CAP_AUDIO : 0));
+                     (g.audio ? MW_LINK_CAP_AUDIO : 0) | (g.ble ? MW_LINK_CAP_BLE : 0));
     store_lock();
     p[2] = g.state;
     store_unlock();
@@ -750,7 +752,19 @@ static size_t reply_req(const mw_link_msg_t* m, uint8_t* out, size_t cap) {
     return n;
 }
 
+static size_t link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap,
+                          bool from_ble);
+
 size_t mw_link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap) {
+    return link_handle(msg, msg_len, out, cap, false);
+}
+
+size_t mw_link_handle_ble(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap) {
+    return link_handle(msg, msg_len, out, cap, true);
+}
+
+static size_t link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap,
+                          bool from_ble) {
     if (!out || cap < MW_LINK_OVERHEAD) return 0;
     if (!g.inited) return reply_error(MW_LINK_ERR_NOT_READY, "link not initialised", out, cap);
 
@@ -764,6 +778,12 @@ size_t mw_link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t c
             default:              return reply_error(MW_LINK_ERR_BAD_LEN, "length mismatch", out, cap);
         }
     }
+
+    // 0.3.39 (ble_link.md §2.3): one owner of the boxes at a time.
+    if (!from_ble && g.ble_session &&
+        (m.cmd == MW_LINK_CMD_PUT || m.cmd == MW_LINK_CMD_GET || m.cmd == MW_LINK_CMD_CLEAR ||
+         m.cmd == MW_LINK_CMD_REQ))
+        return reply_error(MW_LINK_ERR_BUSY, "busy: Bluetooth session", out, cap);
 
     size_t n = 0;
     switch (m.cmd) {

@@ -355,6 +355,41 @@ typedef enum {
     XSTR_AU_STOP,
     XSTR_REQ_PUB_Q,
     XSTR_AU_MAX_VOL,
+    XSTR_BLE_ITEM,
+    XSTR_BLE_TITLE,
+    XSTR_BLE_STARTING,
+    XSTR_BLE_ADV,
+    XSTR_BLE_ID_SAME,
+    XSTR_BLE_ID_HIDDEN,
+    XSTR_BLE_ID_NONE,
+    XSTR_BLE_CONNECTING,
+    XSTR_BLE_CONNECTING_P,
+    XSTR_BLE_SAS_TITLE,
+    XSTR_BLE_SAS,
+    XSTR_BLE_SESSION,
+    XSTR_BLE_WAIT,
+    XSTR_BLE_RX_PROG,
+    XSTR_BLE_TX_PROG,
+    XSTR_BLE_OFF,
+    XSTR_BLE_OFF_TIMEOUT,
+    XSTR_BLE_OFF_FAILS,
+    XSTR_BLE_OFF_ERROR,
+    XSTR_BLE_SHOW_AGAIN,
+    XSTR_BLE_RADIO_OFF,
+    XSTR_BLE_DISCONNECT,
+    XSTR_BLE_EXIT,
+    XSTR_BLE_TAMPER,
+    XSTR_BLE_NO_MEM,
+    XSTR_BLE_FAIL,
+    XSTR_BLE_PWR,
+    XSTR_BLE_PWR_LOW,
+    XSTR_BLE_PWR_NORMAL,
+    XSTR_BLE_PWR_HIGH,
+    XSTR_BLE_NAME,
+    XSTR_BLE_NAME_ID,
+    XSTR_BLE_NAME_NOID,
+    XSTR_BLE_KB,
+    XSTR_BLE_KB_INT,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -583,6 +618,11 @@ typedef struct {
     uint32_t           wake_seq;       // mw_ui_wake_seq() read BEFORE the
                                        // caller looked for pending events
     bool               with_status;
+    // 0.3.39: when set, called every 120 ms on the UI task; a text that
+    // differs from the shown subtitle replaces it in place (countdowns,
+    // progress) without rebuilding the page. Needs a subtitle.
+    void             (*live)(char* buf, size_t cap, void* ctx);
+    void*              live_ctx;
 } mw_menu_t;
 
 // Blocking: index of the chosen row, MW_MENU_BACK or MW_MENU_WAKE.

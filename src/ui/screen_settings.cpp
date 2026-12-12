@@ -58,6 +58,7 @@
 #include "../hal/touch_map.h"
 #include "../hal/display_drivers.h"
 #include "../hal/audio.h"
+#include "../hal/ble.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -75,7 +76,9 @@ enum {
     SET_WIPE_LIMIT,                                    // 0.3.22
     SET_BACKUP,                                        // 0.3.27
     SET_EFC,                                           // 0.3.28
-    SET_AUDIO_VOL                                      // 0.3.38
+    SET_AUDIO_VOL,                                     // 0.3.38
+    SET_BLE_PWR,                                       // 0.3.39
+    SET_BLE_NAME                                       // 0.3.39
 };
 
 // 0.3.20: the logos of the progress page, in the order Settings lists them.
@@ -290,6 +293,17 @@ static void settings_build(void* arg) {
     if (mw_hal_caps()->has_audio && mw_audio_available()) {
         snprintf(buf, sizeof(buf), "%u%%", mw_audio_vol_pct(c->s.audio_vol));
         add(LV_SYMBOL_AUDIO, TX(XSTR_AU_MAX_VOL), buf, SET_AUDIO_VOL);
+    }
+    // 0.3.39: Bluetooth power and name mode (ble_link.md §14.4), only in a
+    // build with the BLE link. Applied at the next start of the radio.
+    if (mw_ble_available()) {
+        const unsigned p = mw_ble_power_of(c->s.ble_opts);
+        add(LV_SYMBOL_BLUETOOTH, TX(XSTR_BLE_PWR),
+            p == MW_BLE_PWR_LOW ? TX(XSTR_BLE_PWR_LOW)
+                                : p == MW_BLE_PWR_HIGH ? TX(XSTR_BLE_PWR_HIGH) : TX(XSTR_BLE_PWR_NORMAL),
+            SET_BLE_PWR);
+        add(LV_SYMBOL_BLUETOOTH, TX(XSTR_BLE_NAME),
+            mw_ble_no_id(c->s.ble_opts) ? TX(XSTR_BLE_NAME_NOID) : TX(XSTR_BLE_NAME_ID), SET_BLE_NAME);
     }
 
     add(LV_SYMBOL_LIST,     TX(XSTR_DEBUG_LOG),
@@ -2395,6 +2409,33 @@ void mw_screen_settings_run(void) {
             if (i >= 0 && 10u * (unsigned)(i + 1) != cur) {
                 s_set.s.audio_vol = (uint8_t)(10 * (i + 1));
                 MW_LOGI("settings", "sound exchange max volume %u%%", (unsigned)s_set.s.audio_vol);
+                dirty = true;
+            }
+            break;
+        }
+
+        case SET_BLE_PWR: {
+            const char* items[3] = { TX(XSTR_BLE_PWR_LOW), TX(XSTR_BLE_PWR_NORMAL), TX(XSTR_BLE_PWR_HIGH) };
+            static const uint8_t vals[3] = { MW_BLE_PWR_LOW, MW_BLE_PWR_NORMAL, MW_BLE_PWR_HIGH };
+            const unsigned cur = mw_ble_power_of(s_set.s.ble_opts);
+            const int sel = cur == MW_BLE_PWR_LOW ? 0 : cur == MW_BLE_PWR_HIGH ? 2 : 1;
+            const int i = mw_ui_choose(TX(XSTR_BLE_PWR), items, 3, sel);
+            if (i >= 0 && i != sel) {
+                s_set.s.ble_opts = (uint8_t)((s_set.s.ble_opts & ~3u) | vals[i]);
+                MW_LOGI("settings", "bluetooth power %u", (unsigned)vals[i]);
+                dirty = true;
+            }
+            break;
+        }
+
+        case SET_BLE_NAME: {
+            const char* items[2] = { TX(XSTR_BLE_NAME_ID), TX(XSTR_BLE_NAME_NOID) };
+            const int sel = mw_ble_no_id(s_set.s.ble_opts) ? 1 : 0;
+            const int i = mw_ui_choose(TX(XSTR_BLE_NAME), items, 2, sel);
+            if (i >= 0 && i != sel) {
+                s_set.s.ble_opts = (uint8_t)(i ? (s_set.s.ble_opts | MW_BLE_OPT_NO_ID)
+                                               : (s_set.s.ble_opts & ~MW_BLE_OPT_NO_ID));
+                MW_LOGI("settings", "bluetooth name %s", i ? "without ID" : "with ID");
                 dirty = true;
             }
             break;

@@ -62,6 +62,7 @@
 #include "../transfer/sd_files.h"
 #include "../hal/display_drivers.h"
 #include "../hal/audio.h"
+#include "../hal/ble.h"
 #include "../wallet/device_auth.h"
 #include "../wallet/efuse_counter.h"
 #include "../wallet/device_id.h"
@@ -2280,6 +2281,282 @@ static void audio_exchange(const mw_account_keys_t* keys) {
 }
 
 // ===========================================================================
+//  Bluetooth LE exchange (0.3.39, tools/docs/ble_link.md)
+// ===========================================================================
+// The menu item turns the radio on and makes the device visible for T_ADV
+// (§4.1). The PC connects without pairing, the session is the CPB1 one:
+// commit + X25519, the 6-digit code that the user TYPES into the PC program
+// and then confirms here (§8.1), protocol 3 as over USB inside SEALED.
+// Requests and files land in the same link inbox, so handle_pending() runs
+// them with the usual confirmations. Every exit (button, lock, Back) turns
+// the controller off and wipes the session.
+enum { BLE_K_STARTING = 0, BLE_K_ADV, BLE_K_CONNECTING, BLE_K_SAS, BLE_K_SESSION, BLE_K_OFF };
+
+typedef struct {
+    int     kind;
+    uint8_t off_shown;          // MW_BLE_OFF_* or 0xFF = the user turned it off
+    char    name[CPB1_NAME_MAX + 1];
+    uint8_t opts;
+    bool    have_id;
+} ble_ui_t;
+static ble_ui_t s_ble;
+
+static void ble_wake(void) { mw_ui_wake(); }
+
+// §7.2: 1 KB = 1024 bytes; below 10 KB one decimal, from 10 KB whole.
+static void ble_kb(uint32_t b, char* out, size_t cap) {
+    const uint32_t t = (uint32_t)(((uint64_t)b * 10u + 512u) / 1024u);   // tenths of KB
+    if (t < 100u) snprintf(out, cap, TX(XSTR_BLE_KB), (unsigned)(t / 10u), (unsigned)(t % 10u));
+    else          snprintf(out, cap, TX(XSTR_BLE_KB_INT), (unsigned)((t + 5u) / 10u));
+}
+
+static const char* ble_power_name(unsigned p) {
+    return p == MW_BLE_PWR_LOW ? TX(XSTR_BLE_PWR_LOW)
+         : p == MW_BLE_PWR_HIGH ? TX(XSTR_BLE_PWR_HIGH) : TX(XSTR_BLE_PWR_NORMAL);
+}
+
+static int ble_kind(const mw_ble_status_t& st, bool on) {
+    if (!on || st.radio == MW_BLE_RADIO_OFF) return BLE_K_OFF;
+    if (st.radio == MW_BLE_RADIO_STARTING) return BLE_K_STARTING;
+    if (st.radio == MW_BLE_RADIO_CONN) {
+        if (st.link.state == CPB1_S_SAS) return BLE_K_SAS;
+        if (st.link.state == CPB1_S_READY) return BLE_K_SESSION;
+        return BLE_K_CONNECTING;
+    }
+    return BLE_K_ADV;
+}
+
+static void ble_text(const mw_ble_status_t& st, char* buf, size_t cap) {
+    const char* peer = st.link.peer_name[0] ? st.link.peer_name : "?";
+    switch (s_ble.kind) {
+    case BLE_K_STARTING:
+        snprintf(buf, cap, "%s", TX(XSTR_BLE_STARTING));
+        break;
+    case BLE_K_ADV: {
+        const unsigned left = (st.adv_left_ms + 999u) / 1000u;
+        const char* idn = !s_ble.have_id ? TX(XSTR_BLE_ID_NONE)
+                        : mw_ble_no_id(s_ble.opts) ? TX(XSTR_BLE_ID_HIDDEN) : TX(XSTR_BLE_ID_SAME);
+        snprintf(buf, cap, TX(XSTR_BLE_ADV), s_ble.name, left / 60u, left % 60u, idn,
+                 ble_power_name(mw_ble_power_of(s_ble.opts)));
+        break;
+    }
+    case BLE_K_CONNECTING:
+        if (st.link.state >= CPB1_S_HELLO && st.link.peer_name[0])
+            snprintf(buf, cap, TX(XSTR_BLE_CONNECTING_P), st.link.peer_name);
+        else
+            snprintf(buf, cap, "%s", TX(XSTR_BLE_CONNECTING));
+        break;
+    case BLE_K_SAS:
+        snprintf(buf, cap, TX(XSTR_BLE_SAS), peer);
+        break;
+    case BLE_K_SESSION: {
+        char line[96], a[24], b[24];
+        if (st.link.rx_prog && st.link.rx_total) {
+            ble_kb(st.link.rx_done, a, sizeof a);
+            ble_kb(st.link.rx_total, b, sizeof b);
+            snprintf(line, sizeof line, TX(XSTR_BLE_RX_PROG), a, b,
+                     (unsigned)((uint64_t)st.link.rx_done * 100u / st.link.rx_total));
+        } else if (st.link.tx_prog && st.link.tx_total) {
+            ble_kb(st.link.tx_done, a, sizeof a);
+            ble_kb(st.link.tx_total, b, sizeof b);
+            snprintf(line, sizeof line, TX(XSTR_BLE_TX_PROG), a, b,
+                     (unsigned)((uint64_t)st.link.tx_done * 100u / st.link.tx_total));
+        } else {
+            snprintf(line, sizeof line, "%s", TX(XSTR_BLE_WAIT));
+        }
+        snprintf(buf, cap, TX(XSTR_BLE_SESSION), peer, s_ble.name, line);
+        break;
+    }
+    default:
+        snprintf(buf, cap, "%s",
+                 s_ble.off_shown == MW_BLE_OFF_TIMEOUT ? TX(XSTR_BLE_OFF_TIMEOUT)
+               : s_ble.off_shown == MW_BLE_OFF_FAILS   ? TX(XSTR_BLE_OFF_FAILS)
+               : s_ble.off_shown == MW_BLE_OFF_ERROR   ? TX(XSTR_BLE_OFF_ERROR)
+                                                       : TX(XSTR_BLE_OFF));
+        break;
+    }
+}
+
+// The menu's live subtitle (UI task, every 120 ms): countdown and progress.
+static void ble_live(char* buf, size_t cap, void* ctx) {
+    MW_UNUSED(ctx);
+    if (s_ble.kind == BLE_K_OFF) return;
+    mw_ble_status_t st;
+    mw_ble_status(&st);
+    ble_text(st, buf, cap);
+}
+
+// The name for this opening of the screen (§4.2): with the device ID, or
+// "ColdPunk " + 4 random hex digits (setting "без ID"), or "ColdPunk ?XXXX"
+// when the chip has no eFuse key (no ID at all).
+static void ble_make_name(uint8_t opts, char* name, size_t cap, char id[17], bool* have_id) {
+    char did[MW_DEVICE_ID_STR];
+    *have_id = (mw_device_id(did) == MW_OK);
+    uint8_t r[2];
+    mw_random_bytes(r, sizeof r);
+    if (*have_id) snprintf(id, 17, "%s", did);
+    else id[0] = 0;
+    if (*have_id && !mw_ble_no_id(opts)) snprintf(name, cap, "ColdPunk %s", did);
+    else snprintf(name, cap, *have_id ? "ColdPunk %02X%02X" : "ColdPunk ?%02X%02X", r[0], r[1]);
+    mw_memzero(r, sizeof r);
+}
+
+static void ble_exchange(const mw_account_keys_t* keys) {
+    mw_settings_t set;
+    memset(&s_ble, 0, sizeof s_ble);
+    s_ble.opts = (mw_settings_load(&set) == MW_OK) ? set.ble_opts : 0;
+    char id[17];
+    ble_make_name(s_ble.opts, s_ble.name, sizeof s_ble.name, id, &s_ble.have_id);
+    mw_ble_set_notify(ble_wake);
+
+    bool on = true;                 // the user wants the radio on
+    bool was_conn = false;
+    bool user_end = false;          // the last connection was ended here (no notice)
+    uint32_t kick_ms = mw_millis();
+    int focus = 0, focus_kind = -1;
+    for (;;) {
+        if (lock_requested()) break;
+        const uint32_t seq = mw_ui_wake_seq();
+        if (on && !mw_ble_running()) {
+            const mw_err_t e = mw_ble_start(s_ble.name, id, mw_ble_power_of(s_ble.opts));
+            if (e != MW_OK) {
+                mw_ui_message(TX(XSTR_BLE_TITLE), e == MW_ERR_MEMORY ? TX(XSTR_BLE_NO_MEM) : TX(XSTR_BLE_FAIL));
+                break;
+            }
+            MW_LOGI("ble", "bluetooth exchange: visible, power %u", mw_ble_power_of(s_ble.opts));
+        }
+        mw_ble_status_t st;
+        mw_ble_status(&st);
+
+        // A connection just ended: say why, unless the user ended it here.
+        if (was_conn && st.radio != MW_BLE_RADIO_CONN) {
+            const cpb1_status_t& l = st.link;
+            if (!user_end) {
+                char text[160];
+                if (l.end_reason == CPB1_E_CRYPTO && !l.end_by_peer)
+                    snprintf(text, sizeof text, "%s", TX(XSTR_BLE_TAMPER));
+                else if (l.confirmed && l.end_by_peer && (l.end_reason == 0 || l.end_reason == CPB1_E_SCREEN))
+                    snprintf(text, sizeof text, "%s", TX(XSTR_AU_CLOSED));
+                else
+                    snprintf(text, sizeof text, TX(XSTR_AU_ABORTED), (unsigned)l.end_reason);
+                mw_ui_message_timeout(TX(XSTR_BLE_TITLE), text, 2500);
+                if (lock_requested()) break;
+            }
+            user_end = false;
+        }
+        was_conn = (st.radio == MW_BLE_RADIO_CONN);
+
+        if (st.radio == MW_BLE_RADIO_CONN && st.link.state == CPB1_S_READY && handle_pending(keys))
+            continue;
+        // T_ADV ran out / N_FAIL / stack error: the radio goes off entirely (§4.1).
+        if (on && st.off_why != MW_BLE_OFF_NONE) {
+            s_ble.off_shown = st.off_why;
+            mw_ble_stop();
+            on = false;
+            MW_LOGI("ble", "bluetooth off (%u)", (unsigned)st.off_why);
+        }
+        // §2.3: waiting for the code and a talking PC count as use.
+        const uint32_t now = mw_millis();
+        const bool busy = st.radio == MW_BLE_RADIO_CONN &&
+                          (st.link.state == CPB1_S_SAS || mw_ble_idle_ms() < 5000);
+        if (busy && now - kick_ms >= 5000) {
+            kick_ms = now;
+            mw_ui_activity_kick();
+        }
+
+        s_ble.kind = ble_kind(st, on);
+        if (s_ble.kind != focus_kind) { focus = 0; focus_kind = s_ble.kind; }
+        char text[512], title[48];
+        ble_text(st, text, sizeof text);
+        const char* items[3];
+        const char* icons[3];
+        int acts[3];
+        int n = 0;
+        enum { A_RADIO_OFF, A_MATCH, A_NO_MATCH, A_DISCONNECT, A_SHOW };
+        bool back = false;
+        snprintf(title, sizeof title, "%s", TX(XSTR_BLE_TITLE));
+        switch (s_ble.kind) {
+        case BLE_K_SAS: {
+            char code[8];
+            snprintf(code, sizeof code, "%.3s %.3s", st.link.sas, st.link.sas + 3);
+            snprintf(title, sizeof title, TX(XSTR_BLE_SAS_TITLE), code);
+            items[n] = TX(XSTR_AU_SAS_YES); icons[n] = LV_SYMBOL_OK;    acts[n++] = A_MATCH;
+            items[n] = TX(XSTR_AU_SAS_NO);  icons[n] = LV_SYMBOL_CLOSE; acts[n++] = A_NO_MATCH;
+            break;
+        }
+        case BLE_K_SESSION:
+            items[n] = TX(XSTR_BLE_DISCONNECT); icons[n] = LV_SYMBOL_CLOSE; acts[n++] = A_DISCONNECT;
+            break;
+        case BLE_K_OFF:
+            items[n] = TX(XSTR_BLE_SHOW_AGAIN); icons[n] = LV_SYMBOL_BLUETOOTH; acts[n++] = A_SHOW;
+            back = true;
+            break;
+        case BLE_K_ADV:
+        case BLE_K_STARTING:
+            back = true;
+            break;
+        default:
+            break;
+        }
+        if (s_ble.kind != BLE_K_OFF) {
+            items[n] = TX(XSTR_BLE_RADIO_OFF); icons[n] = LV_SYMBOL_POWER; acts[n++] = A_RADIO_OFF;
+        }
+
+        mw_menu_t m;
+        memset(&m, 0, sizeof m);
+        m.title = title;
+        m.subtitle = text;
+        m.items = items;
+        m.icons = icons;
+        m.count = n;
+        m.initial = focus;
+        m.back = back;
+        m.back_label = TX(XSTR_BLE_EXIT);
+        m.wake = true;
+        m.wake_seq = seq;
+        m.with_status = true;
+        m.live = (s_ble.kind == BLE_K_OFF) ? NULL : ble_live;
+        const int r = mw_ui_menu_run(&m);
+        if (r == MW_MENU_WAKE) continue;
+        if (r == MW_MENU_BACK) break;
+        if (r < 0 || r >= n) continue;
+        focus = r;
+        switch (acts[r]) {
+        case A_MATCH:
+        case A_NO_MATCH:
+            MW_LOGI("ble", "code %s", acts[r] == A_MATCH ? "confirmed" : "rejected");
+            if (acts[r] == A_NO_MATCH) user_end = true;
+            mw_ble_user_answer(acts[r] == A_MATCH);
+            break;
+        case A_DISCONNECT:
+            user_end = true;
+            mw_ble_disconnect();
+            break;
+        case A_RADIO_OFF:
+            user_end = true;
+            mw_ble_stop();
+            on = false;
+            s_ble.off_shown = 0xFF;
+            was_conn = false;
+            break;
+        case A_SHOW:
+            on = true;                  // new address, T_ADV and failure count; same name
+            s_ble.off_shown = 0;
+            break;
+        default:
+            break;
+        }
+    }
+    mw_ble_stop();                      // controller off, memory back, keys gone
+    mw_ble_set_notify(NULL);
+    MW_LOGI("ble", "bluetooth exchange: closed");
+    mw_memzero(&s_ble, sizeof s_ble);
+    mw_memzero(id, sizeof id);
+    mw_link_bump_seq();
+    link_state(MW_LINK_STATE_WALLET);
+}
+
+// ===========================================================================
 //  SD card files (wallet menu)
 // ===========================================================================
 // The card root is scanned for the Feather files the device can process
@@ -3045,7 +3322,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
     MW_LOGI("wallet", "wallet '%s' open, %u known key images: ready for files",
             s_open.name, (unsigned)mw_ki_cache_count());
 
-    enum { WA_ADDR = 0, WA_ADDR_QR, WA_BALANCE, WA_VK, WA_VK_QR, WA_QR, WA_AUDIO, WA_SD, WA_SD_VK,
+    enum { WA_ADDR = 0, WA_ADDR_QR, WA_BALANCE, WA_VK, WA_VK_QR, WA_QR, WA_AUDIO, WA_BLE, WA_SD, WA_SD_VK,
            WA_OPEN_PP, WA_PP_CLOSE, WA_PIN, WA_RENAME, WA_PP_HINT, WA_NETWORK,
            WA_CHECK_SEED, WA_SPACE, WA_DELETE, WA_COUNT };
     // SD card files only on boards with a card slot.
@@ -3062,14 +3339,14 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         snprintf(net_item, sizeof(net_item), TX(XSTR_WL_NETWORK), net_label(active_network()));
         const char* all_items[WA_COUNT] = {
             TX(XSTR_WL_ADDR_TEXT), TX(XSTR_WL_ADDR_QR), TX(XSTR_WL_BALANCE), TX(XSTR_WL_VK_TEXT),
-            TX(XSTR_WL_VK_QR), TX(XSTR_WL_QR), TX(XSTR_AU_ITEM), TX(XSTR_WL_SD), TX(XSTR_WL_SD_VK), TX(XSTR_WL_OPEN_PP),
+            TX(XSTR_WL_VK_QR), TX(XSTR_WL_QR), TX(XSTR_AU_ITEM), TX(XSTR_BLE_ITEM), TX(XSTR_WL_SD), TX(XSTR_WL_SD_VK), TX(XSTR_WL_OPEN_PP),
             TX(XSTR_WL_PP_CLOSE), TX(XSTR_WL_PIN), TX(XSTR_WL_RENAME),
             TX(XSTR_PP_HINT), net_item, TX(XSTR_CHECK_SEED), TX(XSTR_FREE_SPACE),
             T(STR_WALLET_DELETE)
         };
         const char* all_icons[WA_COUNT] = {
             LV_SYMBOL_HOME, LV_SYMBOL_IMAGE, LV_SYMBOL_LIST, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_IMAGE,
-            LV_SYMBOL_IMAGE, LV_SYMBOL_AUDIO, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD,
+            LV_SYMBOL_IMAGE, LV_SYMBOL_AUDIO, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD,
             LV_SYMBOL_CLOSE, LV_SYMBOL_SETTINGS, LV_SYMBOL_EDIT,
             LV_SYMBOL_KEYBOARD, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_DRIVE, LV_SYMBOL_TRASH
         };
@@ -3090,6 +3367,8 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             if (a == WA_QR && (!mw_hal_caps()->has_camera || keys->view_only)) continue;
             // 0.3.38: sound exchange only on boards with a codec (ES3C28P).
             if (a == WA_AUDIO && !(mw_hal_caps()->has_audio && mw_audio_available())) continue;
+            // 0.3.39: Bluetooth only in a build with LINKS=...,ble.
+            if (a == WA_BLE && !mw_ble_available()) continue;
             // A view-only record without the key has nothing to export.
             if (a == WA_SD_VK && mw_sc_is_zero(&keys->sec.view)) continue;
             // 0.3.5: "Open passphrase" in EVERY wallet (nothing shows whether
@@ -3153,6 +3432,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         case WA_SD:      sd_files_menu(keys); break;
         case WA_QR:      qr_exchange(keys); break;
         case WA_AUDIO:   audio_exchange(keys); break;
+        case WA_BLE:     ble_exchange(keys); break;
         case WA_SD_VK:   sd_export_view_key(keys); break;
         case WA_OPEN_PP: {
             mw_account_keys_t pk;

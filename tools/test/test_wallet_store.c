@@ -1134,6 +1134,22 @@ MW_TEST(test_settings_persist_and_version)
     CHECK_EQ_INT(mw_settings_load(&r), MW_OK);
     CHECK_EQ_INT(r.audio_vol, 0);
 
+    // 0.3.39: Bluetooth options in bits 1..3 of the options byte, next to the game bit.
+    CHECK_EQ_INT(r.ble_opts, 0);
+    s.ble_opts = 0x06;                       // high power, name without ID
+    s.game = false;
+    CHECK_EQ_INT(mw_settings_save(&s), MW_OK);
+    CHECK_EQ_INT(mw_settings_load(&r), MW_OK);
+    CHECK_EQ_INT(r.ble_opts, 0x06);
+    CHECK_EQ_INT(r.game, 0);
+    s.ble_opts = 0xFF;                       // only the three defined bits are kept
+    s.game = true;
+    CHECK_EQ_INT(mw_settings_save(&s), MW_OK);
+    CHECK_EQ_INT(mw_settings_load(&r), MW_OK);
+    CHECK_EQ_INT(r.ble_opts, 0x07);
+    CHECK_EQ_INT(r.game, 1);
+    s.ble_opts = 0;
+
     // Out-of-range brightness is refused.
     s.brightness = 200;
     CHECK_EQ_INT(mw_settings_save(&s), MW_ERR_RANGE);
