@@ -53,9 +53,12 @@
 //   password clears it (v0.3.1). Delay: none up to MW_PW_FREE_TRIES, then
 //   MW_PW_FIRST_DELAY_MS doubling up to MW_PW_MAX_DELAY_MS - but at most
 //   MW_PW_DELAY_AFTER_LOGIN_MS once an account has logged in since power-on.
-//   The delay runs again in full after a reboot. 0.3.28: with the eFuse
-//   counter on (efuse_counter.c) an attempt after a wrong one first burns
-//   that series' eFuse bit; no bit left erases the device. At MW_PW_WIPE_AT wrong
+//   The delay runs again in full after a reboot. 0.3.28/0.3.37: with the
+//   eFuse counter on (efuse_counter.c) a series of wrong passwords burns one
+//   eFuse bit (right after the first wrong check, or before the first
+//   attempt after a power cut); the series lives in RTC memory and its own
+//   attempt count keeps the wipe limit when the flash is rolled back; no bit
+//   left erases the device. At MW_PW_WIPE_AT wrong
 //   passwords in a row the wipe hook erases everything; a counter left at
 //   that value (power cut during the last check or the wipe) wipes at the
 //   next start.
@@ -339,12 +342,14 @@ static attempt_t attempt_begin(void) {
     const attempt_t a = { g_rec.fails };
     if (g_rec.fails < 255) g_rec.fails++;
     (void)rec_commit();
+    mw_efc_attempt_counted(g_rec.fails);    // 0.3.37: the series in RTC too
     return a;
 }
 // Not a wrong password (eFuse unavailable, I/O): the attempt is given back.
 static void attempt_back(attempt_t a) {
     g_rec.fails = a.fails;
     (void)rec_commit();
+    mw_efc_attempt_counted(g_rec.fails);
 }
 
 // 0.3.22: wrong passwords before the wipe, chosen in Settings (record byte
@@ -360,7 +365,8 @@ static int child_at(void) {
 // Erases everything once the counter has reached wipe_at().
 static void wipe_if_due(void) {
     if (g_rec.present && g_rec.fails >= wipe_at() && g_wipe_fn) {
-        MW_LOGE("auth", "%u wrong passwords: erasing the device", (unsigned)g_rec.fails);
+        // 0.3.36: no log line - the wipe is masked as a storage fault and
+        // the hook silences the log itself (audit 2026-12-11, C1).
         g_wipe_fn();
     }
 }
@@ -386,6 +392,7 @@ static void attempt_ok(attempt_t a, bool unlock) {
 static void attempt_failed_now(void) {
     if (g_rec.fails < 255) g_rec.fails++;
     (void)rec_commit();
+    mw_efc_attempt_counted(g_rec.fails);
     attempt_wrong();
 }
 
@@ -712,6 +719,7 @@ mw_err_t mw_device_auth_set(const char* password) {
     mw_memzero(key, sizeof key);
     g_next_allowed_ms = 0;
     g_save_pending    = false;
+    if (e == MW_OK) mw_efc_attempt_ok();     // 0.3.37: series over, "seen" written
     return e;
 }
 
@@ -895,6 +903,15 @@ static void maybe_upgrade(const char* password, const uint8_t key[32]) {
     mw_memzero(new_key, sizeof new_key);
 }
 
+// eFuse counter: no series left. Erased like at the attempt limit; the
+// counter is stored at the limit first, so a power cut repeats it at the
+// start. 0.3.36: no log line (masked wipe, see wipe_if_due).
+static void efc_used_up(void) {
+    if (g_rec.fails < wipe_at()) g_rec.fails = (uint8_t)wipe_at();
+    (void)rec_commit();
+    wipe_if_due();
+}
+
 mw_err_t mw_device_auth_verify(const char* password) {
     mw_err_t e = ensure_loaded();
     if (e != MW_OK) return e;
@@ -906,20 +923,22 @@ mw_err_t mw_device_auth_verify(const char* password) {
     if (mw_device_auth_lockout_ms() > 0) return MW_ERR_ABORTED;
 
     if (g_rec.fails >= wipe_at()) { wipe_if_due(); return MW_ERR_ABORTED; }
-    // 0.3.28: the eFuse counter (efuse_counter.h). An attempt after a wrong
-    // one takes the series' eFuse bit first, before it is counted and
-    // checked; without the bit nothing is checked.
-    e = mw_efc_before_attempt(g_rec.fails);
-    if (e == MW_ERR_TOO_MANY) {
-        // No series left: erased like at the attempt limit. The counter is
-        // stored at the limit first, so a power cut repeats it at the start.
-        MW_LOGE("auth", "eFuse counter used up: erasing the device");
-        if (g_rec.fails < wipe_at()) g_rec.fails = (uint8_t)wipe_at();
-        (void)rec_commit();
-        wipe_if_due();
-        return MW_ERR_ABORTED;
-    }
+    // 0.3.28/0.3.37: the eFuse counter (efuse_counter.h). Outside a series
+    // kept in RTC memory, an attempt after a wrong one takes the series'
+    // eFuse bit first, before it is counted and checked; without the bit
+    // nothing is checked. Inside one, its attempt count raises ours (a flash
+    // dump written back does not reset the wipe limit).
+    uint8_t f = g_rec.fails;
+    e = mw_efc_before_attempt(&f);
+    if (e == MW_ERR_TOO_MANY) { efc_used_up(); return MW_ERR_ABORTED; }
     if (e != MW_OK) return e;
+    if (f > g_rec.fails) {
+        g_rec.fails = f;
+        (void)rec_commit();
+        if (g_rec.fails >= wipe_at()) { wipe_if_due(); return MW_ERR_ABORTED; }
+        arm_lockout();
+        if (mw_device_auth_lockout_ms() > 0) return MW_ERR_ABORTED;
+    }
     // Counted before the check; a success may clear it again below.
     const attempt_t before = attempt_begin();
 
@@ -960,7 +979,8 @@ mw_err_t mw_device_auth_verify(const char* password) {
         mw_memzero(cand, sizeof cand);
         mw_memzero(newer, sizeof newer);
         mw_memzero(key, sizeof key);
-        MW_LOGE("auth", "wipe password typed");
+        // 0.3.36: nothing logged - the hook silences the log before it
+        // erases (the masked wipe must not show on UART0 / USB).
         if (g_duress_fn)    g_duress_fn();
         else if (g_wipe_fn) g_wipe_fn();
         // No hook (tests): reported like a wrong password.
@@ -975,6 +995,11 @@ mw_err_t mw_device_auth_verify(const char* password) {
             (unsigned)(mw_millis() - t0), (unsigned)g_rec.cur.rounds);
     if (e == MW_ERR_DECRYPT) {
         mw_memzero(key, sizeof key);
+        // 0.3.37: a wrong password outside a series burns its bit now.
+        if (mw_efc_attempt_wrong(g_rec.fails) == MW_ERR_TOO_MANY) {
+            efc_used_up();
+            return MW_ERR_ABORTED;
+        }
         attempt_wrong();
         return MW_ERR_DECRYPT;
     }
@@ -1251,7 +1276,7 @@ mw_err_t mw_device_auth_wipe_set(const char* password, const char* wipe_pw) {
         e = rec_commit();
         if (e != MW_OK) memcpy(g_rec.wipe_tag, old, WIPE_TAG_LEN);
         mw_memzero(old, sizeof old);
-        if (e == MW_OK) MW_LOGI("auth", "wipe password set");
+        // 0.3.36: not logged (whether a wipe password exists stays hidden).
     }
     mw_memzero(key, sizeof key);
     return e;
@@ -1270,7 +1295,7 @@ mw_err_t mw_device_auth_wipe_clear(const char* password) {
     // New random filler: looks the same as "never set".
     mw_random_bytes(g_rec.wipe_tag, WIPE_TAG_LEN);
     e = rec_commit();
-    if (e == MW_OK) MW_LOGI("auth", "wipe password removed");
+    // 0.3.36: not logged (whether a wipe password exists stays hidden).
     return e;
 }
 
@@ -1297,6 +1322,7 @@ mw_err_t mw_device_auth_erase(void) {
     g_logged_since_boot = false;
     g_corrupt = false;
     g_loaded = true;
+    mw_efc_series_drop();                    // 0.3.37
     mw_err_t e = mw_store_blob_erase(REC_KEY);
     return (e == MW_OK || e == MW_ERR_IO) ? MW_OK : e;   // "not found" is fine
 }

@@ -1,0 +1,87 @@
+# End-to-end: Python PC endpoint  <->  C device endpoint (firmware code) through the channel model.
+import sys, ctypes, struct, json, time
+import os; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.join(HERE, '..'))
+import numpy as np
+from cpa1_ref import FS
+from cpa1_proto import Endpoint, Session, DeviceApp, p3_parse
+from sim import Chan, rx, PCApp, scenarios, OPS, GAP, T_REPLY
+L = ctypes.CDLL(os.path.join(HERE, 'libdev.so'))
+HF = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t)
+L.dev_build.restype = ctypes.c_size_t; L.dev_max.restype = ctypes.c_size_t; L.status_size.restype = ctypes.c_size_t
+class St(ctypes.Structure):
+    _fields_ = [("state", ctypes.c_int), ("abort_reason", ctypes.c_uint8), ("sas", ctypes.c_char * 8), ("peer_name", ctypes.c_char * 33),
+                ("new_link", ctypes.c_bool), ("prof_tx", ctypes.c_uint8), ("prof_rx", ctypes.c_uint8), ("ctrl_tx", ctypes.c_uint8),
+                ("level_dbfs", ctypes.c_float), ("snr_db", ctypes.c_float), ("bursts_rx", ctypes.c_uint32),
+                ("rx_prog", ctypes.c_bool), ("rx_done", ctypes.c_uint32), ("rx_total", ctypes.c_uint32),
+                ("tx_prog", ctypes.c_bool), ("tx_done", ctypes.c_uint32), ("tx_total", ctypes.c_uint32), ("acks_bad_tag", ctypes.c_uint32)]
+assert ctypes.sizeof(St) == L.status_size(), (ctypes.sizeof(St), L.status_size())
+
+def run(name, chan_pd, chan_dp, ops, limit_s=600, user_delay=2, switch=None, verbose=False):
+    dapp = DeviceApp()
+    pending_logs = []
+    def handle(m, n, o, cap):
+        msg = bytes(m[:n]); resp = dapp.handle(msg)[0]
+        if len(resp) > cap: return 0
+        ctypes.memmove(o, resp, len(resp)); return len(resp)
+    cb = HF(handle)
+    assert L.dev_create(cb, 70)
+    out = (ctypes.c_int16 * L.dev_max())()
+    pc = Endpoint("pc", rng=np.random.default_rng(1)); pc.session = Session("pc", pc.link_id); pc._flush_session()
+    app = PCApp(ops); t = 0.0; st = St(); user_wait = None
+    stats = dict(bursts=0, timeouts=0); hist = []; prog = []
+    while t < limit_s and not app.done():
+        if switch and len(app.ops) <= switch[0]:
+            chan_pd, chan_dp = switch[1], switch[2]; stats["moved_at"] = round(t, 1); switch = None
+        if pc.session.state == "confirmed":
+            req = app.next_request()
+            if req is not None: pc.session.send_link(req); pc._flush_session()
+        if pc.session.state in ("aborted", "closed"): break
+        x, meta = pc.build(); stats["bursts"] += 1
+        y, lost = chan_pd(x)
+        t += len(x) / FS + GAP
+        q = np.round(np.clip(y, -1, 32767 / 32768) * 32768).astype(np.int16)
+        snr = ctypes.c_float(); hok = ctypes.c_int(); nok = ctypes.c_int(); nbad = ctypes.c_int()
+        heard = L.dev_process(q.ctypes.data_as(ctypes.c_void_p), ctypes.c_size_t(len(q)), ctypes.c_uint32(int(t * 1000)),
+                              ctypes.byref(snr), ctypes.byref(hok), ctypes.byref(nok), ctypes.byref(nbad)) == 1
+        ok = False
+        if heard:
+            L.dev_status(ctypes.byref(st))
+            if st.state == 2:
+                user_wait = (user_wait or 0) + 1
+                if user_wait >= user_delay: L.dev_answer(1 if st.sas.decode() == pc.session.sas else 0); user_wait = None
+            for lg in dapp.tick(): pass
+            L.dev_set_busy(1 if dapp.state == 3 else 0)
+            n = L.dev_build(out, ctypes.c_size_t(len(out)))
+            x2 = np.frombuffer(out, dtype=np.int16, count=n).astype(float) / 32768
+            stats["bursts"] += 1
+            y2, lost2 = chan_dp(x2)
+            t += len(x2) / FS + GAP
+            r2 = rx(y2, pc.rx_masks)
+            ok = pc.on_burst(r2)
+        if ok: pc.on_answer()
+        else:
+            stats["timeouts"] += 1; t += T_REPLY; pc.on_timeout()
+        L.dev_status(ctypes.byref(st))
+        prog.append((round(t, 1), pc.tx.progress(), (st.rx_done, st.rx_total) if st.rx_prog else None,
+                     (st.tx_done, st.tx_total) if st.tx_prog else None, pc.rx.progress()))
+        for m in pc.session.links_in: app.on_msg(m, t)
+        pc.session.links_in.clear()
+        hist.append(dict(t=round(t, 1), pc_prof=meta["prof"], pc_lvl=meta["level"], dev_prof=st.prof_tx, dev_lvl=round(st.level_dbfs, 1),
+                         heard=heard, ok=bool(ok), dev_state=st.state))
+        if verbose: print(hist[-1], pc.session.state, app.wait and app.wait[0])
+        if not pc.tx.has_data() and app.wait and app.wait[0] == "WAIT": t += 1.0
+    L.dev_status(ctypes.byref(st))
+    return dict(name=name, ok=app.done(), time_s=round(t, 1), stats=stats, results=app.results.get("done"), errors=app.results.get("errors"),
+                files={k: len(v) for k, v in app.results.items() if k.startswith("file")}, pc_bad_tag=pc.stats["acks_bad_tag"],
+                dev_bad_tag=st.acks_bad_tag, sas_pc=pc.session.sas, prof_max_dev=max(h["dev_prof"] for h in hist),
+                prof_max_pc=max(h["pc_prof"] for h in hist), prog=prog, hist=hist, file3=app.results.get("file3"), file4=app.results.get("file4"))
+
+if __name__ == "__main__":
+    names = sys.argv[1].split(",")
+    for n in names:
+        a, b = scenarios(11)[n]
+        t0 = time.time()
+        r = run(n, a, b, OPS, verbose="-v" in sys.argv)
+        r.pop("hist"); prog = r.pop("prog"); r.pop("file3"); r.pop("file4")
+        r["cpu_s"] = round(time.time() - t0)
+        print(json.dumps(r, default=str), flush=True)

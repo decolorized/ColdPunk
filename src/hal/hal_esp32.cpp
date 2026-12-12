@@ -208,6 +208,7 @@ static void caps_fill(void)
     s_caps.has_encoder = (BUTTON_ENCODER_A >= 0 && BUTTON_ENCODER_B >= 0);
     s_caps.has_sd      = (HAS_SD != 0);
     s_caps.has_camera  = (HAS_CAMERA != 0);
+    s_caps.has_audio   = (HAS_AUDIO != 0);
     s_caps.has_usb     = (HAS_USB_OTG != 0);
     s_caps.has_psram   = (HAS_PSRAM != 0);
     // Report what the chip actually has, not what the header hoped for.

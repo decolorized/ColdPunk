@@ -204,9 +204,17 @@
 #undef  HAS_CAMERA
 #define HAS_CAMERA 0
 #endif
+// The sound link only when the build wants it and the board has a codec.
+#ifndef HAS_AUDIO
+#define HAS_AUDIO 0
+#endif
+#if !MW_USE_AUDIO || !HAS_PSRAM
+#undef  HAS_AUDIO
+#define HAS_AUDIO 0
+#endif
 // A wallet that cannot exchange files with the PC is of no use.
-#if !MW_USE_SERIAL && !MW_USE_HID && !HAS_SD && !(defined(HAS_CAMERA) && HAS_CAMERA)
-#error "No exchange interface: enable MW_USE_SERIAL, MW_USE_HID, MW_USE_SD (on a board with HAS_SD) or MW_USE_CAMERA (with HAS_CAMERA)"
+#if !MW_USE_SERIAL && !MW_USE_HID && !HAS_SD && !(defined(HAS_CAMERA) && HAS_CAMERA) && !HAS_AUDIO
+#error "No exchange interface: enable MW_USE_SERIAL, MW_USE_HID, MW_USE_SD (on a board with HAS_SD), MW_USE_CAMERA (with HAS_CAMERA) or MW_USE_AUDIO (with HAS_AUDIO)"
 #endif
 #ifndef SD_CS
 #define SD_CS -1

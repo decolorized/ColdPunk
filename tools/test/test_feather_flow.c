@@ -987,6 +987,29 @@ MW_TEST(test_wallet_export)
     }
     CHECK(strstr(json, hex) == NULL);
     CHECK(mw_ops_wallet_export(&g_base, MW_NET_MAINNET, "b", 0, true, json, 64, &len) != MW_OK);
+
+    // 0.3.38 REQ 3: public keys only, never a secret one.
+    char big[640];
+    CHECK_EQ_INT(mw_ops_wallet_export_ex(&g_base, MW_NET_MAINNET, "b", 0, MW_EXPORT_PUBKEYS,
+                                         big, sizeof big, &len), MW_OK);
+    CHECK_EQ_INT((int)strlen(big), (int)len);
+    for (int i = 0; i < 32; ++i) {
+        hex[2 * i] = hexd[g_base.pub.spend.b[i] >> 4];
+        hex[2 * i + 1] = hexd[g_base.pub.spend.b[i] & 15];
+    }
+    CHECK(strstr(big, "\"public_spend_key\": \"") != NULL);
+    CHECK(strstr(big, hex) != NULL);
+    for (int i = 0; i < 32; ++i) {
+        hex[2 * i] = hexd[g_base.pub.view.b[i] >> 4];
+        hex[2 * i + 1] = hexd[g_base.pub.view.b[i] & 15];
+    }
+    CHECK(strstr(big, hex) != NULL);
+    for (int i = 0; i < 32; ++i) {
+        hex[2 * i] = hexd[g_base.sec.view.b[i] >> 4];
+        hex[2 * i + 1] = hexd[g_base.sec.view.b[i] & 15];
+    }
+    CHECK(strstr(big, hex) == NULL);
+    CHECK(strstr(big, "\"view_key\"") == NULL);
 }
 
 MW_TEST(test_viewonly_text)

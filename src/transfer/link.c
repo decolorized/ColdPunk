@@ -335,6 +335,7 @@ static struct {
     bool            inited;
     bool            up;
     uint8_t         caps;
+    bool            audio;
     slot_t          inbox[MW_LINK_FILE_KINDS];
     slot_t          outbox[MW_LINK_FILE_KINDS];
     // 0.3.35: the host has GOT (or CLEARed) the outbox file since its put.
@@ -432,6 +433,8 @@ void mw_link_set_info_provider(mw_link_info_fn fn, void* ctx) {
 }
 
 void    mw_link_set_up(bool up, uint8_t caps) { g.up = up; g.caps = caps; }
+void    mw_link_set_audio(bool on)            { g.audio = on; }
+bool    mw_link_inited(void)                  { return g.inited; }
 bool    mw_link_is_up(void)                   { return g.inited && g.up; }
 uint8_t mw_link_caps(void)                    { return g.caps; }
 
@@ -623,7 +626,8 @@ static size_t reply_info(uint8_t* out, size_t cap) {
     if (g.info_fn) g.info_fn(&info, g.info_ctx);
 
     p[0] = MW_LINK_PROTO_VERSION;
-    p[1] = (uint8_t)(g.caps | MW_LINK_CAP_AUTO_KIND | MW_LINK_CAP_REQ);
+    p[1] = (uint8_t)(g.caps | MW_LINK_CAP_AUTO_KIND | MW_LINK_CAP_REQ | MW_LINK_CAP_REQ_PUBKEYS |
+                     (g.audio ? MW_LINK_CAP_AUDIO : 0));
     store_lock();
     p[2] = g.state;
     store_unlock();
@@ -724,7 +728,8 @@ static size_t reply_put(const mw_link_msg_t* m, uint8_t* out, size_t cap) {
 
 static size_t reply_req(const mw_link_msg_t* m, uint8_t* out, size_t cap) {
     size_t n = 0;
-    if (m->arg != MW_LINK_REQ_ADDRESS && m->arg != MW_LINK_REQ_VIEWONLY)
+    if (m->arg != MW_LINK_REQ_ADDRESS && m->arg != MW_LINK_REQ_VIEWONLY &&
+        m->arg != MW_LINK_REQ_PUBKEYS)
         return reply_error(MW_LINK_ERR_BAD_CMD, "unknown request", out, cap);
     store_lock();
     if (g.state != MW_LINK_STATE_WALLET && g.state != MW_LINK_STATE_BUSY) {

@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+# ColdPunk audio link "CPA1" - reference implementation of the TRANSMIT side
+# (bit-exact) + session crypto. Normative together with audio_link.md.
+# Needs: numpy, cryptography.  No receiver here (receiver algorithms are free).
+import hashlib, hmac, struct, zlib
+import numpy as np
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives import serialization
+
+# ----------------------------------------------------------------- constants
+FS          = 48000
+NFFT        = 1024
+NCP         = 256
+NSYM        = NFFT + NCP            # 1280 samples per OFDM symbol
+BIN_LO      = 32                    # 1500.0 Hz
+BIN_HI      = 191                   # 8953.125 Hz (inclusive)
+USED_BINS   = list(range(BIN_LO, BIN_HI + 1))          # 160
+PILOT_BINS  = [k for k in USED_BINS if (k - BIN_LO) % 8 == 0]   # 20
+DATA_BINS   = [k for k in USED_BINS if (k - BIN_LO) % 8 != 0]   # 140
+CHIRP_UP_LEN   = 4096
+CHIRP_DOWN_LEN = 2048
+CHIRP_F0, CHIRP_F1 = 1500.0, 9000.0
+CHIRP_FADE  = 64
+SYNC_GAP    = 256
+ZC_ROOT     = 7
+ROT_K       = 37                    # per-symbol carrier rotation
+HDR_LEN     = 16
+HDR_SYMS    = 8
+DATA_INFO   = 223                   # data block info bytes (before RS)
+DATA_PAYLOAD= 215
+DATA_NSYM_RS= 32                    # RS(255,223)
+CTRL_INFO   = 56                    # 52 bytes ACK + CRC32
+CTRL_NSYM_RS= 16                    # RS(72,56), shortened from RS(255,239)
+SEED_HDR_PAD= 0x7F
+SEED_CTRL   = 0x5D
+
+# profile id -> (bits per carrier, code rate, repetition)
+DATA_PROFILES = {
+    0: (1, "1/2", 4),   # A0
+    1: (1, "1/2", 2),   # A1
+    2: (1, "1/2", 1),   # A2
+    3: (2, "1/2", 1),   # A3
+    4: (2, "3/4", 1),   # A4
+    5: (4, "1/2", 1),   # A5
+    6: (4, "2/3", 1),   # A6
+    7: (4, "3/4", 1),   # A7
+    8: (6, "2/3", 1),   # A8  64-QAM, close range only
+    9: (6, "3/4", 1),   # A9  64-QAM, close range only
+}
+CTRL_PROFILES = {0: (1, "1/2", 4), 1: (1, "1/2", 2), 2: (2, "1/2", 2)}   # C0 C1 C2
+HDR_PROFILE = (1, "1/2", 4)
+
+# ----------------------------------------------------------------- checksums
+def crc32(b):  return zlib.crc32(b) & 0xFFFFFFFF            # IEEE / zlib
+
+def crc16(b):                                               # CRC-16/CCITT-FALSE
+    c = 0xFFFF
+    for x in b:
+        c ^= x << 8
+        for _ in range(8):
+            c = ((c << 1) ^ 0x1021) & 0xFFFF if c & 0x8000 else (c << 1) & 0xFFFF
+    return c
+
+# ----------------------------------------------------------------- sequences
+def scrambler_bits(seed, n):        # x^7 + x^4 + 1, 7-bit state, seed != 0
+    s, out = seed & 0x7F, []
+    for _ in range(n):
+        fb = ((s >> 6) ^ (s >> 3)) & 1
+        s = ((s << 1) | fb) & 0x7F
+        out.append(fb)
+    return out
+
+def pn9_bits(n):                    # x^9 + x^5 + 1, state 0x1FF
+    s, out = 0x1FF, []
+    for _ in range(n):
+        fb = ((s >> 8) ^ (s >> 4)) & 1
+        s = ((s << 1) | fb) & 0x1FF
+        out.append(fb)
+    return out
+PN9 = pn9_bits(511)
+
+def bytes_to_bits(b):  return [(x >> (7 - i)) & 1 for x in b for i in range(8)]   # MSB first
+def bits_to_bytes(bits):
+    return bytes(sum(bits[i + j] << (7 - j) for j in range(8)) for i in range(0, len(bits), 8))
+
+def scramble(data, seed):
+    sb = bits_to_bytes(scrambler_bits(seed, 8 * len(data)))
+    return bytes(a ^ b for a, b in zip(data, sb))
+
+def data_seed(pos):  return (pos % 127) + 1          # pos = place of the block in its burst (0..63)
+
+# ----------------------------------------------------------------- Reed-Solomon
+GF_EXP, GF_LOG = [0] * 512, [0] * 256
+_x = 1
+for _i in range(255):
+    GF_EXP[_i] = _x; GF_LOG[_x] = _i
+    _x <<= 1
+    if _x & 0x100: _x ^= 0x11D
+for _i in range(255, 512): GF_EXP[_i] = GF_EXP[_i - 255]
+def gf_mul(a, b):  return 0 if a == 0 or b == 0 else GF_EXP[GF_LOG[a] + GF_LOG[b]]
+
+def rs_generator(nsym):             # prod_{i=0}^{nsym-1} (x - a^i), fcr = 0
+    g = [1]
+    for i in range(nsym):
+        ng = [0] * (len(g) + 1)
+        for j, c in enumerate(g):
+            ng[j] ^= c
+            ng[j + 1] ^= gf_mul(c, GF_EXP[i])
+        g = ng
+    return g
+
+def rs_encode(msg, nsym):           # systematic, parity appended
+    g = rs_generator(nsym)
+    buf = list(msg) + [0] * nsym
+    for i in range(len(msg)):
+        c = buf[i]
+        if c:
+            for j in range(1, len(g)):
+                buf[i + j] ^= gf_mul(g[j], c)
+    return bytes(msg) + bytes(buf[len(msg):])
+
+# ----------------------------------------------------------------- convolutional
+G0, G1 = 0o133, 0o171
+PUNCT = {"1/2": [1, 1], "2/3": [1, 1, 1, 0], "3/4": [1, 1, 1, 0, 0, 1]}
+
+def conv_encode(bits, rate):
+    reg, out = 0, []
+    for b in list(bits) + [0] * 6:                      # 6 tail bits
+        reg = (reg >> 1) | (b << 6)                     # bit6 = newest input
+        out.append(bin(reg & G0).count("1") & 1)        # A
+        out.append(bin(reg & G1).count("1") & 1)        # B
+    p = PUNCT[rate]
+    return [c for i, c in enumerate(out) if p[i % len(p)]]
+
+def encode_section(info_bytes, profile):
+    m, rate, rep = profile
+    c = conv_encode(bytes_to_bits(info_bytes), rate)
+    return c * rep
+
+# ----------------------------------------------------------------- blocks
+def data_block(index, payload, pos, flags=0):
+    assert len(payload) <= DATA_PAYLOAD
+    info = struct.pack("<HBB", index & 0xFFFF, len(payload), flags) + payload.ljust(DATA_PAYLOAD, b"\0")
+    info += struct.pack("<I", crc32(info))
+    return rs_encode(scramble(info, data_seed(pos)), DATA_NSYM_RS)         # 255 bytes
+
+def ctrl_block(ack52):
+    assert len(ack52) == 52
+    info = ack52 + struct.pack("<I", crc32(ack52))
+    return rs_encode(scramble(info, SEED_CTRL), CTRL_NSYM_RS)              # 72 bytes
+
+def burst_header(flags, data_prof, ctrl_prof, mask_id, seq, link_id, n_blocks, atten):
+    h = struct.pack("<BBBBHIBBH", 0xA1, flags, (ctrl_prof << 4) | data_prof, mask_id,
+                    seq & 0xFFFF, link_id, n_blocks, atten, 0)
+    return h + struct.pack("<H", crc16(h))
+
+# ----------------------------------------------------------------- mapping
+def interleave(bits, nc, m, pad_seed):
+    nb = nc * m
+    S = max(1, -(-len(bits) // nb))
+    T = S * nb
+    full = list(bits) + scrambler_bits(pad_seed, T - len(bits))
+    grid = [[[0] * m for _ in range(nc)] for _ in range(S)]
+    where = []
+    for i in range(T):
+        s, r = i % S, i // S
+        q = (r % nc + s * ROT_K) % nc
+        t = r // nc
+        grid[s][q][t] = full[i]
+        where.append((s, q, t))
+    return grid, where
+
+SQ2, SQ10, SQ42 = np.sqrt(2.0), np.sqrt(10.0), np.sqrt(42.0)
+QAM16 = {(0, 0): -3, (0, 1): -1, (1, 1): 1, (1, 0): 3}
+QAM64 = {(0, 0, 0): -7, (0, 0, 1): -5, (0, 1, 1): -3, (0, 1, 0): -1,
+         (1, 1, 0): 1, (1, 1, 1): 3, (1, 0, 1): 5, (1, 0, 0): 7}      # Gray, as 802.11a
+def modulate(bits_of_carrier):
+    b = bits_of_carrier
+    if len(b) == 1: return complex(2 * b[0] - 1, 0)
+    if len(b) == 2: return complex(2 * b[0] - 1, 2 * b[1] - 1) / SQ2
+    if len(b) == 4: return complex(QAM16[(b[0], b[1])], QAM16[(b[2], b[3])]) / SQ10
+    return complex(QAM64[(b[0], b[1], b[2])], QAM64[(b[3], b[4], b[5])]) / SQ42
+
+def pilot_value(sym_index, pilot_i):  return 1.0 - 2.0 * PN9[(sym_index * 20 + pilot_i) % 511]
+
+def training_spectrum():
+    return {k: np.exp(-1j * np.pi * ZC_ROOT * (k - BIN_LO) ** 2 / 160.0) for k in USED_BINS}
+
+def ofdm_symbol(spec):              # spec: {bin: complex}; returns 1280 float samples
+    X = np.zeros(NFFT, dtype=complex)
+    for k, v in spec.items():
+        X[k] = v; X[NFFT - k] = np.conj(v)
+    x = np.fft.ifft(X).real * NFFT / np.sqrt(2 * len(spec))  # unit-ish RMS
+    return np.concatenate([x[-NCP:], x])
+
+def data_spectrum(sym_index, carriers_values, active_bins):
+    spec = {k: pilot_value(sym_index, i) for i, k in enumerate(PILOT_BINS)}
+    for k in DATA_BINS: spec[k] = 0j                         # masked = silent
+    for k, v in zip(active_bins, carriers_values): spec[k] = v
+    return spec
+
+def chirp(f0, f1, n):
+    t = np.arange(n) / FS
+    T = n / FS
+    ph = 2 * np.pi * (f0 * t + (f1 - f0) * t * t / (2 * T))
+    w = np.ones(n)
+    ramp = 0.5 - 0.5 * np.cos(np.pi * np.arange(CHIRP_FADE) / CHIRP_FADE)
+    w[:CHIRP_FADE] = ramp; w[-CHIRP_FADE:] = ramp[::-1]
+    return np.sin(ph) * w * np.sqrt(2)                      # RMS ~1
+
+def mask_bins(mask20):              # 20-byte mask, bit = (k-32), LSB first; None = all
+    if mask20 is None: return DATA_BINS
+    return [k for k in DATA_BINS if (mask20[(k - BIN_LO) // 8] >> ((k - BIN_LO) % 8)) & 1]
+
+def section_symbols(bits, profile, bins, pad_seed, sym0):
+    m = profile[0]
+    grid, _ = interleave(bits, len(bins), m, pad_seed)
+    return [ofdm_symbol(data_spectrum(sym0 + s, [modulate(c) for c in row], bins))
+            for s, row in enumerate(grid)]
+
+def make_burst(header16, ctrl72, data_blocks, data_prof, ctrl_prof, mask20=None, gain=0.25):
+    parts = [chirp(CHIRP_F0, CHIRP_F1, CHIRP_UP_LEN), np.zeros(SYNC_GAP)]
+    tr = ofdm_symbol(training_spectrum())
+    parts += [tr, tr]
+    syms = section_symbols(encode_section(header16, HDR_PROFILE), HDR_PROFILE, DATA_BINS, SEED_HDR_PAD, 0)
+    syms += section_symbols(encode_section(ctrl72, CTRL_PROFILES[ctrl_prof]), CTRL_PROFILES[ctrl_prof],
+                            DATA_BINS, SEED_HDR_PAD, len(syms))
+    if data_blocks:
+        p = DATA_PROFILES[data_prof]
+        bits = [b for blk in data_blocks for b in encode_section(blk, p)]
+        syms += section_symbols(bits, p, mask_bins(mask20), SEED_HDR_PAD, len(syms))
+    parts += syms
+    parts.append(chirp(CHIRP_F1, CHIRP_F0, CHIRP_DOWN_LEN))
+    x = np.concatenate(parts) * gain
+    return np.clip(np.round(x * 32767), -32768, 32767).astype(np.int16)
+
+# ----------------------------------------------------------------- protocol 3 message
+P3_MAGIC = bytes([0x4D, 0x57, 0x50, 0x4B, 0xC7, 0x3A, 0x5E, 0x91])
+def p3_message(cmd, arg, payload=b""):
+    h = P3_MAGIC + bytes([3, cmd, arg, 0]) + struct.pack("<I", len(payload))
+    h += struct.pack("<I", crc32(h))
+    m = h + payload
+    return m + struct.pack("<I", crc32(m))
+
+# ----------------------------------------------------------------- records
+def record(rtype, body):  return struct.pack("<BI", rtype, len(body)) + body
+
+def hkdf_extract(salt, ikm):  return hmac.new(salt, ikm, hashlib.sha256).digest()
+def hkdf_expand(prk, info, n):
+    out, t, i = b"", b"", 1
+    while len(out) < n:
+        t = hmac.new(prk, t + info + bytes([i]), hashlib.sha256).digest()
+        out += t; i += 1
+    return out[:n]
+
+def x25519_pub(sk):
+    return X25519PrivateKey.from_private_bytes(sk).public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+def x25519(sk, pk):
+    return X25519PrivateKey.from_private_bytes(sk).exchange(X25519PublicKey.from_public_bytes(pk))
+
+def commit(pk_pc, nonce_pc):  return hashlib.sha256(b"cpa1 commit" + pk_pc + nonce_pc).digest()
+
+def session_keys(shared, link_id, cmt, pk_dev, nonce_dev, pk_pc, nonce_pc):
+    th = hashlib.sha256(b"ColdPunk-audio-v1" + struct.pack("<I", link_id) + cmt +
+                        pk_dev + nonce_dev + pk_pc + nonce_pc).digest()
+    prk = hkdf_extract(th, shared)
+    k = {n: hkdf_expand(prk, ("cpa1 " + n).encode(), 32)
+         for n in ("key pc->dev", "key dev->pc", "ack pc->dev", "ack dev->pc")}
+    sas = struct.unpack(">I", hkdf_expand(prk, b"cpa1 sas", 4))[0] % 1000000
+    return th, prk, k, "%06d" % sas
+
+def seal(key, link_id, ctr, inner):
+    nonce = b"\0\0\0\0" + struct.pack("<Q", ctr)
+    aad = b"CPA1" + struct.pack("<I", link_id) + b"\x10" + struct.pack("<Q", ctr)
+    return record(0x10, struct.pack("<Q", ctr) + ChaCha20Poly1305(key).encrypt(nonce, inner, aad))
+
+def ack_tag(akey, header16, ack52):
+    return hmac.new(akey, header16[:14] + ack52[:44], hashlib.sha256).digest()[:8]

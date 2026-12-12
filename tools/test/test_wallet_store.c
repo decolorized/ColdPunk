@@ -1121,6 +1121,18 @@ MW_TEST(test_settings_persist_and_version)
     CHECK_EQ_INT(r.network, MW_NET_STAGENET);
     CHECK_EQ_INT(r.touch_calibrated, 1);
     for (int i = 0; i < 6; i++) CHECK_EQ_INT(r.touch_calib[i], -1000 * (i + 1));
+    CHECK_EQ_INT(r.audio_vol, 0);            // 0.3.38: default = 0 (70 %)
+
+    // 0.3.38: "Макс. громкость" of the sound exchange in byte 43.
+    s.audio_vol = 40;
+    CHECK_EQ_INT(mw_settings_save(&s), MW_OK);
+    CHECK_EQ_INT(mw_settings_load(&r), MW_OK);
+    CHECK_EQ_INT(r.audio_vol, 40);
+    CHECK_EQ_INT(r.game, 1);
+    s.audio_vol = 150;                       // out of range: stored as the default
+    CHECK_EQ_INT(mw_settings_save(&s), MW_OK);
+    CHECK_EQ_INT(mw_settings_load(&r), MW_OK);
+    CHECK_EQ_INT(r.audio_vol, 0);
 
     // Out-of-range brightness is refused.
     s.brightness = 200;

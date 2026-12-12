@@ -8,7 +8,7 @@
 #   ./build.sh            release build (sketch.yaml profile "coldpunk")
 #   ./build.sh debug      core log at Info level ("coldpunk-debug")
 #   ./build.sh hid,sd     the wallet's links with the PC (2026-11-28): any of
-#                         serial, hid, sd, camera; default hid,sd,camera (no serial)
+#                         serial, hid, sd, camera, audio; default hid,sd,camera,audio (no serial)
 #   ./build.sh logo=lz4   the Monero logo (2026-11-30): auto (default: the
 #                         uncompressed sticker if the slot has room, else lz4, else svg),
 #                         raw, lz4, svg or none; also LOGO= in coldpunk.conf

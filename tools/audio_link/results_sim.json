@@ -1,0 +1,5463 @@
+{
+ "date": "2026-12-12",
+ "rules": "v4.3",
+ "runs": [
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "touch_quiet",
+   "ok": true,
+   "time_s": 51.1,
+   "stats": {
+    "bursts": 38,
+    "lost": 0,
+    "timeouts": 0
+   },
+   "session": "confirmed",
+   "sas": "889571",
+   "results": [
+    [
+     "INFO",
+     10.8
+    ],
+    [
+     "REQ",
+     12.8
+    ],
+    [
+     "WAIT",
+     16.4
+    ],
+    [
+     "GET",
+     18.3
+    ],
+    [
+     "CLEAR",
+     20.1
+    ],
+    [
+     "PUT",
+     34.4
+    ],
+    [
+     "WAIT",
+     43.4
+    ],
+    [
+     "GET",
+     49.3
+    ],
+    [
+     "CLEAR",
+     51.1
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 63,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 109,
+    "blocks_bad": 8,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 51.07,
+    "pc_prof": 8,
+    "pc_n": 1,
+    "pc_lvl": -30.0,
+    "dev_prof": 9,
+    "dev_lvl": -27.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 20.6,
+    "snr_pc": 22.7
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     5.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     8.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     10.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     14.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     27.6,
+     [
+      12865,
+      20023
+     ],
+     [
+      12863,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     31.7,
+     [
+      18011,
+      20023
+     ],
+     [
+      18010,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     34.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     36.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     38.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     39.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     41.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     43.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     49.3,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     51.1,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 6,
+   "profiles_pc": [
+    2,
+    3,
+    3,
+    3,
+    5,
+    7,
+    8,
+    8,
+    8,
+    9,
+    9,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8
+   ],
+   "profiles_dev": [
+    2,
+    3,
+    3,
+    5,
+    7,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9
+   ],
+   "levels_pc": [
+    -36.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0
+   ],
+   "snr_dev": [
+    18.5,
+    20.7,
+    21.2,
+    20.8,
+    20.9,
+    21.3,
+    20.6
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "touch_office",
+   "ok": true,
+   "time_s": 54.5,
+   "stats": {
+    "bursts": 38,
+    "lost": 0,
+    "timeouts": 0
+   },
+   "session": "confirmed",
+   "sas": "879740",
+   "results": [
+    [
+     "INFO",
+     10.8
+    ],
+    [
+     "REQ",
+     12.8
+    ],
+    [
+     "WAIT",
+     16.5
+    ],
+    [
+     "GET",
+     18.4
+    ],
+    [
+     "CLEAR",
+     20.2
+    ],
+    [
+     "PUT",
+     37.7
+    ],
+    [
+     "WAIT",
+     46.8
+    ],
+    [
+     "GET",
+     52.7
+    ],
+    [
+     "CLEAR",
+     54.5
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 63,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 109,
+    "blocks_bad": 19,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 54.51,
+    "pc_prof": 8,
+    "pc_n": 1,
+    "pc_lvl": -21.0,
+    "dev_prof": 9,
+    "dev_lvl": -21.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 19.0,
+    "snr_pc": 20.6
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     5.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     8.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     10.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     14.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     27.7,
+     [
+      9648,
+      20023
+     ],
+     [
+      9646,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     34.8,
+     [
+      18225,
+      20023
+     ],
+     [
+      18225,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     37.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     39.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     41.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     43.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     45.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     46.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     52.7,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     54.5,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 6,
+   "profiles_pc": [
+    2,
+    3,
+    3,
+    3,
+    5,
+    7,
+    8,
+    8,
+    8,
+    9,
+    7,
+    7,
+    7,
+    8,
+    8,
+    8,
+    8,
+    8,
+    8
+   ],
+   "profiles_dev": [
+    2,
+    3,
+    3,
+    5,
+    6,
+    7,
+    8,
+    8,
+    8,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9
+   ],
+   "levels_pc": [
+    -36.0,
+    -27.0,
+    -21.0,
+    -21.0,
+    -21.0,
+    -21.0,
+    -21.0
+   ],
+   "snr_dev": [
+    8.7,
+    16.4,
+    20.2,
+    20.1,
+    20.1,
+    20.2,
+    19.0
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "near_quiet",
+   "ok": true,
+   "time_s": 61.0,
+   "stats": {
+    "bursts": 38,
+    "lost": 0,
+    "timeouts": 0
+   },
+   "session": "confirmed",
+   "sas": "686854",
+   "results": [
+    [
+     "INFO",
+     10.8
+    ],
+    [
+     "REQ",
+     12.8
+    ],
+    [
+     "WAIT",
+     16.6
+    ],
+    [
+     "GET",
+     18.6
+    ],
+    [
+     "CLEAR",
+     20.5
+    ],
+    [
+     "PUT",
+     41.6
+    ],
+    [
+     "WAIT",
+     51.1
+    ],
+    [
+     "GET",
+     59.1
+    ],
+    [
+     "CLEAR",
+     61.0
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 63,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 109,
+    "blocks_bad": 6,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 61.05,
+    "pc_prof": 6,
+    "pc_n": 1,
+    "pc_lvl": -24.0,
+    "dev_prof": 7,
+    "dev_lvl": -24.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 14.9,
+    "snr_pc": 15.4
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     5.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     8.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     10.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     14.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     30.0,
+     [
+      11149,
+      20023
+     ],
+     [
+      11147,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     39.2,
+     [
+      19297,
+      20023
+     ],
+     [
+      19297,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     41.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     43.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     45.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     47.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     49.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     51.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     59.1,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     61.0,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 6,
+   "profiles_pc": [
+    2,
+    3,
+    3,
+    3,
+    5,
+    6,
+    6,
+    6,
+    7,
+    7,
+    5,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6
+   ],
+   "profiles_dev": [
+    2,
+    3,
+    3,
+    5,
+    6,
+    6,
+    6,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7
+   ],
+   "levels_pc": [
+    -36.0,
+    -27.0,
+    -24.0,
+    -24.0,
+    -24.0,
+    -24.0,
+    -24.0
+   ],
+   "snr_dev": [
+    12.0,
+    14.5,
+    15.0,
+    14.5,
+    14.9,
+    14.5,
+    14.9
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "near_noisy",
+   "ok": true,
+   "time_s": 73.4,
+   "stats": {
+    "bursts": 42,
+    "lost": 0,
+    "timeouts": 0
+   },
+   "session": "confirmed",
+   "sas": "640543",
+   "results": [
+    [
+     "INFO",
+     19.4
+    ],
+    [
+     "REQ",
+     21.4
+    ],
+    [
+     "WAIT",
+     25.5
+    ],
+    [
+     "GET",
+     27.6
+    ],
+    [
+     "CLEAR",
+     29.5
+    ],
+    [
+     "PUT",
+     51.3
+    ],
+    [
+     "WAIT",
+     60.8
+    ],
+    [
+     "GET",
+     69.6
+    ],
+    [
+     "CLEAR",
+     73.4
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 21,
+    "blocks_rx": 63,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 21,
+    "blocks_rx": 109,
+    "blocks_bad": 5,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 73.41,
+    "pc_prof": 4,
+    "pc_n": 1,
+    "pc_lvl": -15.0,
+    "dev_prof": 7,
+    "dev_lvl": -15.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 14.4,
+    "snr_pc": 14.6
+   },
+   "progress": [
+    [
+     2.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     9.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     13.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     17.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     19.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     21.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     23.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     25.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     27.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     29.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     39.0,
+     [
+      8362,
+      20023
+     ],
+     [
+      8359,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     48.6,
+     [
+      18869,
+      20023
+     ],
+     [
+      18868,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     51.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     53.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     55.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     57.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     58.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     60.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     69.6,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     71.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     73.4,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 6,
+   "profiles_pc": [
+    2,
+    0,
+    1,
+    3,
+    3,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    6,
+    6,
+    6,
+    7,
+    7,
+    6,
+    7,
+    6,
+    6,
+    4
+   ],
+   "profiles_dev": [
+    2,
+    1,
+    1,
+    2,
+    4,
+    4,
+    5,
+    5,
+    6,
+    6,
+    6,
+    6,
+    6,
+    7,
+    6,
+    6,
+    7,
+    6,
+    6,
+    7,
+    7
+   ],
+   "levels_pc": [
+    -36.0,
+    -24.0,
+    -15.0,
+    -15.0,
+    -15.0,
+    -15.0,
+    -15.0
+   ],
+   "snr_dev": [
+    -0.7,
+    9.7,
+    14.2,
+    13.8,
+    14.3,
+    13.1,
+    14.0
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "mid",
+   "ok": true,
+   "time_s": 112.8,
+   "stats": {
+    "bursts": 46,
+    "lost": 0,
+    "timeouts": 0
+   },
+   "session": "confirmed",
+   "sas": "565677",
+   "results": [
+    [
+     "INFO",
+     13.9
+    ],
+    [
+     "REQ",
+     24.3
+    ],
+    [
+     "WAIT",
+     30.4
+    ],
+    [
+     "GET",
+     33.0
+    ],
+    [
+     "CLEAR",
+     35.3
+    ],
+    [
+     "PUT",
+     82.0
+    ],
+    [
+     "WAIT",
+     93.8
+    ],
+    [
+     "GET",
+     110.5
+    ],
+    [
+     "CLEAR",
+     112.8
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 23,
+    "blocks_rx": 63,
+    "blocks_bad": 1,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 23,
+    "blocks_rx": 108,
+    "blocks_bad": 2,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 112.81,
+    "pc_prof": 3,
+    "pc_n": 1,
+    "pc_lvl": -12.0,
+    "dev_prof": 4,
+    "dev_lvl": -21.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 6.6,
+    "snr_pc": 7.4
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     6.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     10.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     13.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     24.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     27.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     30.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     33.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     35.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     44.6,
+     [
+      4074,
+      20023
+     ],
+     [
+      4070,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     54.0,
+     [
+      8148,
+      20023
+     ],
+     [
+      8145,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     63.3,
+     [
+      12222,
+      20023
+     ],
+     [
+      12220,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     72.7,
+     [
+      16296,
+      20023
+     ],
+     [
+      16295,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     82.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     83.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     86.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     89.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     91.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     93.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     103.7,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     [
+      5985,
+      10011
+     ]
+    ],
+    [
+     110.5,
+     null,
+     null,
+     [
+      5987,
+      10011
+     ],
+     null
+    ],
+    [
+     112.8,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 7,
+   "profiles_pc": [
+    2,
+    2,
+    3,
+    1,
+    2,
+    0,
+    2,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    4,
+    2,
+    2,
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "profiles_dev": [
+    2,
+    2,
+    2,
+    3,
+    1,
+    3,
+    3,
+    3,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4,
+    4
+   ],
+   "levels_pc": [
+    -36.0,
+    -27.0,
+    -18.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -12.0
+   ],
+   "snr_dev": [
+    4.8,
+    5.3,
+    7.2,
+    5.9,
+    6.9,
+    4.0,
+    6.2,
+    6.6
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 31.2,
+    "pc_level": -12.0
+   },
+   "name": "far",
+   "ok": false,
+   "time_s": 902.0,
+   "stats": {
+    "bursts": 159,
+    "lost": 0,
+    "timeouts": 146
+   },
+   "session": "confirmed",
+   "sas": "425182",
+   "results": [
+    [
+     "INFO",
+     707.8
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 6,
+    "blocks_rx": 3,
+    "blocks_bad": 1,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 7,
+    "blocks_rx": 4,
+    "blocks_bad": 1,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 902.01,
+    "pc_prof": 0,
+    "pc_n": 1,
+    "pc_lvl": -9.0,
+    "dev_prof": 0,
+    "dev_lvl": -15.0,
+    "heard": false,
+    "ok": false,
+    "snr_dev": null,
+    "snr_pc": null
+   },
+   "progress": [
+    [
+     3.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     6.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     9.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     13.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     26.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     34.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     40.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     46.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     53.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     56.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     59.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     62.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     64.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     67.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     70.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     73.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     76.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     82.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     88.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     94.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     101.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     107.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     113.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     120.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     125.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     129.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     133.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     137.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     141.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     148.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     154.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     160.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     167.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     173.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     179.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     185.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     192.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     198.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     204.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     210.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     217.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     223.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     229.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     236.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     242.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     248.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     254.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     261.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     267.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     273.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     279.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     286.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     292.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     298.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     304.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     311.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     317.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     323.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     329.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     336.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     342.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     348.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     355.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     361.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     367.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     373.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     380.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     386.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     392.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     398.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     405.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     411.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     417.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     423.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     430.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     436.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     442.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     448.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     455.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     461.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     467.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     474.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     480.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     486.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     492.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     499.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     505.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     511.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     517.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     524.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     530.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     536.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     542.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     549.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     555.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     561.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     567.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     574.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     580.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     586.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     593.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     599.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     605.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     611.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     618.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     624.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     630.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     636.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     643.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     649.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     655.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     661.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     668.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     673.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     680.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     686.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     692.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     698.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     707.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     714.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     720.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     726.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     732.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     739.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     745.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     751.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     758.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     764.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     770.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     776.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     783.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     789.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     795.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     801.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     808.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     814.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     820.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     826.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     833.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     839.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     845.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     851.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     858.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     864.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     870.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     877.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     883.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     889.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     895.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     902.0,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {},
+   "cpu_s": 13,
+   "profiles_pc": [
+    2,
+    2,
+    2,
+    2,
+    2,
+    1,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "profiles_dev": [
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    2,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "levels_pc": [
+    -36.0,
+    -18.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -12.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0,
+    -9.0
+   ],
+   "snr_dev": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    -1.5,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 5.1,
+    "pc_level": -30.0
+   },
+   "name": "near_tone_claps",
+   "ok": true,
+   "time_s": 90.1,
+   "stats": {
+    "bursts": 43,
+    "lost": 0,
+    "timeouts": 2
+   },
+   "session": "confirmed",
+   "sas": "462300",
+   "results": [
+    [
+     "INFO",
+     25.1
+    ],
+    [
+     "REQ",
+     28.1
+    ],
+    [
+     "WAIT",
+     33.2
+    ],
+    [
+     "GET",
+     35.6
+    ],
+    [
+     "CLEAR",
+     37.7
+    ],
+    [
+     "PUT",
+     63.1
+    ],
+    [
+     "WAIT",
+     73.5
+    ],
+    [
+     "GET",
+     87.9
+    ],
+    [
+     "CLEAR",
+     90.1
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 20,
+    "blocks_rx": 63,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 21,
+    "blocks_rx": 110,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 90.08,
+    "pc_prof": 4,
+    "pc_n": 1,
+    "pc_lvl": -15.0,
+    "dev_prof": 4,
+    "dev_lvl": -15.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 8.7,
+    "snr_pc": 6.9
+   },
+   "progress": [
+    [
+     3.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     8.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     15.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     25.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     28.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     31.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     33.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     35.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     37.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     47.3,
+     [
+      7933,
+      20023
+     ],
+     [
+      7930,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     56.7,
+     [
+      15652,
+      20023
+     ],
+     [
+      15651,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     63.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     65.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     67.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     69.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     71.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     73.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     83.2,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     [
+      7697,
+      10011
+     ]
+    ],
+    [
+     87.9,
+     null,
+     null,
+     [
+      7698,
+      10011
+     ],
+     null
+    ],
+    [
+     90.1,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 7,
+   "profiles_pc": [
+    2,
+    2,
+    2,
+    1,
+    2,
+    2,
+    4,
+    4,
+    4,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    5,
+    4,
+    5,
+    5,
+    5,
+    4
+   ],
+   "profiles_dev": [
+    2,
+    2,
+    2,
+    1,
+    1,
+    1,
+    2,
+    2,
+    4,
+    4,
+    4,
+    5,
+    4,
+    4,
+    4,
+    4,
+    5,
+    5,
+    5,
+    5,
+    4,
+    4
+   ],
+   "levels_pc": [
+    -36.0,
+    -21.0,
+    -15.0,
+    -15.0,
+    -15.0,
+    -15.0,
+    -15.0,
+    -15.0
+   ],
+   "snr_dev": [
+    null,
+    3.3,
+    6.8,
+    8.8,
+    8.5,
+    8.9,
+    8.8,
+    8.7
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "near_loss20",
+   "ok": true,
+   "time_s": 83.6,
+   "stats": {
+    "bursts": 44,
+    "lost": 9,
+    "timeouts": 9
+   },
+   "session": "confirmed",
+   "sas": "089206",
+   "results": [
+    [
+     "INFO",
+     19.5
+    ],
+    [
+     "REQ",
+     21.4
+    ],
+    [
+     "WAIT",
+     27.7
+    ],
+    [
+     "GET",
+     29.7
+    ],
+    [
+     "CLEAR",
+     31.6
+    ],
+    [
+     "PUT",
+     47.9
+    ],
+    [
+     "WAIT",
+     61.6
+    ],
+    [
+     "GET",
+     79.3
+    ],
+    [
+     "CLEAR",
+     83.6
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 16,
+    "blocks_rx": 62,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 111,
+    "blocks_bad": 2,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 83.65,
+    "pc_prof": 6,
+    "pc_n": 1,
+    "pc_lvl": -9.0,
+    "dev_prof": 7,
+    "dev_lvl": -15.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 14.7,
+    "snr_pc": 15.6
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     6.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     9.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     15.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     17.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     19.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     21.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     23.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     25.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     27.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     29.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     31.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     41.2,
+     [
+      12222,
+      20023
+     ],
+     [
+      12220,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     47.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     49.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     52.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     55.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     57.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     59.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     61.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     71.2,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     79.3,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     81.7,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     83.6,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 6,
+   "profiles_pc": [
+    2,
+    3,
+    3,
+    3,
+    3,
+    5,
+    5,
+    5,
+    6,
+    6,
+    6,
+    6,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    5,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6
+   ],
+   "profiles_dev": [
+    2,
+    2,
+    3,
+    3,
+    3,
+    3,
+    5,
+    6,
+    6,
+    6,
+    6,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7
+   ],
+   "levels_pc": [
+    -36.0,
+    -21.0,
+    -9.0,
+    -9.0,
+    -15.0,
+    -15.0,
+    -9.0,
+    -15.0,
+    -9.0
+   ],
+   "snr_dev": [
+    10.9,
+    null,
+    14.4,
+    14.4,
+    15.3,
+    14.9,
+    14.2,
+    15.2,
+    14.7
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "too_loud",
+   "ok": true,
+   "time_s": 58.9,
+   "stats": {
+    "bursts": 38,
+    "lost": 0,
+    "timeouts": 0
+   },
+   "session": "confirmed",
+   "sas": "552788",
+   "results": [
+    [
+     "INFO",
+     10.8
+    ],
+    [
+     "REQ",
+     12.8
+    ],
+    [
+     "WAIT",
+     16.6
+    ],
+    [
+     "GET",
+     18.6
+    ],
+    [
+     "CLEAR",
+     20.5
+    ],
+    [
+     "PUT",
+     39.4
+    ],
+    [
+     "WAIT",
+     48.9
+    ],
+    [
+     "GET",
+     57.0
+    ],
+    [
+     "CLEAR",
+     58.9
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 63,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 109,
+    "blocks_bad": 5,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 58.86,
+    "pc_prof": 7,
+    "pc_n": 1,
+    "pc_lvl": -30.0,
+    "dev_prof": 7,
+    "dev_lvl": -30.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 14.8,
+    "snr_pc": 15.2
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     5.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     8.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     10.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     14.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     30.0,
+     [
+      11364,
+      20023
+     ],
+     [
+      11362,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     36.0,
+     [
+      17582,
+      20023
+     ],
+     [
+      17581,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     39.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     41.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     43.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     45.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     47.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     48.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     57.0,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     58.9,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 6,
+   "profiles_pc": [
+    2,
+    3,
+    3,
+    3,
+    5,
+    6,
+    6,
+    6,
+    7,
+    7,
+    6,
+    7,
+    7,
+    6,
+    7,
+    6,
+    6,
+    7,
+    7
+   ],
+   "profiles_dev": [
+    2,
+    3,
+    3,
+    5,
+    6,
+    6,
+    6,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7
+   ],
+   "levels_pc": [
+    -36.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0
+   ],
+   "snr_dev": [
+    13.9,
+    14.5,
+    14.7,
+    14.4,
+    14.2,
+    15.0,
+    14.8
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "too_quiet",
+   "ok": true,
+   "time_s": 59.9,
+   "stats": {
+    "bursts": 36,
+    "lost": 0,
+    "timeouts": 0
+   },
+   "session": "confirmed",
+   "sas": "084573",
+   "results": [
+    [
+     "INFO",
+     12.5
+    ],
+    [
+     "REQ",
+     14.7
+    ],
+    [
+     "WAIT",
+     18.7
+    ],
+    [
+     "GET",
+     20.8
+    ],
+    [
+     "CLEAR",
+     22.7
+    ],
+    [
+     "PUT",
+     40.4
+    ],
+    [
+     "WAIT",
+     49.9
+    ],
+    [
+     "GET",
+     58.0
+    ],
+    [
+     "CLEAR",
+     59.9
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 18,
+    "blocks_rx": 63,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 18,
+    "blocks_rx": 109,
+    "blocks_bad": 0,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 59.87,
+    "pc_prof": 7,
+    "pc_n": 1,
+    "pc_lvl": -9.0,
+    "dev_prof": 7,
+    "dev_lvl": -9.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 15.0,
+    "snr_pc": 15.2
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     6.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     9.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     14.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     22.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     32.3,
+     [
+      11149,
+      20023
+     ],
+     [
+      11147,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     40.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     42.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     44.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     46.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     48.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     49.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     58.0,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     59.9,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 6,
+   "profiles_pc": [
+    2,
+    2,
+    2,
+    2,
+    4,
+    5,
+    5,
+    5,
+    6,
+    6,
+    6,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7
+   ],
+   "profiles_dev": [
+    2,
+    2,
+    3,
+    4,
+    4,
+    5,
+    5,
+    6,
+    6,
+    6,
+    6,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7,
+    7
+   ],
+   "levels_pc": [
+    -36.0,
+    -27.0,
+    -18.0,
+    -9.0,
+    -9.0,
+    -9.0
+   ],
+   "snr_dev": [
+    3.9,
+    10.8,
+    14.0,
+    14.8,
+    14.8,
+    15.1
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "moved_near",
+   "ok": true,
+   "time_s": 53.6,
+   "stats": {
+    "bursts": 38,
+    "lost": 0,
+    "timeouts": 0,
+    "moved_at": 34.1
+   },
+   "session": "confirmed",
+   "sas": "202159",
+   "results": [
+    [
+     "INFO",
+     10.8
+    ],
+    [
+     "REQ",
+     12.8
+    ],
+    [
+     "WAIT",
+     16.4
+    ],
+    [
+     "GET",
+     18.3
+    ],
+    [
+     "CLEAR",
+     20.1
+    ],
+    [
+     "PUT",
+     34.1
+    ],
+    [
+     "WAIT",
+     43.3
+    ],
+    [
+     "GET",
+     51.7
+    ],
+    [
+     "CLEAR",
+     53.6
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 62,
+    "blocks_bad": 1,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 19,
+    "blocks_rx": 107,
+    "blocks_bad": 7,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 53.55,
+    "pc_prof": 6,
+    "pc_n": 1,
+    "pc_lvl": -24.0,
+    "dev_prof": 7,
+    "dev_lvl": -18.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 16.3,
+    "snr_pc": 16.9
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     5.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     8.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     10.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     14.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     27.6,
+     [
+      12865,
+      20023
+     ],
+     [
+      12863,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     31.6,
+     [
+      18225,
+      20023
+     ],
+     [
+      18225,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     34.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     35.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     37.7,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     39.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     41.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     43.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     51.7,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     53.6,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 6,
+   "profiles_pc": [
+    2,
+    3,
+    3,
+    3,
+    5,
+    7,
+    8,
+    8,
+    8,
+    9,
+    9,
+    9,
+    9,
+    6,
+    6,
+    6,
+    6,
+    6,
+    6
+   ],
+   "profiles_dev": [
+    2,
+    3,
+    3,
+    5,
+    7,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    7,
+    8,
+    6,
+    6,
+    7,
+    7
+   ],
+   "levels_pc": [
+    -36.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -24.0,
+    -24.0
+   ],
+   "snr_dev": [
+    18.5,
+    20.7,
+    21.2,
+    20.8,
+    15.2,
+    16.2,
+    16.3
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "moved_mid",
+   "ok": true,
+   "time_s": 76.6,
+   "stats": {
+    "bursts": 44,
+    "lost": 0,
+    "timeouts": 0,
+    "moved_at": 34.6
+   },
+   "session": "confirmed",
+   "sas": "502449",
+   "results": [
+    [
+     "INFO",
+     10.8
+    ],
+    [
+     "REQ",
+     12.8
+    ],
+    [
+     "WAIT",
+     16.4
+    ],
+    [
+     "GET",
+     18.3
+    ],
+    [
+     "CLEAR",
+     20.1
+    ],
+    [
+     "PUT",
+     34.6
+    ],
+    [
+     "WAIT",
+     45.9
+    ],
+    [
+     "GET",
+     74.2
+    ],
+    [
+     "CLEAR",
+     76.6
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 22,
+    "blocks_rx": 61,
+    "blocks_bad": 5,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 22,
+    "blocks_rx": 107,
+    "blocks_bad": 11,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 76.59,
+    "pc_prof": 3,
+    "pc_n": 1,
+    "pc_lvl": -24.0,
+    "dev_prof": 3,
+    "dev_lvl": -15.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": 7.4,
+    "snr_pc": 8.5
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     5.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     8.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     10.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     14.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     27.6,
+     [
+      12650,
+      20023
+     ],
+     [
+      12649,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     31.6,
+     [
+      17368,
+      20023
+     ],
+     [
+      17367,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     34.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     36.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     38.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     41.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     43.5,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     45.9,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     55.8,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     [
+      4060,
+      10011
+     ]
+    ],
+    [
+     65.2,
+     null,
+     null,
+     [
+      4063,
+      10011
+     ],
+     [
+      8125,
+      10011
+     ]
+    ],
+    [
+     69.3,
+     null,
+     null,
+     [
+      8126,
+      10011
+     ],
+     [
+      9155,
+      10011
+     ]
+    ],
+    [
+     74.2,
+     null,
+     null,
+     [
+      9155,
+      10011
+     ],
+     null
+    ],
+    [
+     76.6,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 7,
+   "profiles_pc": [
+    2,
+    3,
+    3,
+    3,
+    5,
+    7,
+    8,
+    8,
+    8,
+    9,
+    9,
+    8,
+    8,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3,
+    3
+   ],
+   "profiles_dev": [
+    2,
+    3,
+    3,
+    5,
+    7,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    4,
+    2,
+    3,
+    3,
+    3,
+    3,
+    4,
+    2,
+    3
+   ],
+   "levels_pc": [
+    -36.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -24.0,
+    -24.0,
+    -24.0
+   ],
+   "snr_dev": [
+    18.5,
+    20.7,
+    21.2,
+    20.8,
+    7.1,
+    7.2,
+    7.9,
+    7.4
+   ]
+  },
+  {
+   "first_heard": {
+    "t": 1.8,
+    "pc_level": -36.0
+   },
+   "name": "moved_far",
+   "ok": true,
+   "time_s": 188.9,
+   "stats": {
+    "bursts": 64,
+    "lost": 0,
+    "timeouts": 0,
+    "moved_at": 34.4
+   },
+   "session": "confirmed",
+   "sas": "766863",
+   "results": [
+    [
+     "INFO",
+     10.8
+    ],
+    [
+     "REQ",
+     12.8
+    ],
+    [
+     "WAIT",
+     16.4
+    ],
+    [
+     "GET",
+     18.3
+    ],
+    [
+     "CLEAR",
+     20.1
+    ],
+    [
+     "PUT",
+     34.4
+    ],
+    [
+     "WAIT",
+     59.0
+    ],
+    [
+     "GET",
+     183.6
+    ],
+    [
+     "CLEAR",
+     188.9
+    ]
+   ],
+   "errors": null,
+   "pc_stats": {
+    "bursts_rx": 32,
+    "blocks_rx": 61,
+    "blocks_bad": 10,
+    "acks_bad_tag": 0
+   },
+   "dev_stats": {
+    "bursts_rx": 32,
+    "blocks_rx": 107,
+    "blocks_bad": 10,
+    "acks_bad_tag": 0
+   },
+   "last": {
+    "t": 188.89,
+    "pc_prof": 1,
+    "pc_n": 1,
+    "pc_lvl": -18.0,
+    "dev_prof": 1,
+    "dev_lvl": -9.0,
+    "heard": true,
+    "ok": true,
+    "snr_dev": -0.2,
+    "snr_pc": 2.5
+   },
+   "progress": [
+    [
+     3.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     5.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     8.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     10.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     12.8,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     14.6,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     16.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     18.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     20.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     27.6,
+     [
+      13079,
+      20023
+     ],
+     [
+      13077,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     31.5,
+     [
+      17582,
+      20023
+     ],
+     [
+      17581,
+      20023
+     ],
+     null,
+     null
+    ],
+    [
+     34.4,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     36.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     38.3,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     45.2,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     52.1,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     59.0,
+     null,
+     null,
+     null,
+     null
+    ],
+    [
+     71.7,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     null
+    ],
+    [
+     80.2,
+     null,
+     null,
+     [
+      0,
+      10011
+     ],
+     [
+      422,
+      10011
+     ]
+    ],
+    [
+     88.9,
+     null,
+     null,
+     [
+      427,
+      10011
+     ],
+     [
+      1278,
+      10011
+     ]
+    ],
+    [
+     97.5,
+     null,
+     null,
+     [
+      1283,
+      10011
+     ],
+     [
+      2134,
+      10011
+     ]
+    ],
+    [
+     106.2,
+     null,
+     null,
+     [
+      2138,
+      10011
+     ],
+     [
+      2990,
+      10011
+     ]
+    ],
+    [
+     114.8,
+     null,
+     null,
+     [
+      2993,
+      10011
+     ],
+     [
+      3846,
+      10011
+     ]
+    ],
+    [
+     123.5,
+     null,
+     null,
+     [
+      3849,
+      10011
+     ],
+     [
+      4701,
+      10011
+     ]
+    ],
+    [
+     132.1,
+     null,
+     null,
+     [
+      4704,
+      10011
+     ],
+     [
+      5557,
+      10011
+     ]
+    ],
+    [
+     140.7,
+     null,
+     null,
+     [
+      5560,
+      10011
+     ],
+     [
+      6413,
+      10011
+     ]
+    ],
+    [
+     149.2,
+     null,
+     null,
+     [
+      6415,
+      10011
+     ],
+     [
+      7055,
+      10011
+     ]
+    ],
+    [
+     157.8,
+     null,
+     null,
+     [
+      7056,
+      10011
+     ],
+     [
+      7483,
+      10011
+     ]
+    ],
+    [
+     166.3,
+     null,
+     null,
+     [
+      7484,
+      10011
+     ],
+     [
+      8339,
+      10011
+     ]
+    ],
+    [
+     175.0,
+     null,
+     null,
+     [
+      8340,
+      10011
+     ],
+     [
+      9194,
+      10011
+     ]
+    ],
+    [
+     183.6,
+     null,
+     null,
+     [
+      9195,
+      10011
+     ],
+     null
+    ],
+    [
+     188.9,
+     null,
+     null,
+     null,
+     null
+    ]
+   ],
+   "files": {
+    "file4": 354,
+    "file3": 10011
+   },
+   "cpu_s": 10,
+   "profiles_pc": [
+    2,
+    3,
+    3,
+    3,
+    5,
+    7,
+    8,
+    8,
+    8,
+    9,
+    9,
+    8,
+    8,
+    6,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1
+   ],
+   "profiles_dev": [
+    2,
+    3,
+    3,
+    5,
+    7,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    9,
+    0,
+    1,
+    1,
+    1,
+    2,
+    0,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    1,
+    0,
+    1,
+    1,
+    1,
+    1
+   ],
+   "levels_pc": [
+    -36.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -30.0,
+    -24.0,
+    -18.0,
+    -18.0,
+    -18.0,
+    -18.0,
+    -18.0
+   ],
+   "snr_dev": [
+    18.5,
+    20.7,
+    21.2,
+    20.8,
+    -2.2,
+    -0.5,
+    -1.3,
+    -0.9,
+    0.1,
+    1.0,
+    1.1
+   ]
+  }
+ ]
+}

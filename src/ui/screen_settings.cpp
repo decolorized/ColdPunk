@@ -57,7 +57,9 @@
 #include "../crypto/memzero.h"
 #include "../hal/touch_map.h"
 #include "../hal/display_drivers.h"
+#include "../hal/audio.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,7 +74,8 @@ enum {
     SET_WIPE_PW,                                       // 0.3.22
     SET_WIPE_LIMIT,                                    // 0.3.22
     SET_BACKUP,                                        // 0.3.27
-    SET_EFC                                            // 0.3.28
+    SET_EFC,                                           // 0.3.28
+    SET_AUDIO_VOL                                      // 0.3.38
 };
 
 // 0.3.20: the logos of the progress page, in the order Settings lists them.
@@ -282,6 +285,12 @@ static void settings_build(void* arg) {
 
     add(LV_SYMBOL_SHUFFLE,  TX(XSTR_SETTINGS_NETWORK),
         net_name(c->s.network), SET_NET);
+
+    // 0.3.38: upper limit of the speaker in the sound exchange (§8.3).
+    if (mw_hal_caps()->has_audio && mw_audio_available()) {
+        snprintf(buf, sizeof(buf), "%u%%", mw_audio_vol_pct(c->s.audio_vol));
+        add(LV_SYMBOL_AUDIO, TX(XSTR_AU_MAX_VOL), buf, SET_AUDIO_VOL);
+    }
 
     add(LV_SYMBOL_LIST,     TX(XSTR_DEBUG_LOG),
         c->s.debug_log ? TX(XSTR_ON) : TX(XSTR_OFF), SET_DEBUG);
@@ -2362,6 +2371,30 @@ void mw_screen_settings_run(void) {
             const int i = mw_ui_choose(TX(XSTR_ROTATION), items, 4, (int)cur);
             if (i >= 0 && (uint8_t)i != cur && rotation_try(cur, (uint8_t)i)) {
                 s_set.s.rotation = (uint8_t)i;
+                dirty = true;
+            }
+            break;
+        }
+
+        case SET_AUDIO_VOL: {
+            // 10 % steps; the exchange starts quiet anyway (§8.4), this is
+            // only the ceiling: L_max = -5.9 + 20 lg(p / 100) dBFS RMS.
+            char        labels[10][24];
+            const char* items[10];
+            const unsigned cur = mw_audio_vol_pct(s_set.s.audio_vol);
+            int sel = 6;
+            for (int k = 0; k < 10; k++) {
+                const unsigned p = 10u * (unsigned)(k + 1);
+                snprintf(labels[k], sizeof(labels[k]), "%u%% (%d dBFS)%s", p,
+                         (int)lrintf(cpa1_max_level_dbfs(p)),
+                         p == MW_AUDIO_MAX_VOL_PCT ? " *" : "");
+                items[k] = labels[k];
+                if (p == cur) sel = k;
+            }
+            const int i = mw_ui_choose(TX(XSTR_AU_MAX_VOL), items, 10, sel);
+            if (i >= 0 && 10u * (unsigned)(i + 1) != cur) {
+                s_set.s.audio_vol = (uint8_t)(10 * (i + 1));
+                MW_LOGI("settings", "sound exchange max volume %u%%", (unsigned)s_set.s.audio_vol);
                 dirty = true;
             }
             break;

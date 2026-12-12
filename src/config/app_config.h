@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.35"
+#define MW_FIRMWARE_VERSION      "0.3.38"
 // 2026-12-01 (rollback_once.md): the format of what the firmware stores
 // (password record, directories, wallet and key image files, settings).
 // Raised whenever an older firmware could no longer read the files of a
@@ -141,6 +141,10 @@
 //   MW_USE_CAMERA  the camera: animated QR scanned from the wallet app
 //                  (Feather), on boards whose header has HAS_CAMERA 1. The
 //                  QR codes the device shows (address, view key) stay.
+//   MW_USE_AUDIO   0.3.38: the sound link CPA1 (speaker + microphone,
+//                  tools/docs/audio_link.md), on boards whose header has
+//                  HAS_AUDIO 1 (ES3C28P). Started only from the wallet menu
+//                  item "Обмен звуком".
 //
 // With MW_USE_SERIAL 0 (the default) and "USB CDC On Boot: Disabled" no COM
 // port appears at all; UART0 carries the text log.
@@ -165,6 +169,13 @@
 #endif
 #ifndef MW_USE_CAMERA
 #define MW_USE_CAMERA 1
+#endif
+#ifndef MW_USE_AUDIO
+#define MW_USE_AUDIO  1
+#endif
+// §8.3: upper limit of the device speaker, % of full scale (70 % = -9 dBFS RMS).
+#ifndef MW_AUDIO_MAX_VOL_PCT
+#define MW_AUDIO_MAX_VOL_PCT  70
 #endif
 
 // TZ 8.4: no networking is ever compiled in.

@@ -11,6 +11,7 @@
 static struct {
     bool            inited;
     bool            debug;
+    bool            quiet;      // 0.3.36: see mw_log_set_quiet()
     mw_log_sink_fn  sink;
     void*           sink_ctx;
     mw_log_lock_fn  lock;
@@ -46,6 +47,8 @@ void mw_log_set_lock(mw_log_lock_fn lock, mw_log_lock_fn unlock, void* ctx) {
 
 void mw_log_set_debug(bool on)  { g.debug = on; }
 bool mw_log_debug_enabled(void) { return g.debug; }
+void mw_log_set_quiet(bool on)  { if (!g.inited) mw_log_init(); g.quiet = on; }
+bool mw_log_quiet(void)         { return g.quiet; }
 
 char mw_log_level_char(mw_log_level_t level) {
     switch (level) {
@@ -64,6 +67,7 @@ void mw_log_write(mw_log_level_t level, const char* tag, const char* fmt, ...) {
     // task 3: PROGRESS, ERROR and INFO describe what the device is doing and
     // always reach the host; DEBUG is the extended stream of the debug mode.
     if (level == MW_LOG_DEBUG && !g.debug) return;
+    if (g.quiet) return;                  // 0.3.36: masked wipe running
     if (!fmt) return;
 
     char line[MW_LOG_LINE_MAX];

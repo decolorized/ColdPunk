@@ -6,17 +6,20 @@
 #                  into "logo" "raw": both spellings are taken.
 #   -Action write  src\config\links_config.h for -Links, as cp_links of
 #                  lib.sh: the MW_USE_* of app_config.h; the default
-#                  (hid,sd,camera) writes nothing. Rewritten only on a change.
-# Links: serial, hid, sd, camera ("qr": the old name), as one list (hid,sd or hid+sd; cmd splits the
+#                  (hid,sd,camera,audio) writes nothing. Rewritten only on a change.
+# Links: serial, hid, sd, camera ("qr": the old name), audio (0.3.38), as one list (hid,sd or hid+sd; cmd splits the
 # commas, so they also come as separate words). The old kind "hid" alone is
 # the links list "hid" now; KIND=hid in coldpunk.conf is release.
 [CmdletBinding(PositionalBinding = $false)]
 param([string]$Action = 'args', [string]$ConfKind = '', [string]$ConfLayout = '',
-      [string]$ConfLinks = '', [string]$ConfLogo = '', [string]$Links = '', [string]$Out = '',
+      [string]$ConfLinks = '', [string]$ConfAudioAsked = '', [string]$ConfLogo = '', [string]$Links = '', [string]$Out = '',
       [Parameter(ValueFromRemainingArguments = $true)] $Rest)
 $ErrorActionPreference = 'Stop'
-$Default = 'hid,sd,camera'
-$Names = @('serial', 'hid', 'sd', 'camera')
+$Default = 'hid,sd,camera,audio'
+# 0.3.38: coldpunk.conf written before audio existed (no AUDIO_ASKED=1) with
+# the old default means the default, which now includes audio.
+$OldDefault = 'hid,sd,camera'
+$Names = @('serial', 'hid', 'sd', 'camera', 'audio')
 
 # A list with , or + -> the known names in a fixed order; $null for an unknown one.
 function Norm([string]$l) {
@@ -64,7 +67,7 @@ foreach ($a in @($Rest)) {
   if (@('16', '8ab', '8', '4ab', '4') -contains $s.ToLower()) { $layout = $s.ToLower(); continue }
   $n = Norm $s
   if (-not $n) {
-    Write-Output "ERR=unknown argument '$s' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera, logo=auto|raw|lz4|svg|none)"
+    Write-Output "ERR=unknown argument '$s' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera,audio, logo=auto|raw|lz4|svg|none)"
     exit 0
   }
   $la += $n
@@ -77,7 +80,10 @@ if (-not $layout) { $layout = $ConfLayout }
 if (-not $layout) { $layout = '16' }
 $links = ''
 if ($la.Count -gt 0) { $links = Norm ($la -join ',') }
-if (-not $links -and $ConfLinks) { $links = Norm $ConfLinks }
+if (-not $links -and $ConfLinks) {
+  $links = Norm $ConfLinks
+  if ($links -eq $OldDefault -and $ConfAudioAsked -ne '1') { $links = $Default }
+}
 if (-not $links) { $links = $Default }
 if ($wantLogo) { Write-Output "ERR=logo= needs a value (auto, raw, lz4, svg or none)"; exit 0 }
 if (-not $logo -and ($Logos -contains $ConfLogo.ToLower())) { $logo = $ConfLogo.ToLower() }

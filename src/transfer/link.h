@@ -162,6 +162,7 @@ enum {
 // REQ.arg
 #define MW_LINK_REQ_ADDRESS     1     // primary address (JSON)
 #define MW_LINK_REQ_VIEWONLY    2     // address + private view key + height
+#define MW_LINK_REQ_PUBKEYS     3     // address + public spend / view keys (0.3.38)
 
 // Device state (STATUS / INFO).
 #define MW_LINK_STATE_LOCKED    0     // start-up game or password prompt
@@ -175,6 +176,8 @@ enum {
 #define MW_LINK_CAP_MSC         (1u << 2)
 #define MW_LINK_CAP_AUTO_KIND   (1u << 3)
 #define MW_LINK_CAP_REQ         (1u << 4)
+#define MW_LINK_CAP_AUDIO       (1u << 5)   // the sound link (CPA1) is available
+#define MW_LINK_CAP_REQ_PUBKEYS (1u << 6)   // REQ 3 is understood
 
 // INFO response payload, fixed layout (128 bytes):
 //     0   u8   protocol version
@@ -212,7 +215,8 @@ enum {
 
 typedef enum {
     MW_LINK_TRANSPORT_SERIAL = 0,
-    MW_LINK_TRANSPORT_HID    = 1
+    MW_LINK_TRANSPORT_HID    = 1,
+    MW_LINK_TRANSPORT_AUDIO  = 2      // CPA1, tools/docs/audio_link.md (no framing here)
 } mw_link_transport_t;
 
 // ---------------------------------------------------------------------------
@@ -330,6 +334,10 @@ typedef struct {
 } mw_link_port_t;
 
 mw_err_t mw_link_init(void);                 // idempotent; clears both boxes
+bool     mw_link_inited(void);
+// 0.3.38: the sound link announces itself in INFO.caps (bit 5) while its
+// screen is open. Independent of the USB caps of mw_link_set_up().
+void     mw_link_set_audio(bool on);
 void     mw_link_deinit(void);               // frees everything
 void     mw_link_set_port(const mw_link_port_t* port);
 void     mw_link_set_info_provider(mw_link_info_fn fn, void* ctx);

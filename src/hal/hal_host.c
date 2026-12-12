@@ -573,7 +573,8 @@ static const mw_hal_caps_t s_caps = {
     false,          /* has_usb     */
     false,          /* has_psram   */
     0,              /* psram_size_mb */
-    "host"
+    "host",
+    false           /* has_audio (0.3.38) */
 };
 
 const mw_hal_caps_t* mw_hal_caps(void) { return &s_caps; }

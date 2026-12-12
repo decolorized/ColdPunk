@@ -17,8 +17,8 @@ rem ---- :init SCRIPT [KIND] [LAYOUT] [LINKS] --------------------------------
 rem ROOT (the caller's folder), TC, TD (short drive letter), PROFILE, SUFFIX,
 rem LINKS, the flash layout (LAYOUT, FLASH_MB, AB, PT_CSV; 2026-11,
 rem docs\flash_layouts.md). Any order, any left out (coldpunk.conf, then the
-rem defaults): "build.bat 8ab" is "build.bat release 8ab hid,sd,camera". LINKS
-rem (2026-11-28): serial, hid, sd, camera (tools\build\links.ps1).
+rem defaults): "build.bat 8ab" is "build.bat release 8ab hid,sd,camera,audio". LINKS
+rem (2026-11-28): serial, hid, sd, camera, audio (0.3.38) (tools\build\links.ps1).
 :init
 set "SCRIPT=%~1"
 set "CLI_VERSION=1.5.1"
@@ -54,7 +54,7 @@ set "LINKS="
 set "LOGO="
 set "LSUF="
 set "ERR="
-for /f "usebackq tokens=1,* delims==" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\links.ps1" -Action args -ConfKind "%CONF_KIND%" -ConfLayout "%CONF_LAYOUT%" -ConfLinks "%CONF_LINKS%" -ConfLogo "%CONF_LOGO%" %ARGS%`) do set "%%A=%%B"
+for /f "usebackq tokens=1,* delims==" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\links.ps1" -Action args -ConfKind "%CONF_KIND%" -ConfLayout "%CONF_LAYOUT%" -ConfLinks "%CONF_LINKS%" -ConfAudioAsked "%CONF_AUDIO_ASKED%" -ConfLogo "%CONF_LOGO%" %ARGS%`) do set "%%A=%%B"
 if defined ERR (
     echo %SCRIPT%: %ERR%
     exit /b 1
@@ -135,6 +135,7 @@ set "CONF_TYPE="
 set "CONF_KIND="
 set "CONF_USERS="
 set "CONF_LINKS="
+set "CONF_AUDIO_ASKED="
 set "CONF_LOGO="
 if not exist "%ROOT%\coldpunk.conf" exit /b 0
 for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
@@ -144,6 +145,7 @@ for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
     if /i "%%A"=="KIND"   if not defined CONF_KIND   for %%V in (release debug hid) do if /i "%%B"=="%%V" set "CONF_KIND=%%V"
     if /i "%%A"=="USERS"  if not defined CONF_USERS  set "CONF_USERS=%%B"
     if /i "%%A"=="LINKS"  if not defined CONF_LINKS  set "CONF_LINKS=%%B"
+    if /i "%%A"=="AUDIO_ASKED" set "CONF_AUDIO_ASKED=%%B"
     if /i "%%A"=="LOGO"   if not defined CONF_LOGO   for %%V in (auto raw lz4 svg none) do if /i "%%B"=="%%V" set "CONF_LOGO=%%V"
 )
 exit /b 0

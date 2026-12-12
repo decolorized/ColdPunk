@@ -48,6 +48,7 @@ typedef struct {
     bool     has_psram;
     uint32_t psram_size_mb;
     const char* board_name;
+    bool     has_audio;      // 0.3.38: codec + speaker + mic, sound link CPA1
 } mw_hal_caps_t;
 
 const mw_hal_caps_t* mw_hal_caps(void);

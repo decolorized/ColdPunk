@@ -886,6 +886,24 @@ mw_err_t mw_ops_wallet_export(const mw_account_keys_t* keys, mw_network_t net,
                               bool with_view_key, char* out, size_t cap,
                               size_t* len)
 {
+    return mw_ops_wallet_export_ex(keys, net, wallet_name, restore_height,
+                                   with_view_key ? MW_EXPORT_VIEW_KEY : 0u, out, cap, len);
+}
+
+static void hex32(const uint8_t* b, char out[65]) {
+    static const char hexd[] = "0123456789abcdef";
+    for (int i = 0; i < 32; ++i) {
+        out[2 * i] = hexd[b[i] >> 4];
+        out[2 * i + 1] = hexd[b[i] & 0x0f];
+    }
+    out[64] = '\0';
+}
+
+mw_err_t mw_ops_wallet_export_ex(const mw_account_keys_t* keys, mw_network_t net,
+                                 const char* wallet_name, uint32_t restore_height,
+                                 unsigned what, char* out, size_t cap, size_t* len)
+{
+    const bool with_view_key = (what & MW_EXPORT_VIEW_KEY) != 0;
     mw_address_t addr;
     char a[MW_ADDRESS_STR_MAX];
     char name[3 * 32 + 8];
@@ -915,6 +933,15 @@ mw_err_t mw_ops_wallet_export(const mw_account_keys_t* keys, mw_network_t net,
         mw_memzero(hex, sizeof hex);
         if (m < 0 || (size_t)(n + m) >= cap) { mw_memzero(out, cap); return MW_ERR_TOO_MANY; }
         n += m;
+    }
+    if (what & MW_EXPORT_PUBKEYS) {
+        char ps[65], pv[65];
+        hex32(keys->pub.spend.b, ps);
+        hex32(keys->pub.view.b, pv);
+        const int k = snprintf(out + n, cap - (size_t)n,
+                               ",\n  \"public_spend_key\": \"%s\",\n  \"public_view_key\": \"%s\"", ps, pv);
+        if (k < 0 || (size_t)(n + k) >= cap) { mw_memzero(out, cap); return MW_ERR_TOO_MANY; }
+        n += k;
     }
     const int m = snprintf(out + n, cap - (size_t)n, "\n}\n");
     if (m < 0 || (size_t)(n + m) >= cap) { mw_memzero(out, cap); return MW_ERR_TOO_MANY; }

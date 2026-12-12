@@ -64,20 +64,37 @@ bool mw_efc_arb(void);
 // or a board without a fuel gauge).
 bool mw_efc_power_ok(void);
 // The next password attempt (with `fails` wrong ones before it) will burn a
-// bit first: the shell says so and asks the on-screen code.
+// bit BEFORE the check (no valid series, and failed attempts or a flash
+// rollback seen): the shell says so and asks the on-screen code.
 bool mw_efc_next_burns(uint8_t fails);
+// The next attempt may burn (before or right after the check): it needs the
+// power for a burn (mw_efc_power_ok), or it is not checked at all.
+bool mw_efc_attempt_needs_power(void);
+// Wrong attempts of the series kept in RTC memory (0 without one).
+uint8_t mw_efc_series_fails(void);
 // After a correct login: active and (MW_EFC_FORCE_LEFT or fewer left, or the
 // anti-rollback signal): the owner has to turn it off, no way around.
 bool mw_efc_must_turn_off(void);
 
 // ---- device_auth.c ----------------------------------------------------------
-// Before a login attempt is counted and checked. MW_OK: go on.
+// Before a login attempt is counted and checked. *fails: the flash counter;
+// raised to the series' count from RTC memory when that is larger. MW_OK: go on.
 //   MW_ERR_TOO_MANY  no series left: the caller erases the device
-//   MW_ERR_RANGE     a bit is due and the power is too low: nothing checked
-//   MW_ERR_IO        a bit is due and the burn failed: nothing checked
-mw_err_t mw_efc_before_attempt(uint8_t fails);
-// A correct password (login or re-check): the series is over.
+//   MW_ERR_RANGE     a bit may be due and the power is too low: nothing checked
+//   MW_ERR_IO        a bit was due and the burn failed: nothing checked
+mw_err_t mw_efc_before_attempt(uint8_t* fails);
+// The attempt is counted (flash counter now `fails`): the series in RTC
+// memory gets the same count, before the check.
+void     mw_efc_attempt_counted(uint8_t fails);
+// The password was wrong: without a valid series its bit is burned now and
+// the series opened. MW_ERR_TOO_MANY: no series left (erase); other errors:
+// the bit could not be burned (the next attempt burns before the check).
+mw_err_t mw_efc_attempt_wrong(uint8_t fails);
+// A correct password (login or re-check) or a new password: the series is
+// over and the eFuse count is remembered as "seen".
 void     mw_efc_attempt_ok(void);
+// The password record is gone (factory reset): the series is dropped.
+void     mw_efc_series_drop(void);
 // Enabling / turning off; the caller has checked the password already
 // (mw_device_auth_efc_enable / _off). MW_ERR_NOT_SUPPORTED: not in a state
 // that allows it; MW_ERR_RANGE: power; MW_ERR_IO: burn or record failed.
@@ -93,6 +110,10 @@ int      mw_efc_hw_count(void);          // popcount of SECURE_VERSION, -1 error
 mw_err_t mw_efc_hw_burn(int n);          // burn the next n zero bits
 unsigned mw_efc_hw_flags(void);          // MW_EFC_HW_*
 bool     mw_efc_hw_power_ok(void);
+// RTC_NOINIT memory for the series (survives restarts, not a power cut).
+#define MW_EFC_RTC_LEN   24
+void     mw_efc_hw_rtc_read(uint8_t out[MW_EFC_RTC_LEN]);
+void     mw_efc_hw_rtc_write(const uint8_t in[MW_EFC_RTC_LEN]);
 
 #ifdef MW_HOST_BUILD
 // Tests: the emulated chip.
@@ -100,7 +121,8 @@ void mw_efc_host_set(int count, unsigned flags);
 void mw_efc_host_power(bool ok);
 void mw_efc_host_fail_burns(int n);      // the next n burns fail
 int  mw_efc_host_burns(void);            // burn calls so far
-void mw_efc_host_reboot(void);           // RAM state lost (power cycle)
+void mw_efc_host_reboot(void);           // restart: RTC memory kept
+void mw_efc_host_power_cycle(void);      // power cut: RTC memory lost
 #endif
 
 #ifdef __cplusplus

@@ -131,9 +131,40 @@ MW_TEST(test_long_lines_are_truncated_not_overflowed) {
     CHECK_EQ_STR(small, "[op] ");
 }
 
+// 0.3.36 (masked wipe, audit 2026-12-11): quiet mode drops every line,
+// for the sink and for the ring, whatever the level and the debug mode.
+MW_TEST(test_quiet_drops_everything) {
+    char line[MW_LOG_LINE_MAX];
+    mw_log_level_t lvl;
+
+    mw_log_init();
+    mw_log_set_sink(sink, NULL);
+    mw_log_set_debug(true);
+    drain();
+    s_sink_calls = 0;
+
+    mw_log_set_quiet(true);
+    CHECK(mw_log_quiet());
+    MW_LOGE("auth", "must not show");
+    MW_LOGI("hal", "must not show");
+    MW_LOGP("must not show");
+    MW_LOGD("x", "must not show");
+    CHECK_EQ_INT(s_sink_calls, 0);
+    CHECK(!mw_log_pop(&lvl, line, sizeof line));
+
+    mw_log_set_quiet(false);
+    CHECK(!mw_log_quiet());
+    MW_LOGE("t", "back");
+    CHECK_EQ_INT(s_sink_calls, 1);
+    CHECK(mw_log_pop(&lvl, line, sizeof line));
+    CHECK_EQ_STR(line, "[t] back");
+    mw_log_set_sink(NULL, NULL);
+}
+
 int main(void) {
     RUN_TEST(test_levels_and_sink);
     RUN_TEST(test_ring_order_and_overflow);
     RUN_TEST(test_long_lines_are_truncated_not_overflowed);
+    RUN_TEST(test_quiet_drops_everything);
     return mw_test_summary();
 }

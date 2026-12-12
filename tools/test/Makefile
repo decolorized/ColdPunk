@@ -20,7 +20,7 @@ BUILD   := build$(if $(filter 1,$(ASAN)),-asan,)
 
 CFLAGS  := -std=c11 -Wall -Wextra -Wno-unused-parameter -O2 -g \
            -I$(SRC) -I$(ROOT)/test -DMW_HOST_BUILD=1
-LDFLAGS :=
+LDFLAGS := -lm
 
 ifeq ($(ASAN),1)
 CFLAGS  += -fsanitize=address,undefined -fno-omit-frame-pointer -O1

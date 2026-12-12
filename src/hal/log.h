@@ -62,6 +62,12 @@ void mw_log_set_sink(mw_log_sink_fn sink, void* ctx);
 void mw_log_set_lock(mw_log_lock_fn lock, mw_log_lock_fn unlock, void* ctx);
 void mw_log_set_debug(bool on);
 bool mw_log_debug_enabled(void);
+// 0.3.36: quiet mode drops EVERY line (sink and ring) until the next
+// start. The masked wipe (password of the wipe, attempt limit) turns it on
+// first, so neither UART0 nor the USB host can see that a wipe happened
+// (owner's rule: nobody looking should understand it, audit 2026-12-11, C1).
+void mw_log_set_quiet(bool on);
+bool mw_log_quiet(void);
 
 // Formats and emits one line: "[tag] text".
 void mw_log_write(mw_log_level_t level, const char* tag, const char* fmt, ...)

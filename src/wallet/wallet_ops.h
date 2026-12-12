@@ -161,6 +161,15 @@ mw_err_t mw_ops_wallet_export(const mw_account_keys_t* keys, mw_network_t net,
                               bool with_view_key, char* out, size_t cap,
                               size_t* len);
 
+// 0.3.38: the same with a choice of extra fields. MW_EXPORT_PUBKEYS adds
+// "public_spend_key" and "public_view_key" (64 hex each; REQ 3 of the link
+// protocol, nothing secret). MW_EXPORT_VIEW_KEY adds the private view key.
+#define MW_EXPORT_VIEW_KEY  1u
+#define MW_EXPORT_PUBKEYS   2u
+mw_err_t mw_ops_wallet_export_ex(const mw_account_keys_t* keys, mw_network_t net,
+                                 const char* wallet_name, uint32_t restore_height,
+                                 unsigned what, char* out, size_t cap, size_t* len);
+
 // The same data as plain text (CRLF lines) for a file on the SD card: wallet
 // name, network, primary address, private view key, restore height and how
 // to restore a view-only wallet from it. MW_ERR_INVALID_ARG when the wallet

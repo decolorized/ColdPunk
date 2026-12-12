@@ -40,6 +40,9 @@ typedef struct {
     // 0.3.20: logo of the progress page chosen in Settings (blob byte 42):
     // MW_LOGO_PICK_* of src/ui/logo_select.h, 0 = the build's default.
     uint8_t         logo;
+    // 0.3.38: "Макс. громкость" of the sound exchange, percent 10..100
+    // (blob byte 43; 0 = MW_AUDIO_MAX_VOL_PCT, the default, 70 %).
+    uint8_t         audio_vol;
     uint8_t         version;
 } mw_settings_t;
 

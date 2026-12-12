@@ -41,10 +41,14 @@ cp_no_antirollback() {
 # (coldpunk.conf, then the defaults fill them): "build.sh 8ab" is
 # "build.sh release 8ab hid,sd,camera". LINKS (2026-11-28): the wallet's links
 # with the PC, serial, hid, sd and camera, as one list (hid,sd or hid+sd) or as
-# separate words; default hid,sd,camera ("qr" is the old name of camera).
+# separate words; default hid,sd,camera,audio ("qr" is the old name of camera).
+# 0.3.38: audio = the sound exchange (speaker + microphone, boards with a
+# codec only). A coldpunk.conf with the old default hid,sd,camera (written
+# before audio existed) is read as the new default.
 # The old kind "hid" alone is the links
 # list "hid" now.
-CP_LINKS_DEFAULT=hid,sd,camera
+CP_LINKS_DEFAULT=hid,sd,camera,audio
+CP_LINKS_OLD_DEFAULT=hid,sd,camera
 cp_links_norm() {
     # $1: a list with , or + -> the known names in a fixed order, or empty.
     m=
@@ -54,10 +58,10 @@ cp_links_norm() {
     done
     l=$m
     for x in $(printf '%s' "$l" | tr ',' ' '); do
-        case "$x" in serial|hid|sd|camera) ;; *) return 1 ;; esac
+        case "$x" in serial|hid|sd|camera|audio) ;; *) return 1 ;; esac
     done
     o=
-    for x in serial hid sd camera; do
+    for x in serial hid sd camera audio; do
         case ",$l," in *",$x,"*) o="${o:+$o,}$x" ;; esac
     done
     printf '%s' "$o"
@@ -78,7 +82,7 @@ cp_init() {
             16|8ab|8|4ab|4) LAYOUT=$a ;;
             logo=auto|logo=raw|logo=lz4|logo=svg|logo=none) LOGO=${a#logo=} ;;
             *) n=$(cp_links_norm "$a") && [ -n "$n" ] ||
-                   die "unknown argument '$a' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera, logo=auto|raw|lz4|svg|none)"
+                   die "unknown argument '$a' (release|debug, 16|8ab|8|4ab|4, links: serial,hid,sd,camera,audio, logo=auto|raw|lz4|svg|none)"
                la="${la:+$la,}$n" ;;
         esac
     done
@@ -147,6 +151,10 @@ cp_conf() {
     v=$(conf_get KIND);   case "$v" in release|debug) CONF_KIND=$v ;; hid) CONF_KIND=release ;; esac
     # LINKS (2026-11-28); KIND=hid of before: release, the default links.
     v=$(conf_get LINKS);  [ -z "$v" ] || CONF_LINKS=$(cp_links_norm "$v") || CONF_LINKS=
+    # 0.3.38: written before the audio link existed (no AUDIO_ASKED=1): the
+    # old default meant "the default", which now includes audio.
+    [ "$(conf_get AUDIO_ASKED)" = 1 ] || [ "$CONF_LINKS" != "$CP_LINKS_OLD_DEFAULT" ] ||
+        CONF_LINKS=$CP_LINKS_DEFAULT
     v=$(conf_get USERS);  case "$v" in ''|*[!0-9]*) ;; *) CONF_USERS=$v ;; esac
     v=$(conf_get LOGO);   case "$v" in auto|raw|lz4|svg|none) CONF_LOGO=$v ;; esac
 }
@@ -190,7 +198,7 @@ cp_links() {
         echo "// coldpunk.conf (configure) or the build arguments. Not in git."
         echo "// See src/config/app_config.h."
         if [ "$LINKS" != "$CP_LINKS_DEFAULT" ]; then
-            for x in serial hid sd camera; do
+            for x in serial hid sd camera audio; do
                 X=$(printf '%s' "$x" | tr a-z A-Z); v=0
                 case ",$LINKS," in *",$x,"*) v=1 ;; esac
                 echo "#define MW_USE_$X $v"

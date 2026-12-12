@@ -5,7 +5,9 @@
 //   * esp_efuse_write_field_cnt(ESP_EFUSE_SECURE_VERSION, n) burns the next
 //     n zero bits of BLOCK0 and nothing else (BLOCK0 has no RS coding);
 //   * esp_flash_read_encrypted() reads the bootloader region (0x0..0x8000)
-//     decrypted on a device with flash encryption.
+//     decrypted on a device with flash encryption;
+//   * (0.3.37) RTC_NOINIT memory keeps the series across esp_restart(); see
+//     s_series below for EN / download mode.
 //
 // The anti-rollback signal (MW_EFC_HW_ARB) - how this firmware tells whether
 // the bootloader may refuse apps by SECURE_VERSION:
@@ -35,6 +37,7 @@
 
 #include "sdkconfig.h"
 #include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_efuse.h"
 #include "esp_efuse_table.h"
 #include "esp_flash.h"
@@ -94,6 +97,14 @@ int bootloader_says_no_arb()
 unsigned s_flags;
 bool     s_flags_done;
 
+// The wrong-password series (efuse_counter.c). RTC slow memory: kept across
+// a software restart, a panic, the watchdogs and deep sleep; random after a
+// power-on (the HMAC in the record rejects that). Whether a chip reset by
+// the EN pin or a reset into the ROM download mode keeps it is to be checked
+// on the board: either way is safe (kept = the series and its attempt count
+// go on; lost = the next attempt starts a new series and burns a bit).
+RTC_NOINIT_ATTR uint8_t s_series[MW_EFC_RTC_LEN];
+
 }  // namespace
 
 extern "C" int mw_efc_hw_count(void)
@@ -134,6 +145,16 @@ extern "C" unsigned mw_efc_hw_flags(void)
         return f;
     }
     return s_flags;
+}
+
+extern "C" void mw_efc_hw_rtc_read(uint8_t out[MW_EFC_RTC_LEN])
+{
+    memcpy(out, s_series, MW_EFC_RTC_LEN);
+}
+
+extern "C" void mw_efc_hw_rtc_write(const uint8_t in[MW_EFC_RTC_LEN])
+{
+    memcpy(s_series, in, MW_EFC_RTC_LEN);
 }
 
 extern "C" bool mw_efc_hw_power_ok(void)

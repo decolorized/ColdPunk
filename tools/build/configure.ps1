@@ -1,7 +1,7 @@
 # configure.ps1: the board, flash layout and firmware type for the build
 # scripts (2026-11-28); called by configure.bat, which describes it.
 #   configure.ps1                                  asks
-#   configure.ps1 -Board B -Layout L -Type T [-Kind K] [-Users N] [-Links hid,sd,camera]
+#   configure.ps1 -Board B -Layout L -Type T [-Kind K] [-Users N] [-Links hid,sd,camera,audio]
 #   configure.ps1 -Show
 #   configure.ps1 [-Port COM5] -Esptool <esptool.exe> [-NoDetect]
 # 2026-11-28: when asking, the board is looked for on every COM port (or
@@ -43,8 +43,8 @@ function Layout-Out([string]$v) {
 }
 
 # 2026-11-28: the wallet's links with the PC (lib.sh cp_links_norm).
-$LinksDefault = 'hid,sd,camera'
-$LinkNames = @('serial', 'hid', 'sd', 'camera')
+$LinksDefault = 'hid,sd,camera,audio'
+$LinkNames = @('serial', 'hid', 'sd', 'camera', 'audio')
 function Links-Norm([string]$l) {
     $p = @($l.ToLower() -split '[,+ ]' | Where-Object { $_ -ne '' } | ForEach-Object { if ($_ -eq 'qr') { 'camera' } else { $_ } })
     foreach ($x in $p) { if ($LinkNames -notcontains $x) { return $null } }
@@ -52,10 +52,10 @@ function Links-Norm([string]$l) {
 }
 
 function Read-Conf {
-    $c = @{ BOARD = ''; LAYOUT = ''; TYPE = ''; KIND = ''; USERS = ''; LINKS = '' }
+    $c = @{ BOARD = ''; LAYOUT = ''; TYPE = ''; KIND = ''; USERS = ''; LINKS = ''; AUDIO_ASKED = '' }
     if (Test-Path -LiteralPath $Conf) {
         foreach ($l in (Get-Content -LiteralPath $Conf)) {
-            if ($l -match '^(BOARD|LAYOUT|TYPE|KIND|USERS|LINKS)=(.*)$' -and -not $c[$Matches[1]]) {
+            if ($l -match '^(BOARD|LAYOUT|TYPE|KIND|USERS|LINKS|AUDIO_ASKED)=(.*)$' -and -not $c[$Matches[1]]) {
                 $c[$Matches[1]] = $Matches[2].Trim()
             }
         }
@@ -65,6 +65,8 @@ function Read-Conf {
     if ($c.KIND -eq 'hid') { $c.KIND = 'release' }   # the old kind: the default links
     if ($c.KIND -notin @('release', 'debug')) { $c.KIND = '' }
     if ($c.LINKS) { $n = Links-Norm $c.LINKS; if ($n) { $c.LINKS = $n } else { $c.LINKS = '' } }
+    # 0.3.38: written before audio existed: the old default meant the default.
+    if ($c.LINKS -eq 'hid,sd,camera' -and $c.AUDIO_ASKED -ne '1') { $c.LINKS = $LinksDefault }
     return $c
 }
 
@@ -138,7 +140,7 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     $links = $LinksDefault
     if ($ln.Trim(', ')) {
         $links = Links-Norm $ln
-        if (-not $links) { Fail "unknown links '$ln' (a list of serial, hid, sd, camera; e.g. hid,sd,camera)" }
+        if (-not $links) { Fail "unknown links '$ln' (a list of serial, hid, sd, camera, audio; e.g. hid,sd,camera,audio)" }
     }
     $umax = Users-Max $l
     if (-not $u) { $u = "$umax" }
@@ -158,6 +160,7 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
     $lines = @('# Written by configure.sh / configure.bat. The board itself is the',
                '# uncommented #define of board_config.h; BOARD here is for reference.',
                "BOARD=$b", "LAYOUT=$l", "TYPE=$t", "KIND=$k", "USERS=$un", "LINKS=$links",
+               '# 0.3.38: LINKS above already had the audio choice (y/n)', 'AUDIO_ASKED=1',
                '# Monero logo: auto (raw sticker if the slot has room, else lz4, else svg), raw, lz4, svg, none',
                "LOGO=$logo")
     [IO.File]::WriteAllText($Conf, (($lines -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
@@ -197,11 +200,13 @@ function Board-LinksNote([string]$b, [string]$links) {
     $t = [IO.File]::ReadAllText($p)
     $sd = $t -match '(?m)^#define\s+HAS_SD\s+1'
     $cam = $t -match '(?m)^#define\s+HAS_CAMERA\s+1'
+    $au = $t -match '(?m)^#define\s+HAS_AUDIO\s+1'
     $on = $links -split ','
     $q = ($links -eq $LinksDefault)
     $use = ($on -contains 'serial') -or ($on -contains 'hid')
     if ($on -contains 'sd') { if ($sd) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no microSD slot: 'sd' does nothing there." } }
     if ($on -contains 'camera') { if ($cam) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no camera: 'camera' does nothing there." } }
+    if ($on -contains 'audio') { if ($au) { $use = $true } elseif (-not $q) { Write-Host "NOTE: board $b has no audio codec: 'audio' does nothing there." } }
     if (-not $use) { Write-Host "WARNING: board $b gets no working link with these: the build stops (add hid or serial)." }
 }
 
@@ -469,6 +474,7 @@ Write-Host '   serial   mwlink over a USB COM port (tools\mwlink --serial)'
 Write-Host '   hid      USB HID, for MoneroPunkSigner (no COM port)'
 Write-Host '   sd       files on the microSD card'
 Write-Host '   camera   animated QR with the camera (Feather offline signing)'
+Write-Host '   audio    sound exchange, speaker + microphone (boards with a codec)'
 $cur = if ($c.LINKS) { $c.LINKS } else { $LinksDefault }
 $on = @()
 foreach ($x in $LinkNames) {

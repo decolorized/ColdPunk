@@ -1,0 +1,478 @@
+// Sound link CPA1 on the device (0.3.38): ES8311 codec over I2C (Wire),
+// ESP-IDF 5 I2S standard mode (Arduino core 3.x), amplifier pin, and the
+// listening task. See audio.h and tools/docs/audio_link.md.
+//
+// NOT YET RUN ON A BOARD. What must be checked first on ES3C28P:
+//   * the codec I2C bus (assumed the touch bus SDA 16 / SCL 15) and address;
+//   * the ES8311 register sequence (from Espressif's es8311 driver, 48 kHz,
+//     MCLK = 256 fs = 12.288 MHz, I2S slave, 16-bit);
+//   * which I2S slot carries the microphone (assumed left);
+//   * the time from the PC down-chirp to the start of the answer (§7.3
+//     T_TURN_MAX 400 ms; a full A9 burst of 64 blocks needs ~64 Viterbi runs).
+//
+// SPDX-License-Identifier: MIT
+#include "audio.h"
+
+#include <string.h>
+
+#include "display_drivers.h"   // board_config.h + HAS_AUDIO
+
+#if HAS_AUDIO
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <freertos/task.h>
+#include <driver/i2s_std.h>
+#include <string.h>
+
+#include "log.h"
+#include "../transfer/link.h"
+#include "../crypto/memzero.h"
+
+#ifndef AUDIO_CODEC_ADDR
+#define AUDIO_CODEC_ADDR 0x18
+#endif
+#ifndef AUDIO_PA_ON_LEVEL
+#define AUDIO_PA_ON_LEVEL 1
+#endif
+#ifndef AUDIO_PA_PIN
+#define AUDIO_PA_PIN -1
+#endif
+
+#define CAP_SAMPLES   (12 * CPA1_FS)         // capture window, 12 s mono
+#define KEEP_SAMPLES  (2 * CPA1_CHIRP_UP)
+#define CHUNK_FRAMES  512
+#define SCAN_STEP     4096                   // run the chirp search every 4096 new samples
+#define TURN_MIN_MS   100                    // §7.3 T_TURN_MIN
+#define DEAF_MS       50                     // §7.3: not listening while and 50 ms after sending
+#define TAG           "audio"
+
+namespace {
+
+struct audio_t {
+    bool               running;
+    volatile bool      stop;
+    TaskHandle_t       task;
+    SemaphoreHandle_t  mu;
+    i2s_chan_handle_t  tx, rx;
+    uint8_t            addr;
+    int16_t*           cap;      // capture, mono
+    int16_t*           out;      // answer, mono
+    size_t             out_cap;
+    int16_t*           io;       // stereo chunk
+    void*              work;     // receiver work
+    uint8_t          (*bd)[CPA1_DATA_PAYLOAD];
+    cpa1_dev_t*        dev;
+    uint8_t            pga;      // ES8311 reg 0x14 PGA step 0..10 (3 dB)
+    uint32_t           last_rx_ms;
+    bool               any_rx;
+};
+audio_t g_a;
+
+void* ps_alloc(size_t n) {
+    void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : malloc(n);
+}
+void ps_free(void* p) { free(p); }
+
+// ------------------------------------------------------------------ codec
+bool es_write(uint8_t reg, uint8_t val) {
+    Wire.beginTransmission(g_a.addr);
+    Wire.write(reg);
+    Wire.write(val);
+    return Wire.endTransmission() == 0;
+}
+
+bool es_read(uint8_t reg, uint8_t* val) {
+    Wire.beginTransmission(g_a.addr);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) return false;
+    if (Wire.requestFrom((int)g_a.addr, 1) != 1) return false;
+    *val = (uint8_t)Wire.read();
+    return true;
+}
+
+bool codec_probe() {
+    static const uint8_t addrs[2] = {AUDIO_CODEC_ADDR, AUDIO_CODEC_ADDR == 0x18 ? 0x19 : 0x18};
+    for (uint8_t a : addrs) {
+        g_a.addr = a;
+        uint8_t id1 = 0, id2 = 0;
+        if (es_read(0xFD, &id1) && es_read(0xFE, &id2) && id1 == 0x83 && id2 == 0x11) return true;
+    }
+    return false;
+}
+
+void codec_set_pga(uint8_t step) {
+    if (step > 10) step = 10;
+    g_a.pga = step;
+    es_write(0x14, (uint8_t)(0x10 | step));        // MIC1P/MIC1N, PGA step * 3 dB
+}
+
+bool codec_init() {
+    // Reset, then slave mode with all clocks from MCLK (256 fs).
+    bool ok = es_write(0x00, 0x1F);
+    delay(20);
+    ok &= es_write(0x00, 0x00);
+    ok &= es_write(0x00, 0x80);
+    ok &= es_write(0x01, 0x3F);
+    // 12.288 MHz / 48 kHz: pre_div 1, x1, adc/dac div 1, osr 0x10, lrck 256, bclk /4
+    ok &= es_write(0x02, 0x00);
+    ok &= es_write(0x05, 0x00);
+    ok &= es_write(0x03, 0x10);
+    ok &= es_write(0x04, 0x10);
+    ok &= es_write(0x07, 0x00);
+    ok &= es_write(0x08, 0xFF);
+    ok &= es_write(0x06, 0x03);
+    // I2S, 16 bit, both directions
+    ok &= es_write(0x09, 0x0C);
+    ok &= es_write(0x0A, 0x0C);
+    // analog power-up
+    ok &= es_write(0x0B, 0x00);
+    ok &= es_write(0x0C, 0x00);
+    ok &= es_write(0x10, 0x1F);
+    ok &= es_write(0x11, 0x7F);
+    ok &= es_write(0x0D, 0x01);
+    ok &= es_write(0x0E, 0x02);
+    ok &= es_write(0x12, 0x00);
+    ok &= es_write(0x13, 0x10);
+    codec_set_pga(8);                               // +24 dB, adjusted between bursts
+    ok &= es_write(0x16, 0x00);                     // ADC scale 0 dB
+    ok &= es_write(0x17, 0xBF);                     // ADC volume 0 dB
+    ok &= es_write(0x1B, 0x0A);
+    ok &= es_write(0x1C, 0x6A);                     // ADC HPF on (DC removal)
+    ok &= es_write(0x37, 0x08);
+    ok &= es_write(0x32, 0xBF);                     // DAC volume 0 dB: level is digital (§8.3)
+    ok &= es_write(0x31, 0x00);                     // DAC unmuted
+    ok &= es_write(0x44, 0x00);                     // no ADC->DAC loopback
+    ok &= es_write(0x45, 0x00);
+    return ok;
+}
+
+void codec_off() {
+    es_write(0x32, 0x00);
+    es_write(0x31, 0x60);                           // mute DAC
+    es_write(0x17, 0x00);                           // ADC volume to -95 dB
+    es_write(0x0E, 0xFF);                           // PGA and ADC modulator off
+    es_write(0x12, 0x02);                           // DAC off
+    es_write(0x0D, 0xFC);                           // analog off
+    es_write(0x00, 0x00);
+}
+
+void amp(bool on) {
+#if AUDIO_PA_PIN >= 0
+    digitalWrite(AUDIO_PA_PIN, on ? AUDIO_PA_ON_LEVEL : !AUDIO_PA_ON_LEVEL);
+#else
+    (void)on;
+#endif
+}
+
+// ------------------------------------------------------------------ I2S
+bool i2s_start() {
+    i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    cc.dma_desc_num = 8;
+    cc.dma_frame_num = CHUNK_FRAMES;
+    cc.auto_clear = true;
+    if (i2s_new_channel(&cc, &g_a.tx, &g_a.rx) != ESP_OK) return false;
+    i2s_std_config_t sc = {};
+    sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(CPA1_FS);
+    sc.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+    sc.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+    sc.gpio_cfg.mclk = (gpio_num_t)AUDIO_I2S_MCLK;
+    sc.gpio_cfg.bclk = (gpio_num_t)AUDIO_I2S_BCLK;
+    sc.gpio_cfg.ws = (gpio_num_t)AUDIO_I2S_LRCK;
+    sc.gpio_cfg.dout = (gpio_num_t)AUDIO_I2S_DOUT;
+    sc.gpio_cfg.din = (gpio_num_t)AUDIO_I2S_DIN;
+    if (i2s_channel_init_std_mode(g_a.tx, &sc) != ESP_OK) return false;
+    if (i2s_channel_init_std_mode(g_a.rx, &sc) != ESP_OK) return false;
+    return i2s_channel_enable(g_a.tx) == ESP_OK && i2s_channel_enable(g_a.rx) == ESP_OK;
+}
+
+void i2s_stop() {
+    if (g_a.tx) { i2s_channel_disable(g_a.tx); i2s_del_channel(g_a.tx); g_a.tx = nullptr; }
+    if (g_a.rx) { i2s_channel_disable(g_a.rx); i2s_del_channel(g_a.rx); g_a.rx = nullptr; }
+}
+
+// Reads one chunk; appends the left (microphone) slot to the capture.
+size_t read_chunk(size_t* wpos) {
+    size_t got = 0;
+    if (i2s_channel_read(g_a.rx, g_a.io, CHUNK_FRAMES * 4, &got, pdMS_TO_TICKS(100)) != ESP_OK) return 0;
+    size_t frames = got / 4;
+    for (size_t i = 0; i < frames; ++i) g_a.cap[*wpos + i] = g_a.io[2 * i];
+    *wpos += frames;
+    return frames;
+}
+
+void play(const int16_t* x, size_t n) {
+    amp(true);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    for (size_t o = 0; o < n && !g_a.stop;) {
+        size_t f = n - o < CHUNK_FRAMES ? n - o : CHUNK_FRAMES;
+        for (size_t i = 0; i < f; ++i) g_a.io[2 * i] = g_a.io[2 * i + 1] = x[o + i];
+        size_t w = 0;
+        i2s_channel_write(g_a.tx, g_a.io, f * 4, &w, portMAX_DELAY);
+        o += f;
+    }
+    // silence so the DMA ring drains the last samples before the amp goes off
+    memset(g_a.io, 0, CHUNK_FRAMES * 4);
+    for (int k = 0; k < 10; ++k) { size_t w = 0; i2s_channel_write(g_a.tx, g_a.io, CHUNK_FRAMES * 4, &w, portMAX_DELAY); }
+    amp(false);
+}
+
+// Discard what the microphone took while we were sending, plus DEAF_MS.
+void flush_rx() {
+    uint32_t t0 = millis();
+    size_t got = 0;
+    while (millis() - t0 < DEAF_MS + 20)
+        i2s_channel_read(g_a.rx, g_a.io, CHUNK_FRAMES * 4, &got, pdMS_TO_TICKS(20));
+}
+
+// ------------------------------------------------------------------ port
+size_t port_handle(const uint8_t* msg, size_t len, uint8_t* out, size_t cap) {
+    return mw_link_handle(msg, len, out, cap);
+}
+
+bool port_busy() { return mw_link_state() == MW_LINK_STATE_BUSY; }
+
+bool port_log_pop(uint8_t* level, char* line, size_t cap) {
+    static const char* const k_private[] = {"[auth]", "[pin]", "[unlock]", "[pass", "[devauth]", "[secure"};
+    mw_log_level_t lv;
+    char buf[MW_LOG_LINE_MAX];
+    for (int k = 0; k < 8; ++k) {
+        if (!mw_log_pop(&lv, buf, sizeof buf)) return false;
+        bool priv = false;
+        for (const char* t : k_private) if (strncmp(buf, t, strlen(t)) == 0) priv = true;
+        if (priv || (lv != MW_LOG_PROGRESS && lv != MW_LOG_ERROR)) continue;
+        *level = (uint8_t)lv;
+        strncpy(line, buf, cap - 1);
+        line[cap - 1] = '\0';
+        return true;
+    }
+    return false;
+}
+
+// Input gain between bursts only (§8.3): keep the training RMS near -20 dBFS.
+void adjust_pga(const cpa1_rx_t& r) {
+    size_t span = r.end > r.start ? r.end - r.start : 1;
+    if ((r.clip > span / 2000 && r.sig_dbfs > -16.0f) || r.sig_dbfs > -8.0f) {
+        if (g_a.pga >= 2) codec_set_pga((uint8_t)(g_a.pga - 2));
+    } else if (r.sig_dbfs < -36.0f && g_a.pga <= 8) {
+        codec_set_pga((uint8_t)(g_a.pga + 2));
+    }
+}
+
+void audio_task(void*) {
+    size_t wpos = 0, scan = 0, last_scan = 0;
+    bool found = false;
+    size_t bstart = 0, need = 0;
+    while (!g_a.stop) {
+        if (wpos + CHUNK_FRAMES > CAP_SAMPLES) {
+            size_t keep_from = found ? bstart : (wpos > KEEP_SAMPLES ? wpos - KEEP_SAMPLES : 0);
+            if (found && keep_from == 0) {             // a burst longer than the window: give up on it
+                found = false; keep_from = wpos - KEEP_SAMPLES;
+            }
+            memmove(g_a.cap, g_a.cap + keep_from, (wpos - keep_from) * sizeof(int16_t));
+            wpos -= keep_from;
+            scan = scan > keep_from ? scan - keep_from : 0;
+            last_scan = last_scan > keep_from ? last_scan - keep_from : 0;
+            if (found) bstart -= keep_from;
+        }
+        if (!read_chunk(&wpos)) continue;
+        xSemaphoreTake(g_a.mu, portMAX_DELAY);
+        cpa1_dev_tick(g_a.dev, millis());
+        xSemaphoreGive(g_a.mu);
+        if (!found) {
+            if (wpos - last_scan < SCAN_STEP) continue;
+            last_scan = wpos;
+            size_t pos, next;
+            if (cpa1_find_burst(g_a.cap, wpos, scan, 0.25f, &pos, &next)) {
+                found = true; bstart = pos; need = 0;
+            } else {
+                scan = next;
+            }
+            continue;
+        }
+        if (!need) {
+            if (wpos < bstart + cpa1_rx_header_need()) continue;
+            xSemaphoreTake(g_a.mu, portMAX_DELAY);
+            const uint8_t* const* masks = cpa1_dev_rx_masks(g_a.dev);
+            size_t len = cpa1_rx_peek_len(g_a.cap, wpos, bstart, masks, g_a.work);
+            xSemaphoreGive(g_a.mu);
+            if (!len) {                                  // heard, header not decoded
+                cpa1_rx_t r;
+                memset(&r, 0, sizeof r);
+                r.hdr_fail = true;
+                xSemaphoreTake(g_a.mu, portMAX_DELAY);
+                cpa1_dev_on_burst(g_a.dev, &r, millis());
+                xSemaphoreGive(g_a.mu);
+                found = false; scan = bstart + CPA1_CHIRP_UP;
+                continue;
+            }
+            need = len + 400;
+            continue;
+        }
+        if (wpos < bstart + need) continue;
+        // the whole burst is here
+        uint32_t t_end = millis();
+        cpa1_rx_t r;
+        r.blk_data = g_a.bd;
+        xSemaphoreTake(g_a.mu, portMAX_DELAY);
+        cpa1_receive(g_a.cap, wpos, bstart, cpa1_dev_rx_masks(g_a.dev), g_a.work, &r);
+        bool answer = cpa1_dev_on_burst(g_a.dev, &r, millis());
+        size_t n = answer ? cpa1_dev_build(g_a.dev, g_a.out, g_a.out_cap) : 0;
+        if (answer) { g_a.last_rx_ms = millis(); g_a.any_rx = true; }
+        xSemaphoreGive(g_a.mu);
+        if (r.ok) adjust_pga(r);
+        if (n) {
+            uint32_t el = millis() - t_end;
+            if (el < TURN_MIN_MS) vTaskDelay(pdMS_TO_TICKS(TURN_MIN_MS - el));
+            if (el > 400) MW_LOGD(TAG, "answer late: %u ms after the PC burst", (unsigned)el);
+            play(g_a.out, n);
+            flush_rx();
+            wpos = scan = last_scan = 0;
+        } else {
+            scan = r.end ? r.end : bstart + CPA1_CHIRP_UP;
+            last_scan = 0;
+        }
+        found = false;
+        mw_memzero(g_a.bd, CPA1_MAX_BLOCKS * CPA1_DATA_PAYLOAD);
+    }
+    g_a.task = nullptr;
+    vTaskDelete(nullptr);
+}
+
+void free_all() {
+    if (g_a.dev) { cpa1_dev_destroy(g_a.dev); g_a.dev = nullptr; }
+    if (g_a.cap) { mw_memzero(g_a.cap, CAP_SAMPLES * sizeof(int16_t)); free(g_a.cap); g_a.cap = nullptr; }
+    if (g_a.out) { free(g_a.out); g_a.out = nullptr; }
+    if (g_a.io) { free(g_a.io); g_a.io = nullptr; }
+    if (g_a.work) { free(g_a.work); g_a.work = nullptr; }
+    if (g_a.bd) { mw_memzero(g_a.bd, CPA1_MAX_BLOCKS * CPA1_DATA_PAYLOAD); free(g_a.bd); g_a.bd = nullptr; }
+}
+
+}  // namespace
+
+extern "C" {
+
+bool mw_audio_available(void) { return true; }
+bool mw_audio_running(void) { return g_a.running; }
+
+mw_err_t mw_audio_start(unsigned max_vol_pct) {
+    if (g_a.running) return MW_OK;
+    if (!g_a.mu) g_a.mu = xSemaphoreCreateMutex();
+    if (!g_a.mu || !cpa1_modem_init()) return MW_ERR_MEMORY;
+    if (!mw_link_inited()) mw_link_init();
+#if AUDIO_PA_PIN >= 0
+    pinMode(AUDIO_PA_PIN, OUTPUT);
+#endif
+    amp(false);
+#if defined(AUDIO_I2C_SDA) && defined(AUDIO_I2C_SCL)
+    Wire.begin(AUDIO_I2C_SDA, AUDIO_I2C_SCL);       // no-op when the touch driver already did it
+#endif
+    if (!codec_probe()) { MW_LOGE(TAG, "ES8311 not found"); return MW_ERR_IO; }
+    g_a.cap = (int16_t*)ps_alloc(CAP_SAMPLES * sizeof(int16_t));
+    g_a.out_cap = cpa1_dev_max_burst();
+    g_a.out = (int16_t*)ps_alloc(g_a.out_cap * sizeof(int16_t));
+    g_a.io = (int16_t*)heap_caps_malloc(CHUNK_FRAMES * 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    g_a.work = ps_alloc(cpa1_rx_work_size());
+    g_a.bd = (uint8_t(*)[CPA1_DATA_PAYLOAD])ps_alloc(CPA1_MAX_BLOCKS * CPA1_DATA_PAYLOAD);
+    cpa1_dev_port_t port = {};
+    port.handle = port_handle;
+    port.log_pop = port_log_pop;
+    port.busy = port_busy;
+    port.alloc = ps_alloc;
+    port.free = ps_free;
+    g_a.dev = cpa1_dev_create(&port, max_vol_pct);
+    if (!g_a.cap || !g_a.out || !g_a.io || !g_a.work || !g_a.bd || !g_a.dev) {
+        free_all();
+        MW_LOGE(TAG, "no memory for the sound link");
+        return MW_ERR_MEMORY;
+    }
+    if (!codec_init() || !i2s_start()) {
+        i2s_stop();
+        codec_off();
+        free_all();
+        MW_LOGE(TAG, "codec / I2S start failed");
+        return MW_ERR_IO;
+    }
+    g_a.stop = false;
+    g_a.any_rx = false;
+    g_a.running = true;
+    mw_link_set_audio(true);
+    if (xTaskCreatePinnedToCore(audio_task, "cpa1", 16384, nullptr, 3, &g_a.task, 1) != pdPASS) {
+        g_a.running = false;
+        mw_audio_stop();
+        return MW_ERR_MEMORY;
+    }
+    MW_LOGP("sound link: listening");
+    return MW_OK;
+}
+
+void mw_audio_stop(void) {
+    if (!g_a.running && !g_a.dev) return;
+    g_a.stop = true;
+    for (int i = 0; i < 300 && g_a.task; ++i) delay(10);   // the task ends within one chunk / burst
+    amp(false);
+    i2s_stop();
+    codec_off();
+    mw_link_set_audio(false);
+    xSemaphoreTake(g_a.mu, portMAX_DELAY);
+    free_all();                                            // wipes the session keys
+    xSemaphoreGive(g_a.mu);
+    g_a.running = false;
+    MW_LOGP("sound link: off");
+}
+
+void mw_audio_status(cpa1_status_t* st) {
+    memset(st, 0, sizeof *st);
+    if (!g_a.dev) return;
+    xSemaphoreTake(g_a.mu, portMAX_DELAY);
+    cpa1_dev_status(g_a.dev, st);
+    xSemaphoreGive(g_a.mu);
+}
+
+void mw_audio_user_answer(bool match) {
+    if (!g_a.dev) return;
+    xSemaphoreTake(g_a.mu, portMAX_DELAY);
+    cpa1_dev_user_answer(g_a.dev, match);
+    xSemaphoreGive(g_a.mu);
+}
+
+void mw_audio_restart(void) {
+    if (!g_a.dev) return;
+    xSemaphoreTake(g_a.mu, portMAX_DELAY);
+    cpa1_dev_reset(g_a.dev);
+    xSemaphoreGive(g_a.mu);
+}
+
+void mw_audio_keep_link(void) {
+    if (!g_a.dev) return;
+    xSemaphoreTake(g_a.mu, portMAX_DELAY);
+    cpa1_dev_keep_link(g_a.dev);
+    xSemaphoreGive(g_a.mu);
+}
+
+uint32_t mw_audio_idle_ms(void) {
+    if (!g_a.any_rx) return UINT32_MAX;
+    return millis() - g_a.last_rx_ms;
+}
+
+}  // extern "C"
+
+#else  // !HAS_AUDIO
+
+extern "C" {
+bool     mw_audio_available(void) { return false; }
+mw_err_t mw_audio_start(unsigned) { return MW_ERR_NOT_SUPPORTED; }
+void     mw_audio_stop(void) {}
+bool     mw_audio_running(void) { return false; }
+void     mw_audio_status(cpa1_status_t* st) { memset(st, 0, sizeof *st); }
+void     mw_audio_user_answer(bool) {}
+void     mw_audio_restart(void) {}
+void     mw_audio_keep_link(void) {}
+uint32_t mw_audio_idle_ms(void) { return UINT32_MAX; }
+}
+
+#endif

@@ -515,8 +515,11 @@ MW_TEST(test_dispatch_ping_info_status) {
     CHECK_EQ_INT(m.len, MW_LINK_INFO_WIRE_LEN);
     CHECK_EQ_INT(s_info_calls, 1);
     CHECK_EQ_INT(m.payload[0], MW_LINK_PROTO_VERSION);
+    // 0.3.38: REQ 3 (public keys) is always offered; AUDIO only while the
+    // sound exchange screen is open.
     CHECK_EQ_INT(m.payload[1], MW_LINK_CAP_SERIAL | MW_LINK_CAP_HID |
-                               MW_LINK_CAP_AUTO_KIND | MW_LINK_CAP_REQ);
+                               MW_LINK_CAP_AUTO_KIND | MW_LINK_CAP_REQ |
+                               MW_LINK_CAP_REQ_PUBKEYS);
     CHECK_EQ_INT(m.payload[2], MW_LINK_STATE_WALLET);
     CHECK_EQ_INT(m.payload[3], 2);                       // stagenet
     CHECK_EQ_INT(rd32(m.payload + 4), MW_LINK_MAX_PAYLOAD);

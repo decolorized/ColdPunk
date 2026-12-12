@@ -49,6 +49,21 @@
 // EXIO4 = RTC_INT, EXIO5 = AXP_IRQ, EXIO6 = SYS_OUT (входы)
 #define IOEXP_PA_EN      7                    // EXIO7, усилитель NS4150B - выкл.
 
+// ===== Звуковой обмен CPA1 (0.3.38) =====
+// ES8311 на общей шине I2C (SDA 8, SCL 7), усилитель NS4150B через EXIO7.
+// Пины I2S по схеме НЕ подтверждены, поэтому звук на этой плате выключен.
+// Когда пины будут сверены: HAS_AUDIO 1 и раскомментировать.
+#define HAS_AUDIO        0
+// #define AUDIO_I2S_MCLK   ?
+// #define AUDIO_I2S_BCLK   ?
+// #define AUDIO_I2S_LRCK   ?
+// #define AUDIO_I2S_DOUT   ?
+// #define AUDIO_I2S_DIN    ?
+// #define AUDIO_I2C_SDA    8
+// #define AUDIO_I2C_SCL    7
+// #define AUDIO_CODEC_ADDR 0x18
+// усилитель: IOEXP_PA_EN (EXIO7), высокий = вкл. (проверить)
+
 // ===== Тачскрин (встроен в AXS15231B) =====
 #define HAS_TOUCH        1
 #define TOUCH_DRIVER     TOUCH_AXS15231B      // I2C 0x3B (проверить)

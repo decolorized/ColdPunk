@@ -61,6 +61,7 @@
 #include "../transfer/ur.h"
 #include "../transfer/sd_files.h"
 #include "../hal/display_drivers.h"
+#include "../hal/audio.h"
 #include "../wallet/device_auth.h"
 #include "../wallet/efuse_counter.h"
 #include "../wallet/device_id.h"
@@ -274,12 +275,14 @@ static void auth_report(mw_err_t e) {
 // 0.3.28: the next attempt burns an eFuse step (efuse_counter.h): say so
 // and ask the on-screen code, so that a child pressing keys cannot use the
 // steps up. Without enough power nothing is tried. false: back out.
+// 0.3.37: outside a series a wrong password burns right after the check, so
+// the power has to be there for any attempt then, not only for a burn first.
 static bool efc_gate(void) {
-    if (!mw_efc_next_burns(mw_device_auth_failed_attempts())) return true;
-    if (!mw_efc_power_ok()) {
+    if (mw_efc_attempt_needs_power() && !mw_efc_power_ok()) {
         mw_ui_message(TX(XSTR_PW_TITLE), TX(XSTR_EFC_POWER));
         return false;
     }
+    if (!mw_efc_next_burns(mw_device_auth_failed_attempts())) return true;
     char body[400];
     snprintf(body, sizeof(body), TX(XSTR_EFC_NEXT), mw_efc_left());
     return mw_ui_confirm_code(TX(XSTR_PW_TITLE), body);
@@ -312,6 +315,7 @@ extern "C" void mw_shell_wipe_device(void) {
 #define FAULT_MAGIC 0x5AFE0E22u
 #if defined(ARDUINO) && !defined(MW_HOST_BUILD)
 #include "esp_attr.h"
+#include "esp_log.h"
 static RTC_NOINIT_ATTR uint32_t s_fault_note;
 #else
 static uint32_t s_fault_note;
@@ -328,7 +332,13 @@ static void quiet_fs_progress(int permille) {
 }
 
 extern "C" void mw_shell_wipe_device_quiet(void) {
-    MW_LOGE("auth", "erasing the device");
+    // 0.3.36 (audit 2026-12-11, C1): the log is silenced first, until the
+    // restart: no line of ours (wipe, NVS erase, FACTORY RESET) and none of
+    // ESP-IDF's reaches UART0 or the USB host.
+    mw_log_set_quiet(true);
+#if defined(ARDUINO) && !defined(MW_HOST_BUILD)
+    esp_log_level_set("*", ESP_LOG_NONE);
+#endif
     mw_device_auth_set_progress(NULL, NULL);
     mw_fstore_set_progress(quiet_fs_progress);
     mw_ui_progress(TX(XSTR_PW_TITLE), 600, TX(XSTR_PW_STAGE_CHECK));
@@ -2032,10 +2042,12 @@ static void handle_file(const mw_account_keys_t* keys, int kind) {
 // Host requests: the address, or the view-only data (address + private view
 // key) Feather needs to create a view-only wallet. Never the spend key.
 static void handle_request(const mw_account_keys_t* keys, uint8_t req) {
-    char json[512];
+    char json[640];
     size_t len = 0;
     const bool vk = (req == MW_LINK_REQ_VIEWONLY);
-    MW_LOGI("req", "the PC asks for %s", vk ? "the view-only wallet data" : "the address");
+    const bool pk = (req == MW_LINK_REQ_PUBKEYS);   // 0.3.38: public keys only
+    MW_LOGI("req", "the PC asks for %s",
+            vk ? "the view-only wallet data" : pk ? "the public keys" : "the address");
     link_state(MW_LINK_STATE_BUSY);
 
     bool ok;
@@ -2045,6 +2057,8 @@ static void handle_request(const mw_account_keys_t* keys, uint8_t req) {
         // the typed code): the screen spells out what leaves the device.
         else ok = mw_ui_confirm(TX(XSTR_VIEWKEY_TITLE), TX(XSTR_REQ_VK_Q),
                                 TX(XSTR_YES), TX(XSTR_NO));
+    } else if (pk) {
+        ok = mw_ui_confirm(TX(XSTR_ADDRESS), TX(XSTR_REQ_PUB_Q), TX(XSTR_YES), TX(XSTR_NO));
     } else {
         ok = mw_ui_confirm(TX(XSTR_ADDRESS), TX(XSTR_REQ_ADDR_Q), TX(XSTR_YES), TX(XSTR_NO));
     }
@@ -2054,14 +2068,16 @@ static void handle_request(const mw_account_keys_t* keys, uint8_t req) {
         link_state(MW_LINK_STATE_WALLET);
         return;
     }
-    const mw_err_t e = mw_ops_wallet_export(keys, active_network(), s_open.name,
-                                            s_open.restore_height, vk, json,
-                                            sizeof(json), &len);
+    const unsigned what = vk ? MW_EXPORT_VIEW_KEY : pk ? MW_EXPORT_PUBKEYS : 0u;
+    const mw_err_t e = mw_ops_wallet_export_ex(keys, active_network(), s_open.name,
+                                               s_open.restore_height, what, json,
+                                               sizeof(json), &len);
     if (e == MW_OK) {
         const mw_err_t pe = mw_link_outbox_put(MW_FILE_KIND_WALLET_EXPORT,
                                                (const uint8_t*)json, len);
         if (pe == MW_OK) {
-            MW_LOGI("req", "%s sent to the PC", vk ? "view-only wallet data" : "address");
+            MW_LOGI("req", "%s sent to the PC",
+                    vk ? "view-only wallet data" : pk ? "public keys" : "address");
             mw_ui_message_timeout(T(STR_SUCCESS), TX(XSTR_REQ_SENT), 2000);
         } else {
             ui_err(pe);
@@ -2130,6 +2146,133 @@ static void qr_exchange(const mw_account_keys_t* keys) {
     mw_memzero(file, MW_FLOW_FILE_CAP);
     big_free(file, MW_FLOW_FILE_CAP);
     big_free(out, MW_FLOW_FILE_CAP);
+    mw_link_bump_seq();
+    link_state(MW_LINK_STATE_WALLET);
+}
+
+// ===========================================================================
+//  Sound exchange (0.3.38, tools/docs/audio_link.md)
+// ===========================================================================
+// The menu item starts listening; the device never sounds first (§7.1). The
+// PC is the initiator: HELLO / REVEAL, then the 6-digit code that the user
+// compares with the PC, then protocol 3 exactly as over USB. Files and
+// requests arrive in the same link inbox, so handle_pending() runs them with
+// the same confirmations (the view key only after "Да", §13.2).
+// While a message of 1 KiB or more moves, the page shows
+// "Принято / Отправлено X КБ из Y КБ" (§9.1).
+static unsigned au_kb(uint32_t b) { return (unsigned)((b + 1023u) / 1024u); }
+
+static void au_page(const char* text) {
+    mw_ui_progress_cancellable(true);       // Cancel / Back = stop listening
+    mw_ui_progress(TX(XSTR_AU_TITLE), 0, text);
+}
+
+static void audio_exchange(const mw_account_keys_t* keys) {
+    mw_settings_t set;
+    const unsigned vol = (mw_settings_load(&set) == MW_OK) ? mw_audio_vol_pct(set.audio_vol)
+                                                           : (unsigned)MW_AUDIO_MAX_VOL_PCT;
+    if (mw_audio_start(vol) != MW_OK) {
+        mw_ui_message(TX(XSTR_AU_TITLE), TX(XSTR_AU_NO_CODEC));
+        return;
+    }
+    MW_LOGI("audio", "sound exchange: listening, max volume %u%%", vol);
+    char text[320], shown[320];
+    shown[0] = 0;
+    int pm_shown = -1;
+    bool asked_new = false;
+    uint32_t kick_ms = mw_millis();
+    au_page(TX(XSTR_AU_LISTEN));
+    for (;;) {
+        if (lock_requested() || mw_ui_progress_cancelled()) break;
+        cpa1_status_t st;
+        mw_audio_status(&st);
+
+        if (st.state == CPA1_S_READY && handle_pending(keys)) {
+            shown[0] = 0; pm_shown = -1;
+            au_page(TX(XSTR_AU_LISTEN));
+            continue;
+        }
+        if (st.state == CPA1_S_SAS) {
+            mw_ui_progress_cancellable(false);
+            mw_ui_progress_close();
+            char code[8];
+            snprintf(code, sizeof(code), "%.3s %.3s", st.sas, st.sas + 3);
+            snprintf(text, sizeof(text), TX(XSTR_AU_SAS_Q), code,
+                     st.peer_name[0] ? st.peer_name : "?");
+            const bool match = mw_ui_confirm(TX(XSTR_AU_TITLE), text, TX(XSTR_AU_SAS_YES),
+                                             TX(XSTR_AU_SAS_NO));
+            if (lock_requested()) break;
+            MW_LOGI("audio", "code %s", match ? "confirmed" : "rejected");
+            mw_audio_user_answer(match);
+            shown[0] = 0; pm_shown = -1;
+            au_page(TX(XSTR_AU_LISTEN));
+            continue;
+        }
+        if (st.new_link && !asked_new) {
+            asked_new = true;
+            mw_ui_progress_cancellable(false);
+            mw_ui_progress_close();
+            const bool again = mw_ui_confirm(TX(XSTR_AU_TITLE), TX(XSTR_AU_NEW_LINK_Q),
+                                             TX(XSTR_AU_RESTART), T(STR_CANCEL));
+            if (lock_requested()) break;
+            if (again) mw_audio_restart(); else mw_audio_keep_link();
+            asked_new = false;
+            shown[0] = 0; pm_shown = -1;
+            au_page(TX(XSTR_AU_LISTEN));
+            continue;
+        }
+        if (st.state == CPA1_S_ABORTED || st.state == CPA1_S_CLOSED) {
+            mw_ui_progress_cancellable(false);
+            mw_ui_progress_close();
+            if (st.state == CPA1_S_CLOSED && st.abort_reason == 0) {
+                mw_ui_message_timeout(TX(XSTR_AU_TITLE), TX(XSTR_AU_CLOSED), 2500);
+            } else {
+                snprintf(text, sizeof(text), TX(XSTR_AU_ABORTED), (unsigned)st.abort_reason);
+                mw_ui_message_timeout(TX(XSTR_AU_TITLE), text, 2500);
+            }
+            if (lock_requested()) break;
+            mw_audio_restart();                 // listening again, all keys forgotten
+            shown[0] = 0; pm_shown = -1;
+            au_page(TX(XSTR_AU_LISTEN));
+            continue;
+        }
+
+        int pm = 0;
+        if (st.state == CPA1_S_READY) {
+            if (st.rx_prog && st.rx_total) {
+                snprintf(text, sizeof(text), TX(XSTR_AU_RX_PROG), au_kb(st.rx_done), au_kb(st.rx_total));
+                pm = (int)((uint64_t)st.rx_done * 1000u / st.rx_total);
+            } else if (st.tx_prog && st.tx_total) {
+                snprintf(text, sizeof(text), TX(XSTR_AU_TX_PROG), au_kb(st.tx_done), au_kb(st.tx_total));
+                pm = (int)((uint64_t)st.tx_done * 1000u / st.tx_total);
+            } else {
+                snprintf(text, sizeof(text), TX(XSTR_AU_READY),
+                         st.peer_name[0] ? st.peer_name : "?", (unsigned)st.prof_rx,
+                         (unsigned)st.prof_tx, (int)st.snr_db);
+            }
+        } else if (st.state == CPA1_S_HANDSHAKE || st.bursts_rx) {
+            snprintf(text, sizeof(text), TX(XSTR_AU_HEARD), (unsigned)st.prof_rx, (int)st.snr_db);
+        } else {
+            snprintf(text, sizeof(text), "%s", TX(XSTR_AU_LISTEN));
+        }
+        if (pm > 1000) pm = 1000;
+        if (strcmp(text, shown) != 0 || pm != pm_shown) {
+            snprintf(shown, sizeof(shown), "%s", text);
+            pm_shown = pm;
+            mw_ui_progress(TX(XSTR_AU_TITLE), pm, text);
+        }
+        // The PC is talking: that counts as use for the autolock.
+        const uint32_t now = mw_millis();
+        if (mw_audio_idle_ms() < 5000 && now - kick_ms >= 5000) {
+            kick_ms = now;
+            mw_ui_activity_kick();
+        }
+        mw_delay_ms(100);
+    }
+    mw_ui_progress_cancellable(false);
+    mw_ui_progress_close();
+    mw_audio_stop();                            // microphone and amplifier off, keys gone
+    MW_LOGI("audio", "sound exchange: stopped");
     mw_link_bump_seq();
     link_state(MW_LINK_STATE_WALLET);
 }
@@ -2900,7 +3043,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
     MW_LOGI("wallet", "wallet '%s' open, %u known key images: ready for files",
             s_open.name, (unsigned)mw_ki_cache_count());
 
-    enum { WA_ADDR = 0, WA_ADDR_QR, WA_BALANCE, WA_VK, WA_VK_QR, WA_QR, WA_SD, WA_SD_VK,
+    enum { WA_ADDR = 0, WA_ADDR_QR, WA_BALANCE, WA_VK, WA_VK_QR, WA_QR, WA_AUDIO, WA_SD, WA_SD_VK,
            WA_OPEN_PP, WA_PP_CLOSE, WA_PIN, WA_RENAME, WA_PP_HINT, WA_NETWORK,
            WA_CHECK_SEED, WA_SPACE, WA_DELETE, WA_COUNT };
     // SD card files only on boards with a card slot.
@@ -2917,14 +3060,14 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         snprintf(net_item, sizeof(net_item), TX(XSTR_WL_NETWORK), net_label(active_network()));
         const char* all_items[WA_COUNT] = {
             TX(XSTR_WL_ADDR_TEXT), TX(XSTR_WL_ADDR_QR), TX(XSTR_WL_BALANCE), TX(XSTR_WL_VK_TEXT),
-            TX(XSTR_WL_VK_QR), TX(XSTR_WL_QR), TX(XSTR_WL_SD), TX(XSTR_WL_SD_VK), TX(XSTR_WL_OPEN_PP),
+            TX(XSTR_WL_VK_QR), TX(XSTR_WL_QR), TX(XSTR_AU_ITEM), TX(XSTR_WL_SD), TX(XSTR_WL_SD_VK), TX(XSTR_WL_OPEN_PP),
             TX(XSTR_WL_PP_CLOSE), TX(XSTR_WL_PIN), TX(XSTR_WL_RENAME),
             TX(XSTR_PP_HINT), net_item, TX(XSTR_CHECK_SEED), TX(XSTR_FREE_SPACE),
             T(STR_WALLET_DELETE)
         };
         const char* all_icons[WA_COUNT] = {
             LV_SYMBOL_HOME, LV_SYMBOL_IMAGE, LV_SYMBOL_LIST, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_IMAGE,
-            LV_SYMBOL_IMAGE, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD,
+            LV_SYMBOL_IMAGE, LV_SYMBOL_AUDIO, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD,
             LV_SYMBOL_CLOSE, LV_SYMBOL_SETTINGS, LV_SYMBOL_EDIT,
             LV_SYMBOL_KEYBOARD, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_DRIVE, LV_SYMBOL_TRASH
         };
@@ -2943,6 +3086,8 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             // 0.3.6: animated QR both ways needs a camera (and a view key:
             // a view-only record has nothing to sign or derive key images for).
             if (a == WA_QR && (!mw_hal_caps()->has_camera || keys->view_only)) continue;
+            // 0.3.38: sound exchange only on boards with a codec (ES3C28P).
+            if (a == WA_AUDIO && !(mw_hal_caps()->has_audio && mw_audio_available())) continue;
             // A view-only record without the key has nothing to export.
             if (a == WA_SD_VK && mw_sc_is_zero(&keys->sec.view)) continue;
             // 0.3.5: "Open passphrase" in EVERY wallet (nothing shows whether
@@ -3005,6 +3150,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         case WA_VK_QR:   show_view_key(keys, true); break;
         case WA_SD:      sd_files_menu(keys); break;
         case WA_QR:      qr_exchange(keys); break;
+        case WA_AUDIO:   audio_exchange(keys); break;
         case WA_SD_VK:   sd_export_view_key(keys); break;
         case WA_OPEN_PP: {
             mw_account_keys_t pk;
