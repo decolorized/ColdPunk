@@ -1155,23 +1155,45 @@ class App:
 
     # --------------------------------------------------------- device polling
     def _poll_device(self):
-        if self.wallet is not None:
-            try:
-                self.wallet.pump(0.05)
-                if self.exchange is not None:
-                    events = self.exchange.step()
-                    for ev in events:
-                        self.log(f"[esp] {ev}", "esp")
-                    for path in self.exchange.take_saved():
-                        self._on_device_saved(path)
-            except mwlink.LinkDisconnected as e:
-                self.log(f"❌ Связь потеряна: {e}", "err")
-                self._disconnect_device()
-            except mwlink.LinkError as e:
-                self.log(f"[esp] {e}", "warn")
-            except Exception as e:
-                self.log(f"[esp] {e}", "warn")
+        """Every 200 ms: device events and results. Runs in a worker thread:
+        over Bluetooth a request takes a while, and the window must not
+        freeze; a poll is skipped while another request holds the link."""
+        import threading
+        if self.wallet is not None and not getattr(self, "_poll_busy", False):
+            w, ex = self.wallet, self.exchange
+            self._poll_busy = True
+
+            def job():
+                events, saved, err = [], [], None
+                try:
+                    if w.lock.acquire(blocking=False):
+                        try:
+                            w.pump(0.05)
+                            if ex is not None:
+                                events = ex.step()
+                                saved = list(ex.take_saved())
+                        finally:
+                            w.lock.release()
+                except Exception as e:
+                    err = e
+                self.root.after(0, lambda: self._poll_done(w, events, saved, err))
+
+            threading.Thread(target=job, daemon=True).start()
         self.root.after(200, self._poll_device)
+
+    def _poll_done(self, w, events, saved, err):
+        self._poll_busy = False
+        if w is not self.wallet:
+            return                               # disconnected meanwhile
+        for ev in events:
+            self.log(f"[esp] {ev}", "esp")
+        for path in saved:
+            self._on_device_saved(path)
+        if isinstance(err, mwlink.LinkDisconnected):
+            self.log(f"❌ Связь потеряна: {err}", "err")
+            self._disconnect_device()
+        elif err is not None:
+            self.log(f"[esp] {err}", "warn")
 
     def _device_log(self, level, text):
         prefix = mwlink.LOG_LEVELS.get(level, "?")

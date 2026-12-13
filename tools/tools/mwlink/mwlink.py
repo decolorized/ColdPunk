@@ -73,6 +73,7 @@ import re
 import shutil
 import struct
 import sys
+import threading
 import time
 import zlib
 
@@ -602,6 +603,10 @@ class Wallet:
     def __init__(self, transport, on_log=None):
         self.t = transport
         self.on_log = on_log
+        # One request/response at a time: a GUI may poll from one thread while
+        # another sends a file; without it one thread takes the other's answer
+        # (slow links such as Bluetooth made the GUI hang).
+        self.lock = threading.RLock()
 
     def close(self):
         self.t.close()
@@ -633,8 +638,9 @@ class Wallet:
             return cmd, arg, payload
 
     def call(self, cmd, arg=0, payload=b"", timeout=None):
-        self.t.send(build_msg(cmd, arg, payload))
-        rcmd, rarg, rpay = self._recv_response(self.t.timeout if timeout is None else timeout)
+        with self.lock:
+            self.t.send(build_msg(cmd, arg, payload))
+            rcmd, rarg, rpay = self._recv_response(self.t.timeout if timeout is None else timeout)
         if rcmd == RSP_ERROR:
             text = rpay.decode("utf-8", "replace")
             raise LinkError("%s: %s" % (ERR_NAMES.get(rarg, "error %d" % rarg), text), rarg)
@@ -642,6 +648,10 @@ class Wallet:
 
     def pump(self, timeout=0.05):
         """Reads pending events for up to `timeout` seconds."""
+        with self.lock:
+            return self._pump(timeout)
+
+    def _pump(self, timeout):
         n = 0
         deadline = time.monotonic() + timeout
         while True:

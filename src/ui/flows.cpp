@@ -1710,17 +1710,35 @@ static const char* ki_ram_why(void) {
     }
 }
 
+// 0.3.39: technical detail under a "flash error" message, so a photo of the
+// screen tells where it failed: ki_cache.c line, file_store line + errno,
+// free internal RAM / largest block.
+static void ki_fault_detail(char* msg, size_t cap) {
+    int fl = 0, fe = 0;
+    mw_fstore_last_error(&fl, &fe);
+    unsigned fr = 0, lg = 0;
+#if MW_FLOWS_ESP_HEAP
+    fr = (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024u);
+    lg = (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024u);
+#endif
+    const size_t n = strlen(msg);
+    if (n + 8 < cap)
+        snprintf(msg + n, cap - n, "\n\n[ki %d / fs %d e%d / RAM %u (%u) KB]",
+                 mw_ki_cache_fault_line(), fl, fe, fr, lg);
+}
+
 // 2026-11, "always notify": every failed save of the key image cache (and an
 // open that could not read it) is shown - the cache lives on in RAM only
 // for this session (signing works, nothing new survives the close).
 static void ki_ram_notice(void) {
     if (!mw_ki_cache_ram_notice_take() || lock_requested()) return;
     s_ki_low_warned = true;
-    char msg[640];
+    char msg[800];
     if (mw_ki_cache_load_failed())
         snprintf(msg, sizeof(msg), "%s", TX(XSTR_KI_RAM_OPEN));
     else
         snprintf(msg, sizeof(msg), TX(XSTR_KI_RAM_MODE), ki_ram_why());
+    ki_fault_detail(msg, sizeof(msg));
     mw_ui_message(TX(XSTR_KI_RAM_TITLE), msg);
 }
 
@@ -1740,8 +1758,11 @@ static void cache_full_warning(void) {
     if (mw_ki_cache_ram_only()) {
         ki_ram_notice();
     } else if (mw_ops_cache_save_error() != MW_OK) {
-        mw_ui_message(T(STR_ERR_GENERIC), TX(mw_ops_cache_save_error() == MW_ERR_TOO_MANY
-                                                 ? XSTR_KI_STORAGE_FULL : XSTR_KI_SAVE_FAIL));
+        char m2[400];
+        snprintf(m2, sizeof m2, "%s", TX(mw_ops_cache_save_error() == MW_ERR_TOO_MANY
+                                             ? XSTR_KI_STORAGE_FULL : XSTR_KI_SAVE_FAIL));
+        ki_fault_detail(m2, sizeof m2);
+        mw_ui_message(T(STR_ERR_GENERIC), m2);
     } else {
         ki_low_warning(false);
     }

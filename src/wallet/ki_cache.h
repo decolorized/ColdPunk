@@ -312,6 +312,8 @@ mw_err_t mw_ki_store_room(mw_ki_room_t* out);
 bool     mw_ki_cache_ram_only(void);
 // The error that put the cache in that mode (MW_OK: not in it).
 mw_err_t mw_ki_cache_ram_reason(void);
+// 0.3.39: source line of the first flash fault of the last save or open (0 = none).
+int      mw_ki_cache_fault_line(void);
 // True once after every failed save (and after an open that could not read
 // the container): the UI must tell the user every time (2026-11: "always
 // notify").

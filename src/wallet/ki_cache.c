@@ -129,6 +129,16 @@ static size_t g_host_ram_used;
 void mw_host_ki_ram(size_t bytes) { g_host_ram = bytes; }
 #endif
 
+// 0.3.39: the first MW_ERR_IO of a save or open (source line), for the
+// "flash error" message (mw_ki_cache_fault_line()); reset by mw_ki_cache_save().
+static int g_io_line;
+static mw_err_t ki_io(int line)
+{
+    if (!g_io_line) g_io_line = line;
+    return MW_ERR_IO;
+}
+int mw_ki_cache_fault_line(void) { return g_io_line; }
+
 static void* ki_alloc(size_t n)
 {
     if (n == 0) n = 1;
@@ -480,13 +490,13 @@ static mw_err_t rd_open(ks_rd_t* r, const char* name, bool legacy)
     if (!name[0]) return MW_ERR_NOT_SUPPORTED;
     if (mw_fstore_size(name, &len) != MW_OK) return MW_ERR_RANGE;
     mw_err_t e = mw_fstore_ropen(name, &r->f, &r->size);
-    if (e != MW_OK) return e == MW_ERR_MEMORY ? e : MW_ERR_IO;
+    if (e != MW_OK) return e == MW_ERR_MEMORY ? e : ki_io(__LINE__);
     if (r->size < KS_SEAL_HDR + KS_HDR) { rd_close(r); return MW_ERR_FORMAT; }
     r->buf = (uint8_t*)ki_alloc(KS_CHUNK);
     if (!r->buf) { rd_close(r); return MW_ERR_MEMORY; }
-    if (mw_fstore_rget(r->f, r->seal, KS_SEAL_HDR) != MW_OK) { rd_close(r); return MW_ERR_IO; }
+    if (mw_fstore_rget(r->f, r->seal, KS_SEAL_HDR) != MW_OK) { rd_close(r); return ki_io(__LINE__); }
     e = mw_unseal_stream_begin(KS_LABEL, r->seal, legacy, &r->gcm);
-    if (e != MW_OK) { rd_close(r); return e == MW_ERR_INVALID_ARG ? MW_ERR_IO : e; }
+    if (e != MW_OK) { rd_close(r); return e == MW_ERR_INVALID_ARG ? ki_io(__LINE__) : e; }
     r->left = r->size - KS_SEAL_HDR;
     return MW_OK;
 }
@@ -495,8 +505,8 @@ static mw_err_t rd_fill(ks_rd_t* r)
 {
     const size_t n = r->left < KS_CHUNK ? r->left : KS_CHUNK;
     if (n == 0) return MW_ERR_FORMAT;            // past the end
-    if (mw_fstore_rget(r->f, r->buf, n) != MW_OK) return MW_ERR_IO;
-    if (mw_gcm_stream_update(r->gcm, r->buf, n, r->buf) != MW_AES_GCM_OK) return MW_ERR_IO;
+    if (mw_fstore_rget(r->f, r->buf, n) != MW_OK) return ki_io(__LINE__);
+    if (mw_gcm_stream_update(r->gcm, r->buf, n, r->buf) != MW_AES_GCM_OK) return ki_io(__LINE__);
     r->left -= n;
     r->pos = 0;
     r->len = n;
@@ -560,7 +570,7 @@ static mw_err_t wr_open(ks_wr_t* w, const char* name, const uint8_t commit[32])
     if (e == MW_OK) e = mw_fstore_wput(w->f, zero, sizeof zero);   // the seal header, last
     if (e != MW_OK) {
         wr_abort(w);
-        return e == MW_ERR_MEMORY || e == MW_ERR_NOT_SUPPORTED ? e : MW_ERR_IO;
+        return e == MW_ERR_MEMORY || e == MW_ERR_NOT_SUPPORTED ? e : ki_io(__LINE__);
     }
     return MW_OK;
 }
@@ -568,10 +578,10 @@ static mw_err_t wr_open(ks_wr_t* w, const char* name, const uint8_t commit[32])
 static mw_err_t wr_flush(ks_wr_t* w)
 {
     if (!w->len) return MW_OK;
-    if (mw_gcm_stream_update(w->gcm, w->buf, w->len, w->buf) != MW_AES_GCM_OK) return MW_ERR_IO;
+    if (mw_gcm_stream_update(w->gcm, w->buf, w->len, w->buf) != MW_AES_GCM_OK) return ki_io(__LINE__);
     const mw_err_t e = mw_fstore_wput(w->f, w->buf, w->len);
     w->len = 0;
-    return e == MW_OK ? MW_OK : MW_ERR_IO;
+    return e == MW_OK ? MW_OK : ki_io(__LINE__);
 }
 
 // n plaintext bytes (p NULL: zeros).
@@ -597,13 +607,13 @@ static mw_err_t wr_put(ks_wr_t* w, const uint8_t* p, size_t n)
 static mw_err_t wr_commit(ks_wr_t* w, uint8_t seal_out[KS_SEAL_HDR])
 {
     mw_err_t e = wr_flush(w);
-    if (e == MW_OK && mw_gcm_stream_finish(w->gcm, w->seal + 16) != MW_AES_GCM_OK) e = MW_ERR_IO;
+    if (e == MW_OK && mw_gcm_stream_finish(w->gcm, w->seal + 16) != MW_AES_GCM_OK) e = ki_io(__LINE__);
     if (e != MW_OK) { wr_abort(w); return e; }
     memcpy(seal_out, w->seal, KS_SEAL_HDR);
     e = mw_fstore_wcommit(w->f, w->seal, KS_SEAL_HDR);
     w->f = NULL;                                 // freed by wcommit()
     wr_abort(w);
-    return e == MW_OK ? MW_OK : MW_ERR_IO;
+    return e == MW_OK ? MW_OK : ki_io(__LINE__);
 }
 
 // Plaintext straight from a reader to a writer.
@@ -950,9 +960,9 @@ static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t*
         e = rd_open(&r, src, old->legacy);
         if (swapped) (void)mw_secure_user_key_set(keep);
         mw_memzero(keep, sizeof keep);
-        if (e == MW_ERR_RANGE || e == MW_ERR_FORMAT) e = MW_ERR_IO;       // it was there
+        if (e == MW_ERR_RANGE || e == MW_ERR_FORMAT) e = ki_io(__LINE__);       // it was there
         if (e == MW_OK && (r.size != old->size || memcmp(r.seal, old->seal, KS_SEAL_HDR) != 0))
-            e = MW_ERR_IO;                                                  // changed meanwhile
+            e = ki_io(__LINE__);                                                  // changed meanwhile
         if (e == MW_OK) e = rd_get(&r, hdr, KS_HDR);
     }
     if (e == MW_OK) e = wr_open(&w, name, commit);
@@ -972,7 +982,7 @@ static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t*
         if (e != MW_OK) break;
         const uint8_t kind = old->version == 1 ? SEC_KI : sh[5];
         if (get_u32(sh) != s->id || sh[4] != s->variant || kind != s->kind ||
-            get_u32(sh + 40) != s->count) { e = MW_ERR_IO; break; }
+            get_u32(sh + 40) != s->count) { e = ki_io(__LINE__); break; }
         if (!sec_out_len(old->version, s, skip, strip)) {
             e = rd_get(&r, NULL, (size_t)s->count * el);
             continue;
@@ -1008,7 +1018,7 @@ static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t*
         if (e == MW_ERR_DECRYPT || e == MW_ERR_FORMAT) {
             MW_LOGE("kicache", "key image cache container changed while being copied");
             map_free(&g_map);
-            e = MW_ERR_IO;
+            e = ki_io(__LINE__);
         }
     }
     rd_close(&r);
@@ -1247,9 +1257,13 @@ static void migrate_pending(void)
 // every time (mw_ki_cache_ram_notice_take()).
 static void enter_ram_only(mw_err_t why)
 {
-    if (!g.ram_only)
-        MW_LOGE("kicache", "key image cache not saved (%s): %u key images kept in RAM only "
-                "until the wallet closes", mw_err_str(why), (unsigned)g.count);
+    if (!g.ram_only) {
+        int fl = 0, fe = 0;
+        mw_fstore_last_error(&fl, &fe);
+        MW_LOGE("kicache", "key image cache not saved (%s, ki line %d, fstore line %d errno %d): "
+                "%u key images kept in RAM only until the wallet closes",
+                mw_err_str(why), g_io_line, fl, fe, (unsigned)g.count);
+    }
     g.ram_only = true;
     g.ram_reason = why;
     g.ram_notice = true;
@@ -1261,6 +1275,7 @@ mw_err_t mw_ki_cache_open(uint32_t wallet_id, uint8_t variant,
     char name[MW_FSTORE_NAME_MAX + 1];
     if (keys == NULL || variant > 1) return MW_ERR_INVALID_ARG;
     mw_ki_cache_close();
+    g_io_line = 0;
     if (!grow(1)) return MW_ERR_MEMORY;
     g.wallet_id = wallet_id;
     g.variant = variant;
@@ -1794,6 +1809,7 @@ mw_err_t mw_ki_cache_save(void)
 {
     if (!g.open) return MW_ERR_NOT_SUPPORTED;
     if (!g.dirty) return MW_OK;
+    g_io_line = 0;
     skip_t mine = { g.wallet_id, g.variant, true };
     // 2026-11: a container that could not be read at the open is never
     // overwritten (its entries are not in RAM).
@@ -1864,13 +1880,13 @@ static mw_err_t old_read(const char* name, uint32_t id, uint8_t variant)
 {
     char label[40];
     size_t size = 0, got = 0;
-    if (mw_fstore_size(name, &size) != MW_OK) return MW_ERR_IO;
+    if (mw_fstore_size(name, &size) != MW_OK) return ki_io(__LINE__);
     if (size < KS_SEAL_HDR + KI_HDR) return MW_ERR_DECRYPT;
     uint8_t* file = (uint8_t*)ki_alloc(size);
     uint8_t* plain = (uint8_t*)ki_alloc(size);
     mw_err_t ok = MW_ERR_DECRYPT;
     if (!file || !plain) ok = MW_ERR_MEMORY;
-    else if (mw_fstore_read(name, file, size, &got) != MW_OK || got != size) ok = MW_ERR_IO;
+    else if (mw_fstore_read(name, file, size, &got) != MW_OK || got != size) ok = ki_io(__LINE__);
     else {
         const size_t ct = size - KS_SEAL_HDR;
         old_seal_label(id, variant, label, sizeof label);

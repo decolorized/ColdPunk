@@ -689,6 +689,7 @@ static void fstore_recover(const char* name)
 
 mw_err_t mw_fstore_init(void) { return ensure_dir() == 0 ? MW_OK : MW_ERR_IO; }
 bool     mw_fstore_ready(void) { return true; }
+void     mw_fstore_last_error(int* line, int* err) { if (line) *line = 0; if (err) *err = 0; }
 bool     mw_fstore_on_fat(void) { return false; }
 mw_err_t mw_fstore_migrate_prepare(mw_fstore_mig_info_t* info)
 {

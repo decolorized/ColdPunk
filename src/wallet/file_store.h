@@ -20,6 +20,9 @@ extern "C" {
 
 mw_err_t mw_fstore_init(void);          // mounts (formats on first use)
 bool     mw_fstore_ready(void);
+// 0.3.39: source line and errno of the last MW_ERR_IO (0 = none), for
+// diagnostics shown with "flash error" messages.
+void     mw_fstore_last_error(int* line, int* err);
 // Replaces the file atomically: written to a temporary name, then renamed.
 mw_err_t mw_fstore_write(const char* name, const uint8_t* data, size_t len);
 // 2026-11: a file written and read in parts (the key image container, up

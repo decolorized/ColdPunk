@@ -80,6 +80,21 @@ extern "C" {
 #include <unistd.h>
 
 // Platform blob API (secure_storage.cpp).
+#include <errno.h>
+
+// 0.3.39: where the last MW_ERR_IO of this file came from (source line and
+// errno), for the "flash error" messages (mw_fstore_last_error()).
+static volatile int g_io_line, g_io_errno;
+static mw_err_t fs_io(int line) {
+    g_io_line = line;
+    g_io_errno = errno;
+    return MW_ERR_IO;
+}
+extern "C" void mw_fstore_last_error(int* line, int* err) {
+    if (line) *line = g_io_line;
+    if (err) *err = g_io_errno;
+}
+
 extern "C" mw_err_t mw_store_blob_write(const char* key, const void* data, size_t len);
 extern "C" mw_err_t mw_store_blob_read(const char* key, void* out, size_t cap, size_t* len_out);
 extern "C" mw_err_t mw_store_blob_erase(const char* key);
@@ -545,17 +560,17 @@ void src_erase(uint32_t off, uint32_t size) {
 // Moves the wallets of the area at off. MW_OK: moved (own store mounted).
 mw_err_t adopt_from(const region_t& r) {
     uint32_t off = r.off;
-    if (mw_store_blob_write(kAdoptKey, &off, sizeof off) != MW_OK) return MW_ERR_IO;
+    if (mw_store_blob_write(kAdoptKey, &off, sizeof off) != MW_OK) return fs_io(__LINE__);
     MW_LOGE("fstore", "moving the wallets of layout %s (0x%x) here", r.layout, (unsigned)r.off);
-    if (!lfs_fresh()) return MW_ERR_IO;
-    if (!src_copy()) return MW_ERR_IO;
+    if (!lfs_fresh()) return fs_io(__LINE__);
+    if (!src_copy()) return fs_io(__LINE__);
     lfs_unmount();                                         // all on the flash
     g_bk = BK_NONE;
-    if (!lfs_mount()) return MW_ERR_IO;
+    if (!lfs_mount()) return fs_io(__LINE__);
     g_bk = BK_LFS;
-    if (!idx_build()) return MW_ERR_IO;
+    if (!idx_build()) return fs_io(__LINE__);
     src_unmount();
-    if (mw_store_blob_write(kAdoptedKey, &off, sizeof off) != MW_OK) return MW_ERR_IO;
+    if (mw_store_blob_write(kAdoptedKey, &off, sizeof off) != MW_OK) return fs_io(__LINE__);
     src_erase(r.off, r.size);
     (void)mw_store_blob_erase(kAdoptKey);
     g_adopted = true;
@@ -653,7 +668,7 @@ extern "C" mw_err_t mw_fstore_init(void) {
     if (g_bk != BK_NONE) return MW_OK;
     if (!part()) {
         MW_LOGE("fstore", "no '%s' partition", kPartition);
-        return MW_ERR_IO;
+        return fs_io(__LINE__);
     }
     if (mw_store_blob_exists(kMigKey) == 1) {
         // A conversion was cut after the FAT was erased: what PSRAM held is
@@ -661,7 +676,7 @@ extern "C" mw_err_t mw_fstore_init(void) {
         MW_LOGE("fstore", "the storage conversion was interrupted: files lost");
         g_mig_lost = true;
         if (lfs_mount()) { g_bk = BK_LFS; (void)idx_build(); }
-        else if (!lfs_fresh()) return MW_ERR_IO;
+        else if (!lfs_fresh()) return fs_io(__LINE__);
         (void)mw_store_blob_erase(kMigKey);
         return MW_OK;
     }
@@ -675,7 +690,7 @@ extern "C" mw_err_t mw_fstore_init(void) {
             region_t r;
             if (!region_by_off(off, &r)) {
                 MW_LOGE("fstore", "interrupted move from 0x%x: area unknown", (unsigned)off);
-                return MW_ERR_IO;
+                return fs_io(__LINE__);
             }
             if (adopted_from(off)) {
                 src_erase(r.off, r.size);
@@ -683,7 +698,7 @@ extern "C" mw_err_t mw_fstore_init(void) {
             } else {
                 if (!src_mount(r.off, r.size)) {
                     MW_LOGE("fstore", "interrupted move: the source does not mount");
-                    return MW_ERR_IO;
+                    return fs_io(__LINE__);
                 }
                 const mw_err_t e = adopt_from(r);
                 src_unmount();
@@ -699,7 +714,7 @@ extern "C" mw_err_t mw_fstore_init(void) {
             MW_LOGE("fstore", "LittleFS directory unreadable");
             lfs_unmount();
             g_bk = BK_NONE;
-            return MW_ERR_IO;
+            return fs_io(__LINE__);
         }
     } else if (fat_mount()) {
         g_bk = BK_FAT;                            // firmware before 0.3
@@ -725,7 +740,7 @@ extern "C" mw_err_t mw_fstore_init(void) {
             MW_LOGE("fstore", "storage mount failed (partition '%s')%s", kPartition,
                     has_record ? "; not formatted: it holds the wallets"
                     : foreign  ? "; not formatted: wallets of another layout" : "");
-            return MW_ERR_IO;
+            return fs_io(__LINE__);
         }
     }
     MW_LOGI("fstore", "%s mounted", g_bk == BK_FAT ? "FAT" : "LittleFS");
@@ -737,14 +752,14 @@ extern "C" bool mw_fstore_on_fat(void) { return g_bk == BK_FAT; }
 
 extern "C" mw_err_t mw_fstore_migrate_prepare(mw_fstore_mig_info_t* info) {
     if (info) memset(info, 0, sizeof *info);
-    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return fs_io(__LINE__);
     if (g_bk != BK_FAT) return MW_ERR_NOT_SUPPORTED;
     mig_release();
     progress(0);
 
     // The names, with any half-finished replace settled first.
     int n = mw_fstore_list("", NULL, 0);
-    if (n < 0) return MW_ERR_IO;
+    if (n < 0) return fs_io(__LINE__);
     g_mf = (mig_file_t*)ps_alloc(sizeof(mig_file_t) * (size_t)(n + 1));
     if (!g_mf) return MW_ERR_MEMORY;
     char (*names)[MW_FSTORE_NAME_MAX + 1] = (char (*)[MW_FSTORE_NAME_MAX + 1])ps_alloc(
@@ -753,14 +768,14 @@ extern "C" mw_err_t mw_fstore_migrate_prepare(mw_fstore_mig_info_t* info) {
     int got = mw_fstore_list("", names, n + 1);
     for (int i = 0; i < got && i <= n; i++) recover(names[i]);
     got = mw_fstore_list("", names, n + 1);
-    if (got < 0 || got > n) { free(names); mig_release(); return MW_ERR_IO; }
+    if (got < 0 || got > n) { free(names); mig_release(); return fs_io(__LINE__); }
     uint64_t total = 0;
     for (int i = 0; i < got; i++) {
         char p[64];
         snprintf(g_mf[i].name, sizeof g_mf[i].name, "%s", names[i]);
         path_for(names[i], p, sizeof p, nullptr);
         const long s = fsize(p);
-        if (s < 0) { free(names); mig_release(); return MW_ERR_IO; }
+        if (s < 0) { free(names); mig_release(); return fs_io(__LINE__); }
         g_mf[i].size = (uint32_t)s;
         g_mf[i].off = (uint32_t)total;
         total += (uint64_t)s;
@@ -786,7 +801,7 @@ extern "C" mw_err_t mw_fstore_migrate_prepare(mw_fstore_mig_info_t* info) {
         if (!read_all(f->name, g_md + f->off, f->size)) {
             if (chk) free(chk);
             mig_release();
-            return MW_ERR_IO;
+            return fs_io(__LINE__);
         }
         f->crc = esp_rom_crc32_le(0, g_md + f->off, f->size);
         uint32_t again = 0;
@@ -805,7 +820,7 @@ extern "C" mw_err_t mw_fstore_migrate_prepare(mw_fstore_mig_info_t* info) {
             MW_LOGE("fstore", "file %u reads differently twice: conversion refused", (unsigned)i);
             if (chk) free(chk);
             mig_release();
-            return MW_ERR_IO;
+            return fs_io(__LINE__);
         }
         progress((int)(400u * (i + 1) / (g_mn ? g_mn : 1)));
     }
@@ -818,7 +833,7 @@ extern "C" void mw_fstore_migrate_abort(void) { mig_release(); }
 extern "C" mw_err_t mw_fstore_migrate_commit(void) {
     if (g_bk != BK_FAT || !g_mf || (!g_md && g_mtotal)) return MW_ERR_NOT_SUPPORTED;
     const uint8_t one = 1;
-    if (mw_store_blob_write(kMigKey, &one, 1) != MW_OK) { mig_release(); return MW_ERR_IO; }
+    if (mw_store_blob_write(kMigKey, &one, 1) != MW_OK) { mig_release(); return fs_io(__LINE__); }
     mw_err_t e = MW_ERR_IO;
     for (int attempt = 0; attempt < 2 && e != MW_OK; attempt++) {
         progress(450);
@@ -834,15 +849,15 @@ extern "C" mw_err_t mw_fstore_migrate_commit(void) {
                 FILE* fp = fopen(p, "rb");
                 uint8_t buf[512];
                 uint32_t crc = 0, done = 0;
-                if (!fp) e = MW_ERR_IO;
+                if (!fp) e = fs_io(__LINE__);
                 while (e == MW_OK && done < f->size) {
                     const size_t k = f->size - done < sizeof buf ? f->size - done : sizeof buf;
-                    if (fread(buf, 1, k, fp) != k) { e = MW_ERR_IO; break; }
+                    if (fread(buf, 1, k, fp) != k) { e = fs_io(__LINE__); break; }
                     crc = esp_rom_crc32_le(crc, buf, k);
                     done += (uint32_t)k;
                 }
                 if (fp) fclose(fp);
-                if (e == MW_OK && crc != f->crc) e = MW_ERR_IO;
+                if (e == MW_OK && crc != f->crc) e = fs_io(__LINE__);
             }
             progress(500 + (int)(480u * (i + 1) / (g_mn ? g_mn : 1)));
         }
@@ -874,11 +889,11 @@ static mw_err_t commit_tmp(const char* name, const char* p, const char* tmp, con
             // The rename over an existing file was refused: the old way.
             const bool had = idx_find(name) >= 0;
             unlink(bak);
-            if (had && rename(p, bak) != 0) { unlink(tmp); return MW_ERR_IO; }
+            if (had && rename(p, bak) != 0) { unlink(tmp); return fs_io(__LINE__); }
             if (rename(tmp, p) != 0) {
                 if (had) rename(bak, p);
                 unlink(tmp);
-                return MW_ERR_IO;
+                return fs_io(__LINE__);
             }
             if (had) unlink(bak);
         }
@@ -889,11 +904,11 @@ static mw_err_t commit_tmp(const char* name, const char* p, const char* tmp, con
         return MW_OK;
     }
     if (exists(bak)) unlink(bak);
-    if (exists(p) && rename(p, bak) != 0) { unlink(tmp); return MW_ERR_IO; }
+    if (exists(p) && rename(p, bak) != 0) { unlink(tmp); return fs_io(__LINE__); }
     if (rename(tmp, p) != 0) {
         rename(bak, p);                           // put the old one back
         unlink(tmp);
-        return MW_ERR_IO;
+        return fs_io(__LINE__);
     }
     unlink(bak);
     return MW_OK;
@@ -901,7 +916,7 @@ static mw_err_t commit_tmp(const char* name, const char* p, const char* tmp, con
 
 extern "C" mw_err_t mw_fstore_write(const char* name, const uint8_t* data, size_t len) {
     if (!name_ok(name) || (!data && len)) return MW_ERR_INVALID_ARG;
-    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return fs_io(__LINE__);
     char p[64], tmp[72], bak[72];
     path_for(name, p, sizeof p, nullptr);
     path_for(name, tmp, sizeof tmp, ".tmp");
@@ -910,7 +925,7 @@ extern "C" mw_err_t mw_fstore_write(const char* name, const uint8_t* data, size_
         g_seq++;
         recover(name);                            // FAT: a lone .bak is the file
     }
-    if (!write_file(tmp, data, len)) { unlink(tmp); return MW_ERR_IO; }
+    if (!write_file(tmp, data, len)) { unlink(tmp); return fs_io(__LINE__); }
     return commit_tmp(name, p, tmp, bak, len);
 }
 
@@ -926,7 +941,7 @@ extern "C" mw_err_t mw_fstore_wopen(const char* name, mw_fstore_wr_t** out) {
     if (!out) return MW_ERR_INVALID_ARG;
     *out = nullptr;
     if (!name_ok(name)) return MW_ERR_INVALID_ARG;
-    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return fs_io(__LINE__);
     mw_fstore_wr_t* w = (mw_fstore_wr_t*)calloc(1, sizeof *w);
     if (!w) return MW_ERR_MEMORY;
     snprintf(w->name, sizeof w->name, "%s", name);
@@ -938,14 +953,14 @@ extern "C" mw_err_t mw_fstore_wopen(const char* name, mw_fstore_wr_t** out) {
         recover(name);
     }
     w->f = fopen(w->tmp, "wb");
-    if (!w->f) { free(w); return MW_ERR_IO; }
+    if (!w->f) { free(w); return fs_io(__LINE__); }
     *out = w;
     return MW_OK;
 }
 
 extern "C" mw_err_t mw_fstore_wput(mw_fstore_wr_t* w, const uint8_t* data, size_t len) {
     if (!w || !w->f || (!data && len)) return MW_ERR_INVALID_ARG;
-    if (len && fwrite(data, 1, len, w->f) != len) return MW_ERR_IO;
+    if (len && fwrite(data, 1, len, w->f) != len) return fs_io(__LINE__);
     w->len += len;
     return MW_OK;
 }
@@ -965,7 +980,7 @@ extern "C" mw_err_t mw_fstore_wcommit(mw_fstore_wr_t* w, const uint8_t* head, si
     const bool flushed = fflush(w->f) == 0;
     const bool closed = fclose(w->f) == 0;
     w->f = nullptr;
-    if (!flushed || !closed) { mw_fstore_wabort(w); return MW_ERR_IO; }
+    if (!flushed || !closed) { mw_fstore_wabort(w); return fs_io(__LINE__); }
     if (head_len) {
         // The header in place: LittleFS copies that one block.
         FILE* f = fopen(w->tmp, "r+b");
@@ -974,7 +989,7 @@ extern "C" mw_err_t mw_fstore_wcommit(mw_fstore_wr_t* w, const uint8_t* head, si
             if (fflush(f) != 0) ok = false;
             if (fclose(f) != 0) ok = false;
         }
-        if (!ok || fsize(w->tmp) != (long)w->len) { mw_fstore_wabort(w); return MW_ERR_IO; }
+        if (!ok || fsize(w->tmp) != (long)w->len) { mw_fstore_wabort(w); return fs_io(__LINE__); }
     }
     const mw_err_t e = commit_tmp(w->name, w->p, w->tmp, w->bak, w->len);
     free(w);                                   // commit_tmp() removed tmp on a failure
@@ -989,13 +1004,13 @@ extern "C" mw_err_t mw_fstore_ropen(const char* name, mw_fstore_rd_t** out, size
     if (!out || !size) return MW_ERR_INVALID_ARG;
     *out = nullptr;
     size_t len = 0;
-    if (mw_fstore_size(name, &len) != MW_OK) return MW_ERR_IO;   // also recover()s (FAT)
+    if (mw_fstore_size(name, &len) != MW_OK) return fs_io(__LINE__);   // also recover()s (FAT)
     char p[64];
     path_for(name, p, sizeof p, nullptr);
     mw_fstore_rd_t* r = (mw_fstore_rd_t*)calloc(1, sizeof *r);
     if (!r) return MW_ERR_MEMORY;
     r->f = fopen(p, "rb");
-    if (!r->f) { free(r); return MW_ERR_IO; }
+    if (!r->f) { free(r); return fs_io(__LINE__); }
     *size = len;
     *out = r;
     return MW_OK;
@@ -1003,7 +1018,7 @@ extern "C" mw_err_t mw_fstore_ropen(const char* name, mw_fstore_rd_t** out, size
 
 extern "C" mw_err_t mw_fstore_rget(mw_fstore_rd_t* r, uint8_t* buf, size_t len) {
     if (!r || !r->f || (!buf && len)) return MW_ERR_INVALID_ARG;
-    if (len && fread(buf, 1, len, r->f) != len) return MW_ERR_IO;
+    if (len && fread(buf, 1, len, r->f) != len) return fs_io(__LINE__);
     return MW_OK;
 }
 
@@ -1015,10 +1030,10 @@ extern "C" void mw_fstore_rclose(mw_fstore_rd_t* r) {
 
 extern "C" mw_err_t mw_fstore_size(const char* name, size_t* len) {
     if (!name_ok(name) || !len) return MW_ERR_INVALID_ARG;
-    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return fs_io(__LINE__);
     if (g_bk == BK_LFS) {
         const int i = idx_find(name);
-        if (i < 0) return MW_ERR_IO;
+        if (i < 0) return fs_io(__LINE__);
         *len = g_idx[i].size;
         return MW_OK;
     }
@@ -1026,45 +1041,45 @@ extern "C" mw_err_t mw_fstore_size(const char* name, size_t* len) {
     char p[64];
     path_for(name, p, sizeof p, nullptr);
     const long s = fsize(p);
-    if (s < 0) return MW_ERR_IO;
+    if (s < 0) return fs_io(__LINE__);
     *len = (size_t)s;
     return MW_OK;
 }
 
 extern "C" mw_err_t mw_fstore_read(const char* name, uint8_t* buf, size_t cap, size_t* len) {
     if (!name_ok(name) || !buf || !len) return MW_ERR_INVALID_ARG;
-    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return fs_io(__LINE__);
     char p[64];
     path_for(name, p, sizeof p, nullptr);
     long s;
     if (g_bk == BK_LFS) {
         const int i = idx_find(name);
-        if (i < 0) return MW_ERR_IO;
+        if (i < 0) return fs_io(__LINE__);
         s = (long)g_idx[i].size;
     } else {
         recover(name);
         s = fsize(p);
-        if (s < 0) return MW_ERR_IO;
+        if (s < 0) return fs_io(__LINE__);
     }
     if ((size_t)s > cap) return MW_ERR_TOO_MANY;
     FILE* f = fopen(p, "rb");
-    if (!f) return MW_ERR_IO;
+    if (!f) return fs_io(__LINE__);
     const size_t done = s ? fread(buf, 1, (size_t)s, f) : 0;
     fclose(f);
-    if (done != (size_t)s) return MW_ERR_IO;
+    if (done != (size_t)s) return fs_io(__LINE__);
     *len = (size_t)s;
     return MW_OK;
 }
 
 extern "C" mw_err_t mw_fstore_remove(const char* name) {
     if (!name_ok(name)) return MW_ERR_INVALID_ARG;
-    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return fs_io(__LINE__);
     char p[64];
     path_for(name, p, sizeof p, nullptr);
     if (g_bk == BK_LFS) {
         // LittleFS never rewrites in place: the blocks are freed and reused.
         if (idx_find(name) < 0) return MW_OK;
-        if (unlink(p) != 0) return MW_ERR_IO;
+        if (unlink(p) != 0) return fs_io(__LINE__);
         idx_drop(name);
         return MW_OK;
     }
@@ -1086,7 +1101,7 @@ extern "C" mw_err_t mw_fstore_remove(const char* name) {
             fclose(f);
         }
     }
-    return unlink(p) == 0 ? MW_OK : MW_ERR_IO;
+    return unlink(p) == 0 ? MW_OK : fs_io(__LINE__);
 }
 
 extern "C" int mw_fstore_list(const char* prefix, char (*names)[MW_FSTORE_NAME_MAX + 1],
@@ -1120,7 +1135,7 @@ extern "C" int mw_fstore_list(const char* prefix, char (*names)[MW_FSTORE_NAME_M
 
 extern "C" mw_err_t mw_fstore_free_bytes(size_t* out) {
     if (!out) return MW_ERR_INVALID_ARG;
-    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return MW_ERR_IO;
+    if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return fs_io(__LINE__);
     if (g_bk == BK_FAT) {
         *out = fat_free();
         return MW_OK;
@@ -1142,7 +1157,7 @@ extern "C" mw_err_t mw_fstore_free_bytes(size_t* out) {
 extern "C" mw_err_t mw_fstore_total_bytes(size_t* out) {
     if (!out) return MW_ERR_INVALID_ARG;
     const esp_partition_t* p = part();
-    if (!p) return MW_ERR_IO;
+    if (!p) return fs_io(__LINE__);
     *out = (size_t)p->size;
     return MW_OK;
 }
@@ -1150,10 +1165,10 @@ extern "C" mw_err_t mw_fstore_total_bytes(size_t* out) {
 // Factory reset: the whole partition is erased (whatever it held, FAT or
 // LittleFS, mounted or not) and a fresh LittleFS put on it.
 extern "C" mw_err_t mw_fstore_wipe_all(void) {
-    if (!part()) return MW_ERR_IO;
+    if (!part()) return fs_io(__LINE__);
     mig_release();
     (void)mw_store_blob_erase(kMigKey);
-    return lfs_fresh() ? MW_OK : MW_ERR_IO;
+    return lfs_fresh() ? MW_OK : fs_io(__LINE__);
 }
 
 #endif  // ARDUINO && !MW_HOST_BUILD
