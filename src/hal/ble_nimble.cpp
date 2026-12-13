@@ -62,6 +62,7 @@ enum : uint8_t { EV_FRAME = 0, EV_CONNECT, EV_DISCONNECT, EV_SUBSCRIBE, EV_MTU, 
 struct ble_t {
     bool               running;
     volatile bool      stop;
+    volatile bool      worker_done;   // the worker left its loop; stop() deletes it
     TaskHandle_t       worker;
     SemaphoreHandle_t  mu;              // guards dev and the status fields
     RingbufHandle_t    ring;
@@ -402,8 +403,10 @@ void worker(void* param) {
         }
         xSemaphoreGive(g_b.mu);
     }
-    g_b.worker = NULL;
-    vTaskDelete(NULL);
+    // The stack is in PSRAM (xTaskCreatePinnedToCoreWithCaps): such a task is
+    // deleted by mw_ble_stop() with vTaskDeleteWithCaps, not by itself.
+    g_b.worker_done = true;
+    for (;;) vTaskSuspend(NULL);
 }
 
 void free_all(void) {
@@ -536,7 +539,11 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
     g_b.running = true;
     g_b.seq++;
     mw_link_set_ble(true, false);
-    if (xTaskCreatePinnedToCore(worker, "cpb1", 8192, nullptr, 3, &g_b.worker, 1) != pdPASS) {
+    // 0.3.39: the worker stack (8 KB) lives in PSRAM - it only runs our code and
+    // NimBLE calls, never with the flash cache off. Internal RAM is for NimBLE.
+    g_b.worker_done = false;
+    if (xTaskCreatePinnedToCoreWithCaps(worker, "cpb1", 8192, nullptr, 3, &g_b.worker, 1,
+                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
         g_b.worker = NULL;
         mw_ble_stop();
         return MW_ERR_MEMORY;
@@ -560,7 +567,12 @@ void mw_ble_stop(void) {
         if (g_b.connected) delay(150);
     }
     g_b.stop = true;
-    for (int i = 0; i < 100 && g_b.worker; ++i) delay(10);
+    for (int i = 0; i < 100 && g_b.worker && !g_b.worker_done; ++i) delay(10);
+    if (g_b.worker) {
+        if (g_b.worker_done) vTaskDeleteWithCaps(g_b.worker);
+        else MW_LOGE(TAG, "worker did not stop in 1 s");
+        g_b.worker = NULL;
+    }
     if (g_b.connected) ble_gap_terminate(g_b.conn, BLE_ERR_REM_USER_CONN_TERM);
     if (g_b.adv_on || ble_gap_adv_active()) ble_gap_adv_stop();
     if (nimble_port_stop() == 0) nimble_port_deinit();   // controller off, memory back

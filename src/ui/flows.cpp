@@ -36,6 +36,7 @@
 //  stack; they come from PSRAM, are wiped with mw_memzero() and freed on
 //  every exit path.
 // ---------------------------------------------------------------------------
+#include "../hal/psram_static.h"
 #include "screen_common.h"
 #include "keyboard.h"
 
@@ -1806,7 +1807,7 @@ static void handle_outputs(const mw_account_keys_t* keys, uint8_t* file, size_t 
     // "export ALL outputs" hint after every partial export) wait for a tap
     // and kept the result screen up; they are part of it now, shown a
     // little longer.
-    static char msg[640];
+    MW_PSRAM_STATIC(char, msg, [640]);
     size_t ml = 0;
     if (sink->saved_as) ml = (size_t)snprintf(msg, sizeof(msg), TX(XSTR_SD_SAVED), sink->saved_as);
     else                ml = (size_t)snprintf(msg, sizeof(msg),
@@ -3102,7 +3103,7 @@ static void pending_txs(void) {
     for (;;) {
         if (lock_requested()) return;
         enum { PEND_MAX = 24 };
-        static char labels[PEND_MAX + 1][64];
+        MW_PSRAM_STATIC(char, labels, [PEND_MAX + 1][64]);
         const char* items[PEND_MAX + 1];
         const char* icons[PEND_MAX + 1];
         uint32_t seqs[PEND_MAX + 1];
@@ -3655,7 +3656,7 @@ void mw_flow_free_space(void) {
     const mw_err_t e = mw_ki_store_room(&r);
     if (e != MW_OK) { ui_err(e); return; }
     if (mw_fstore_total_bytes(&total) != MW_OK) total = 0;
-    static char body[640];
+    MW_PSRAM_STATIC(char, body, [640]);
     char line[160];
     size_t n = 0;
     auto put = [&](const char* s) {
@@ -3698,7 +3699,7 @@ static void wallets_menu(void) {
         // Off the crypto task stack: up to 64 wallets (the directory copy in
         // PSRAM, the short lists static).
         static uint32_t ids[MAX_WALLETS];
-        static char     labels[MAX_WALLETS][WALLET_NAME_LEN + 8];
+        MW_PSRAM_STATIC(char, labels, [MAX_WALLETS][WALLET_NAME_LEN + 8]);
         static const char* items[MAX_WALLETS + 2];
         static const char* icons[MAX_WALLETS + 2];
         int n = 0;

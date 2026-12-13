@@ -65,6 +65,7 @@ extern "C" {
 #include <ff.h>
 }
 
+#include "../hal/psram_static.h"
 #include "file_store.h"
 #include "flash_layout.h"
 #include "../config/app_config.h"
@@ -440,7 +441,7 @@ bool src_scan(int* slots, int* files, uint64_t* bytes) {
 uint32_t file_crc(const char* path, long* len) {
     FILE* f = fopen(path, "rb");
     if (!f) { *len = -1; return 0; }
-    static uint8_t buf[4096];
+    MW_PSRAM_STATIC(uint8_t, buf, [4096]);
     uint32_t crc = 0;
     long n = 0;
     size_t r;
@@ -456,7 +457,7 @@ uint32_t file_crc(const char* path, long* len) {
 bool src_copy(void) {
     DIR* d = opendir(kSrcBase);
     if (!d) return false;
-    static uint8_t buf[4096];
+    MW_PSRAM_STATIC(uint8_t, buf, [4096]);
     struct dirent* de;
     bool ok = true;
     while (ok && (de = readdir(d)) != nullptr) {

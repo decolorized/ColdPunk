@@ -37,6 +37,7 @@
 //  restored the next time settings_build() runs. s_set_actions[] maps the row
 //  index back to the SET_* action, because the list of rows is dynamic.
 // ---------------------------------------------------------------------------
+#include "../hal/psram_static.h"
 #include "../config/build_info.h"
 #include "screen_common.h"
 #include "logo_select.h"
@@ -1105,7 +1106,7 @@ void mw_settings_efuse_counter(void) {
 // burn or the record failing, not a wrong password, a delay or low power)
 // lets the owner go on; the question then comes again after the next login.
 void mw_settings_efc_force_off(void) {
-    static char msg[2600];               // long texts; not on the task stack
+    MW_PSRAM_STATIC(char, msg, [2600]);               // long texts; not on the task stack
     for (;;) {
         if (!mw_efc_must_turn_off()) return;
         const bool arb = mw_efc_arb();
@@ -1407,7 +1408,7 @@ void mw_settings_firmware_check(bool recovery) {
              sl.other.info.version);
     if (!mw_ui_confirm(TX(XSTR_FW_CHECK), body, btn, TX(XSTR_CLOSE))) return;
 
-    static char q[900];
+    MW_PSRAM_STATIC(char, q, [900]);
     if (go == MW_FW_GO_ONCE) {
         int k = snprintf(q, sizeof(q), TX(XSTR_FW_ONCE_Q), sl.other.info.version, sl.other.label,
                          me->version);
@@ -1592,7 +1593,7 @@ void mw_settings_fw_sd_update(void) {
         mw_sd_release();
         return;
     }
-    static mw_fw_file_t files[MW_FW_LIST_MAX];
+    MW_PSRAM_STATIC(mw_fw_file_t, files, [MW_FW_LIST_MAX]);
     const int n = mw_fw_list(files, MW_FW_LIST_MAX);
     if (n <= 0) {
         mw_sd_release();
@@ -1838,7 +1839,7 @@ bool mw_settings_backup_create(void) {
 }
 
 static void bk_check(const mw_bk_file_t* f) {
-    static mw_bk_meta_t m;
+    MW_PSRAM_STATIC_OBJ(mw_bk_meta_t, m);
     mw_bk_why_t why = MW_BK_NOT_BACKUP;
     bk_prog_start();
     const mw_err_t e = mw_bk_dev_check(f, bk_prog, &m, &why);
@@ -1895,7 +1896,7 @@ static void bk_restore(const mw_bk_file_t* f) {
         mw_reboot();
         return;
     }
-    static mw_bk_meta_t m;
+    MW_PSRAM_STATIC_OBJ(mw_bk_meta_t, m);
     static mw_bk_plan_t plan;
     mw_bk_why_t why = MW_BK_NOT_BACKUP;
     char msg[1200];
@@ -1984,7 +1985,7 @@ static void bk_file_menu(const mw_bk_file_t* f) {
             items[n] = TX(XSTR_BK_WIPE); icons[n] = LV_SYMBOL_TRASH; danger[n] = true; act[n++] = B_WIPE;
         }
         if (n == 0) return;
-        static char sub[300];
+        MW_PSRAM_STATIC(char, sub, [300]);
         if (f->ours) snprintf(sub, sizeof(sub), TX(XSTR_BK_FILE_SUB), f->version,
                               (unsigned)(f->size >> 20));
         else         snprintf(sub, sizeof(sub), "%s", TX(XSTR_BK_WHY_OTHER));
@@ -2024,10 +2025,10 @@ static void backup_menu(bool rescue) {
             mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
             return;
         }
-        static mw_bk_file_t files[MW_BK_MAX];
+        MW_PSRAM_STATIC(mw_bk_file_t, files, [MW_BK_MAX]);
         const int nf = mw_bk_list(files, MW_BK_MAX);
         mw_sd_release();
-        static char labels[MW_BK_MAX][64];
+        MW_PSRAM_STATIC(char, labels, [MW_BK_MAX][64]);
         const char* items[MW_BK_MAX + 2];
         const char* icons[MW_BK_MAX + 2];
         int file_of[MW_BK_MAX + 2];       // row -> copy, -1: not a copy
@@ -2053,7 +2054,7 @@ static void backup_menu(bool rescue) {
         const int info_row = n;
         file_of[n] = -1;
         items[n] = TX(rescue ? XSTR_RCV_NOPW_WHY : XSTR_BK_INFO); icons[n++] = LV_SYMBOL_LIST;
-        static char sub[200];
+        MW_PSRAM_STATIC(char, sub, [200]);
         if (rescue) snprintf(sub, sizeof(sub), "%s", TX(XSTR_BK_RESCUE_SUB));
         else        snprintf(sub, sizeof(sub), TX(XSTR_BK_SUB), bk_mb());
         mw_menu_t mm;
@@ -2072,7 +2073,7 @@ static void backup_menu(bool rescue) {
         if (rescue && !bk_nopw_ok()) return;     // the record reads as valid now
         if (r == new_row) (void)mw_settings_backup_create();
         else if (r == info_row) {
-            static char info[720];   // the Russian text is about 450 bytes
+            MW_PSRAM_STATIC(char, info, [720]);   // the Russian text is about 450 bytes
             if (rescue) snprintf(info, sizeof(info), "%s", TX(XSTR_RCV_NOPW_INFO));
             else        snprintf(info, sizeof(info), TX(XSTR_BK_INFO_TEXT), bk_mb());
             mw_ui_message(TX(XSTR_BK_TITLE), info);
@@ -2140,7 +2141,7 @@ static unsigned fmt_rate10(uint32_t sectors, uint32_t ms) {
     return (unsigned)((uint64_t)sectors * 512u * 10u / 1048576u * 1000u / ms);
 }
 static void sd_format_debug(mw_err_t e, const mw_sd_format_report_t* r, uint32_t ms_total) {
-    static char body[1600];
+    MW_PSRAM_STATIC(char, body, [1600]);
     char t[24];
     size_t n = 0;
     body[0] = 0;

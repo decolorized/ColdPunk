@@ -39,6 +39,7 @@
 // define MW_QR_SCAN_ON_HOST to compile the real decoder for a host harness.
 #if !defined(MW_HOST_BUILD) || defined(MW_QR_SCAN_ON_HOST)
 
+#include "../hal/psram_static.h"
 #include "qr_encode.h"
 #include "../hal/hal.h"
 
@@ -934,11 +935,11 @@ static mw_err_t decode_symbol(const Finder& tl, const Finder& tr, const Finder& 
                            &total_cw, &data_cw, &num_blocks, &ecc_len) != MW_OK)
         return MW_ERR_FORMAT;
 
-    static uint8_t cw[1200];
+    MW_PSRAM_STATIC(uint8_t, cw, [1200]);
     int n = read_codewords(&g_grid, g_fn, mask, cw, (int)sizeof cw);
     if (n < total_cw) return MW_ERR_FORMAT;
 
-    static uint8_t data[1200];
+    MW_PSRAM_STATIC(uint8_t, data, [1200]);
     int dn = deinterleave_and_correct(cw, total_cw, data_cw, num_blocks, ecc_len,
                                       data, (int)sizeof data);
     if (dn < 0) return MW_ERR_CHECKSUM;
