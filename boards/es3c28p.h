@@ -69,7 +69,9 @@
 // ===== Sound link CPA1 (0.3.38, tools/docs/audio_link.md) =====
 // ES8311 codec (I2C 0x18), MEMS microphone on the board, speaker on the
 // 1.25 mm 2P connector through the FM8002E amplifier (IO1 low = on).
-// Pins from the LCDWiki schematic; NOT yet checked on the board.
+// Pins from the LCDWiki schematic and pin table (rechecked 2026-12-13:
+// the codec I2C nets are "AU_SCL IIC_SCL CTP_SCL", i.e. the touch bus,
+// codec address 0x18). Not yet heard on the board.
 #define HAS_AUDIO        1
 #define AUDIO_I2S_MCLK   4
 #define AUDIO_I2S_BCLK   5
@@ -78,7 +80,7 @@
 #define AUDIO_I2S_DIN    6     // codec ADC (ASDOUT) -> ESP32
 #define AUDIO_PA_PIN     1     // FM8002E shutdown control
 #define AUDIO_PA_ON_LEVEL 0    // low = amplifier on
-#define AUDIO_I2C_SDA    16    // assumed: the touch bus (verify on the board)
+#define AUDIO_I2C_SDA    16    // shared with the touch (FT6336G 0x38)
 #define AUDIO_I2C_SCL    15
 #define AUDIO_CODEC_ADDR 0x18  // the driver also tries 0x19
 #define PSRAM_SIZE_MB    8

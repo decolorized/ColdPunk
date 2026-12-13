@@ -2197,7 +2197,13 @@ static void audio_exchange(const mw_account_keys_t* keys) {
     const unsigned vol = (mw_settings_load(&set) == MW_OK) ? mw_audio_vol_pct(set.audio_vol)
                                                            : (unsigned)MW_AUDIO_MAX_VOL_PCT;
     if (mw_audio_start(vol) != MW_OK) {
-        mw_ui_message(TX(XSTR_AU_TITLE), TX(XSTR_AU_NO_CODEC));
+        // 2026-12-13: the reason under the text, so a photo of the screen tells a
+        // silent bus from a missing codec or no RAM (mw_audio_diag()).
+        char msg[320];
+        const char* why = mw_audio_diag();
+        snprintf(msg, sizeof msg, "%s%s%s%s", TX(XSTR_AU_NO_CODEC), (why && *why) ? "\n\n[" : "",
+                 (why && *why) ? why : "", (why && *why) ? "]" : "");
+        mw_ui_message(TX(XSTR_AU_TITLE), msg);
         return;
     }
     MW_LOGI("audio", "sound exchange: listening, max volume %u%%", vol);

@@ -3,7 +3,9 @@
 // listening task. See audio.h and tools/docs/audio_link.md.
 //
 // NOT YET RUN ON A BOARD. What must be checked first on ES3C28P:
-//   * the codec I2C bus (assumed the touch bus SDA 16 / SCL 15) and address;
+//   * the codec I2C bus: the LCDWiki schematic names it "AU_SCL IIC_SCL
+//     CTP_SCL", i.e. the touch bus SDA 16 / SCL 15, address 0x18 (checked
+//     2026-12-13 against the schematic and the pin table, not on a board);
 //   * the ES8311 register sequence (from Espressif's es8311 driver, 48 kHz,
 //     MCLK = 256 fs = 12.288 MHz, I2S slave, 16-bit);
 //   * which I2S slot carries the microphone (assumed left);
@@ -26,6 +28,8 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <driver/i2s_std.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "log.h"
@@ -41,6 +45,16 @@
 #ifndef AUDIO_PA_PIN
 #define AUDIO_PA_PIN -1
 #endif
+#if defined(AUDIO_I2C_SDA) && defined(AUDIO_I2C_SCL)
+#define AUDIO_I2C_SDA_PIN AUDIO_I2C_SDA
+#define AUDIO_I2C_SCL_PIN AUDIO_I2C_SCL
+#elif defined(TOUCH_SDA) && defined(TOUCH_SCL)
+#define AUDIO_I2C_SDA_PIN TOUCH_SDA
+#define AUDIO_I2C_SCL_PIN TOUCH_SCL
+#else
+#define AUDIO_I2C_SDA_PIN -1
+#define AUDIO_I2C_SCL_PIN -1
+#endif
 
 #define CAP_SAMPLES   (12 * CPA1_FS)         // capture window, 12 s mono
 #define KEEP_SAMPLES  (2 * CPA1_CHIRP_UP)
@@ -49,6 +63,7 @@
 #define TURN_MIN_MS   100                    // §7.3 T_TURN_MIN
 #define DEAF_MS       50                     // §7.3: not listening while and 50 ms after sending
 #define TAG           "audio"
+#define DMA_DESC      8                      // I2S DMA ring: DMA_DESC x CHUNK_FRAMES x 4 B per direction
 
 namespace {
 
@@ -71,6 +86,25 @@ struct audio_t {
     bool               any_rx;
 };
 audio_t g_a;
+
+// 2026-12-13: why the last mw_audio_start() failed, for the screen and the log
+// ("Аудиокодек не отвечает" alone did not tell a dead bus from no memory).
+char g_diag[160];
+
+void diag_set(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void diag_set(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(g_diag, sizeof g_diag, fmt, ap);
+    va_end(ap);
+    if (n < 0) n = 0;
+    if ((size_t)n >= sizeof g_diag) n = (int)sizeof g_diag - 1;
+    snprintf(g_diag + n, sizeof g_diag - (size_t)n, "; RAM %u (%u) KB, PSRAM %u KB",
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024u),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024u),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u));
+    MW_LOGE(TAG, "start failed: %s", g_diag);
+}
 
 void* ps_alloc(size_t n) {
     void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -95,13 +129,45 @@ bool es_read(uint8_t reg, uint8_t* val) {
     return true;
 }
 
+bool i2c_ack(uint8_t a) {
+    Wire.beginTransmission(a);
+    return Wire.endTransmission() == 0;
+}
+
+// Reads the ES8311 chip ID (0xFD = 0x83, 0xFE = 0x11) at 0x18 / 0x19. Tried
+// three times: the first access after MCLK starts may come too early.
 bool codec_probe() {
     static const uint8_t addrs[2] = {AUDIO_CODEC_ADDR, AUDIO_CODEC_ADDR == 0x18 ? 0x19 : 0x18};
-    for (uint8_t a : addrs) {
-        g_a.addr = a;
-        uint8_t id1 = 0, id2 = 0;
-        if (es_read(0xFD, &id1) && es_read(0xFE, &id2) && id1 == 0x83 && id2 == 0x11) return true;
+    int id_a = -1;
+    uint8_t id1 = 0, id2 = 0;
+    for (int tryn = 0; tryn < 3; ++tryn) {
+        for (uint8_t a : addrs) {
+            g_a.addr = a;
+            id1 = id2 = 0;
+            bool r1 = es_read(0xFD, &id1), r2 = es_read(0xFE, &id2);
+            if (r1 && r2 && id1 == 0x83 && id2 == 0x11) {
+                MW_LOGI(TAG, "ES8311 at 0x%02X", (unsigned)a);
+                return true;
+            }
+            if (r1 || r2) id_a = a;
+        }
+        delay(10);
     }
+    // Not found: list what answers on the bus, so the photo of the screen
+    // tells "bus dead" (nothing, or only 0x38 = touch) from "other chip".
+    char seen[64];
+    size_t n = 0;
+    seen[0] = 0;
+    for (uint8_t a = 0x08; a < 0x78 && n + 6 < sizeof seen; ++a)
+        if (i2c_ack(a)) n += (size_t)snprintf(seen + n, sizeof seen - n, "%s%02X", n ? " " : "", (unsigned)a);
+    if (id_a >= 0)
+        diag_set("codec: 0x%02X ID %02X %02X (need 83 11); I2C SDA%d SCL%d: %s",
+                 (unsigned)id_a, (unsigned)id1, (unsigned)id2, (int)AUDIO_I2C_SDA_PIN, (int)AUDIO_I2C_SCL_PIN,
+                 n ? seen : "-");
+    else
+        diag_set("codec: no ACK at 0x%02X/0x%02X; I2C SDA%d SCL%d: %s",
+                 (unsigned)addrs[0], (unsigned)addrs[1], (int)AUDIO_I2C_SDA_PIN, (int)AUDIO_I2C_SCL_PIN,
+                 n ? seen : "nothing");
     return false;
 }
 
@@ -111,7 +177,17 @@ void codec_set_pga(uint8_t step) {
     es_write(0x14, (uint8_t)(0x10 | step));        // MIC1P/MIC1N, PGA step * 3 dB
 }
 
+int g_init_fail_reg = -1;
+
+bool codec_write_chk(uint8_t reg, uint8_t val) {
+    bool ok = es_write(reg, val);
+    if (!ok && g_init_fail_reg < 0) g_init_fail_reg = reg;
+    return ok;
+}
+
 bool codec_init() {
+#define es_write codec_write_chk
+    g_init_fail_reg = -1;
     // Reset, then slave mode with all clocks from MCLK (256 fs).
     bool ok = es_write(0x00, 0x1F);
     delay(20);
@@ -148,6 +224,8 @@ bool codec_init() {
     ok &= es_write(0x31, 0x00);                     // DAC unmuted
     ok &= es_write(0x44, 0x00);                     // no ADC->DAC loopback
     ok &= es_write(0x45, 0x00);
+#undef es_write
+    if (!ok) diag_set("codec: write to reg 0x%02X failed (addr 0x%02X)", (unsigned)g_init_fail_reg, (unsigned)g_a.addr);
     return ok;
 }
 
@@ -170,12 +248,31 @@ void amp(bool on) {
 }
 
 // ------------------------------------------------------------------ I2S
+void i2s_stop();
+
+bool i2s_fail(const char* step, esp_err_t e) {
+    diag_set("I2S %s: %s (0x%x)", step, esp_err_to_name(e), (unsigned)e);
+    i2s_stop();
+    return false;
+}
+
+// Starts MCLK/BCLK/LRCK. Done BEFORE the codec is probed: the ES8311 is
+// clocked from MCLK and Espressif's own examples bring I2S up first.
+// The DMA ring sits in internal RAM (2 x DMA_DESC x 2 KB = 32 KB); with less
+// free it retries with half the ring.
 bool i2s_start() {
     i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-    cc.dma_desc_num = 8;
+    cc.dma_desc_num = DMA_DESC;
     cc.dma_frame_num = CHUNK_FRAMES;
     cc.auto_clear = true;
-    if (i2s_new_channel(&cc, &g_a.tx, &g_a.rx) != ESP_OK) return false;
+    esp_err_t e = i2s_new_channel(&cc, &g_a.tx, &g_a.rx);
+    if (e == ESP_ERR_NO_MEM) {
+        g_a.tx = g_a.rx = nullptr;
+        cc.dma_desc_num = DMA_DESC / 2;
+        MW_LOGI(TAG, "I2S: no RAM for %d DMA buffers, trying %d", DMA_DESC, (int)cc.dma_desc_num);
+        e = i2s_new_channel(&cc, &g_a.tx, &g_a.rx);
+    }
+    if (e != ESP_OK) return i2s_fail("channel", e);
     i2s_std_config_t sc = {};
     sc.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(CPA1_FS);
     sc.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
@@ -185,9 +282,11 @@ bool i2s_start() {
     sc.gpio_cfg.ws = (gpio_num_t)AUDIO_I2S_LRCK;
     sc.gpio_cfg.dout = (gpio_num_t)AUDIO_I2S_DOUT;
     sc.gpio_cfg.din = (gpio_num_t)AUDIO_I2S_DIN;
-    if (i2s_channel_init_std_mode(g_a.tx, &sc) != ESP_OK) return false;
-    if (i2s_channel_init_std_mode(g_a.rx, &sc) != ESP_OK) return false;
-    return i2s_channel_enable(g_a.tx) == ESP_OK && i2s_channel_enable(g_a.rx) == ESP_OK;
+    if ((e = i2s_channel_init_std_mode(g_a.tx, &sc)) != ESP_OK) return i2s_fail("tx init", e);
+    if ((e = i2s_channel_init_std_mode(g_a.rx, &sc)) != ESP_OK) return i2s_fail("rx init", e);
+    if ((e = i2s_channel_enable(g_a.tx)) != ESP_OK) return i2s_fail("tx enable", e);
+    if ((e = i2s_channel_enable(g_a.rx)) != ESP_OK) return i2s_fail("rx enable", e);
+    return true;
 }
 
 void i2s_stop() {
@@ -357,21 +456,30 @@ void free_all() {
 extern "C" {
 
 bool mw_audio_available(void) { return true; }
+const char* mw_audio_diag(void) { return g_diag; }
 bool mw_audio_running(void) { return g_a.running; }
 
 mw_err_t mw_audio_start(unsigned max_vol_pct) {
     if (g_a.running) return MW_OK;
+    g_diag[0] = 0;
     if (!g_a.mu) g_a.mu = xSemaphoreCreateMutex();
-    if (!g_a.mu || !cpa1_modem_init()) return MW_ERR_MEMORY;
+    if (!g_a.mu) { diag_set("no RAM for the mutex"); return MW_ERR_MEMORY; }
+    if (!cpa1_modem_init()) { diag_set("no RAM for the modem tables"); return MW_ERR_MEMORY; }
     if (!mw_link_inited()) mw_link_init();
 #if AUDIO_PA_PIN >= 0
     pinMode(AUDIO_PA_PIN, OUTPUT);
 #endif
     amp(false);
 #if defined(AUDIO_I2C_SDA) && defined(AUDIO_I2C_SCL)
-    Wire.begin(AUDIO_I2C_SDA, AUDIO_I2C_SCL);       // no-op when the touch driver already did it
+    if (!Wire.begin(AUDIO_I2C_SDA, AUDIO_I2C_SCL)) {   // no-op when the touch driver already did it
+        diag_set("I2C bus SDA%d SCL%d does not start", (int)AUDIO_I2C_SDA, (int)AUDIO_I2C_SCL);
+        return MW_ERR_IO;
+    }
 #endif
-    if (!codec_probe()) { MW_LOGE(TAG, "ES8311 not found"); return MW_ERR_IO; }
+    // MCLK first, then the codec (was: codec probed with no clock at all).
+    if (!i2s_start()) return MW_ERR_IO;
+    delay(20);
+    if (!codec_probe()) { i2s_stop(); return MW_ERR_IO; }
     g_a.cap = (int16_t*)ps_alloc(CAP_SAMPLES * sizeof(int16_t));
     g_a.out_cap = cpa1_dev_max_burst();
     g_a.out = (int16_t*)ps_alloc(g_a.out_cap * sizeof(int16_t));
@@ -386,15 +494,16 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
     port.free = ps_free;
     g_a.dev = cpa1_dev_create(&port, max_vol_pct);
     if (!g_a.cap || !g_a.out || !g_a.io || !g_a.work || !g_a.bd || !g_a.dev) {
+        diag_set("no RAM: cap %d out %d io %d work %d blk %d dev %d", g_a.cap != nullptr, g_a.out != nullptr,
+                 g_a.io != nullptr, g_a.work != nullptr, g_a.bd != nullptr, g_a.dev != nullptr);
+        i2s_stop();
         free_all();
-        MW_LOGE(TAG, "no memory for the sound link");
         return MW_ERR_MEMORY;
     }
-    if (!codec_init() || !i2s_start()) {
+    if (!codec_init()) {
         i2s_stop();
         codec_off();
         free_all();
-        MW_LOGE(TAG, "codec / I2S start failed");
         return MW_ERR_IO;
     }
     g_a.stop = false;
@@ -402,6 +511,7 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
     g_a.running = true;
     mw_link_set_audio(true);
     if (xTaskCreatePinnedToCore(audio_task, "cpa1", 16384, nullptr, 3, &g_a.task, 1) != pdPASS) {
+        diag_set("no RAM for the 16 KB task stack");
         g_a.running = false;
         mw_audio_stop();
         return MW_ERR_MEMORY;
@@ -465,6 +575,7 @@ uint32_t mw_audio_idle_ms(void) {
 
 extern "C" {
 bool     mw_audio_available(void) { return false; }
+const char* mw_audio_diag(void) { return ""; }
 mw_err_t mw_audio_start(unsigned) { return MW_ERR_NOT_SUPPORTED; }
 void     mw_audio_stop(void) {}
 bool     mw_audio_running(void) { return false; }

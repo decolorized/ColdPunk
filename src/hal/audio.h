@@ -28,6 +28,9 @@ static inline unsigned mw_audio_vol_pct(uint8_t stored) {
 
 // true when the board has the codec and the build includes the sound link.
 bool     mw_audio_available(void);
+// 2026-12-13: why the last mw_audio_start() failed (step, I2C addresses that
+// answer, esp_err, free internal RAM / PSRAM); "" when it did not fail.
+const char* mw_audio_diag(void);
 // max_vol_pct: the "Макс. громкость" setting, 10..100 (§8.3).
 mw_err_t mw_audio_start(unsigned max_vol_pct);
 void     mw_audio_stop(void);
