@@ -56,7 +56,13 @@
 #define AUDIO_I2C_SCL_PIN -1
 #endif
 
-#define CAP_SAMPLES   (12 * CPA1_FS)         // capture window, 12 s mono
+// Capture window, 11 s mono (was 12 s). The longest burst (A0/C0 with an
+// 8 s data section, cpa1_dev_max_burst()) is ~9.9 s; static_assert below.
+// 2026-12-13: the answer is built in this same buffer (see g_a.out): the
+// link is half-duplex, after a decoded burst the capture is dropped anyway
+// (wpos = 0 after play). That saves ~930 KB of PSRAM, which is what the
+// owner's board lacked ("no RAM: ... dev 0, PSRAM 1222 KB").
+#define CAP_SAMPLES   (11 * CPA1_FS)
 #define KEEP_SAMPLES  (2 * CPA1_CHIRP_UP)
 #define CHUNK_FRAMES  512
 #define SCAN_STEP     4096                   // run the chirp search every 4096 new samples
@@ -75,7 +81,7 @@ struct audio_t {
     i2s_chan_handle_t  tx, rx;
     uint8_t            addr;
     int16_t*           cap;      // capture, mono
-    int16_t*           out;      // answer, mono
+    int16_t*           out;      // answer, mono: the same memory as cap
     size_t             out_cap;
     int16_t*           io;       // stereo chunk
     void*              work;     // receiver work
@@ -99,10 +105,11 @@ void diag_set(const char* fmt, ...) {
     va_end(ap);
     if (n < 0) n = 0;
     if ((size_t)n >= sizeof g_diag) n = (int)sizeof g_diag - 1;
-    snprintf(g_diag + n, sizeof g_diag - (size_t)n, "; RAM %u (%u) KB, PSRAM %u KB",
+    snprintf(g_diag + n, sizeof g_diag - (size_t)n, "; RAM %u (%u) KB, PSRAM %u (%u) KB",
              (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024u),
              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024u),
-             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u));
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) / 1024u));
     MW_LOGE(TAG, "start failed: %s", g_diag);
 }
 
@@ -431,6 +438,9 @@ void audio_task(void*) {
             play(g_a.out, n);
             flush_rx();
             wpos = scan = last_scan = 0;
+        } else if (answer) {
+            // the build may have written into the capture (same buffer): drop it
+            wpos = scan = last_scan = 0;
         } else {
             scan = r.end ? r.end : bstart + CPA1_CHIRP_UP;
             last_scan = 0;
@@ -445,7 +455,7 @@ void audio_task(void*) {
 void free_all() {
     if (g_a.dev) { cpa1_dev_destroy(g_a.dev); g_a.dev = nullptr; }
     if (g_a.cap) { mw_memzero(g_a.cap, CAP_SAMPLES * sizeof(int16_t)); free(g_a.cap); g_a.cap = nullptr; }
-    if (g_a.out) { free(g_a.out); g_a.out = nullptr; }
+    g_a.out = nullptr;                               // points into cap
     if (g_a.io) { free(g_a.io); g_a.io = nullptr; }
     if (g_a.work) { free(g_a.work); g_a.work = nullptr; }
     if (g_a.bd) { mw_memzero(g_a.bd, CPA1_MAX_BLOCKS * CPA1_DATA_PAYLOAD); free(g_a.bd); g_a.bd = nullptr; }
@@ -480,12 +490,9 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
     if (!i2s_start()) return MW_ERR_IO;
     delay(20);
     if (!codec_probe()) { i2s_stop(); return MW_ERR_IO; }
-    g_a.cap = (int16_t*)ps_alloc(CAP_SAMPLES * sizeof(int16_t));
-    g_a.out_cap = cpa1_dev_max_burst();
-    g_a.out = (int16_t*)ps_alloc(g_a.out_cap * sizeof(int16_t));
-    g_a.io = (int16_t*)heap_caps_malloc(CHUNK_FRAMES * 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    // Largest blocks first (rx work 1.2 MB, device 2 MB in 5 blocks, capture
+    // 1 MB), so a fragmented PSRAM fails less often.
     g_a.work = ps_alloc(cpa1_rx_work_size());
-    g_a.bd = (uint8_t(*)[CPA1_DATA_PAYLOAD])ps_alloc(CPA1_MAX_BLOCKS * CPA1_DATA_PAYLOAD);
     cpa1_dev_port_t port = {};
     port.handle = port_handle;
     port.log_pop = port_log_pop;
@@ -493,6 +500,12 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
     port.alloc = ps_alloc;
     port.free = ps_free;
     g_a.dev = cpa1_dev_create(&port, max_vol_pct);
+    g_a.cap = (int16_t*)ps_alloc(CAP_SAMPLES * sizeof(int16_t));
+    g_a.out_cap = cpa1_dev_max_burst();
+    if (g_a.out_cap > CAP_SAMPLES) g_a.out_cap = CAP_SAMPLES;   // cannot happen, see CAP_SAMPLES
+    g_a.out = g_a.cap;
+    g_a.io = (int16_t*)heap_caps_malloc(CHUNK_FRAMES * 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    g_a.bd = (uint8_t(*)[CPA1_DATA_PAYLOAD])ps_alloc(CPA1_MAX_BLOCKS * CPA1_DATA_PAYLOAD);
     if (!g_a.cap || !g_a.out || !g_a.io || !g_a.work || !g_a.bd || !g_a.dev) {
         diag_set("no RAM: cap %d out %d io %d work %d blk %d dev %d", g_a.cap != nullptr, g_a.out != nullptr,
                  g_a.io != nullptr, g_a.work != nullptr, g_a.bd != nullptr, g_a.dev != nullptr);
