@@ -38,6 +38,7 @@
 //  has been created (the firmware's fatal() path relies on exactly that).
 // ===========================================================================
 
+#include <stdlib.h>
 #include "theme.h"
 #include "screen_common.h"
 #include "ui.h"
@@ -109,9 +110,14 @@ Monochrome panels are dithered down inside mw_display_blit()."
 #  define MW_DRAW_BUF_PX (MW_PANEL_PX / 10u)
 #endif
 
-static uint16_t  s_static_buf[MW_DRAW_BUF_PX];
-static uint16_t* s_draw_px  = s_static_buf;   // buffer actually handed to LVGL
-static uint32_t  s_draw_len = MW_DRAW_BUF_PX; // in pixels
+// Last-resort buffer only. It was MW_DRAW_BUF_PX (15 KB on 240x320) of .bss
+// in internal DRAM even on boards with PSRAM, where it was never used
+// (0.3.39: DRAM was 75 % full). Now the fallback is a heap block, and this
+// small static is used only if even that fails.
+#define MW_DRAW_BUF_MIN_PX 1024u
+static uint16_t  s_static_buf[MW_DRAW_BUF_MIN_PX];
+static uint16_t* s_draw_px  = s_static_buf;      // buffer actually handed to LVGL
+static uint32_t  s_draw_len = MW_DRAW_BUF_MIN_PX; // in pixels
 
 // ---------------------------------------------------------------------------
 // State
@@ -279,12 +285,22 @@ static void alloc_draw_buffer(const mw_hal_caps_t* caps) {
         }
     }
 #endif
-    // Static fallback. It is sized from board_config.h at compile time, so a
-    // panel larger than the configured one simply gets a shorter partial
-    // buffer - LVGL renders in more, smaller chunks.
+    // Heap fallback (internal RAM). It is sized from board_config.h at compile
+    // time, so a panel larger than the configured one simply gets a shorter
+    // partial buffer - LVGL renders in more, smaller chunks.
+    uint32_t cap = (want < MW_DRAW_BUF_PX) ? want : MW_DRAW_BUF_PX;
+    if (cap < caps->width) cap = MW_DRAW_BUF_PX;
+    void* h = malloc(cap * sizeof(uint16_t));
+    if (h) {
+        s_draw_px  = (uint16_t*)h;
+        s_draw_len = cap;
+        MW_LOGD("ui", "draw buffer: heap %lu px", (unsigned long)cap);
+        return;
+    }
+    // Last resort: the small static buffer, whole rows of it.
     s_draw_px  = s_static_buf;
-    s_draw_len = (want < MW_DRAW_BUF_PX) ? want : MW_DRAW_BUF_PX;
-    if (s_draw_len < caps->width) s_draw_len = MW_DRAW_BUF_PX;
+    s_draw_len = (cap < MW_DRAW_BUF_MIN_PX) ? cap : MW_DRAW_BUF_MIN_PX;
+    if (caps->width && s_draw_len >= caps->width) s_draw_len = (s_draw_len / caps->width) * caps->width;
     MW_LOGD("ui", "draw buffer: static %lu px", (unsigned long)s_draw_len);
 }
 

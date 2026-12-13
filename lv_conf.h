@@ -6,6 +6,8 @@
  *
  *   LV_MEM_SIZE         48 KiB      widget objects only; the draw buffers are
  *                                   allocated from PSRAM in lvgl_port.cpp
+ *   LV_MEM_POOL_ALLOC   PSRAM       0.3.39: the 48 KiB pool is allocated at
+ *                                   lv_init(), PSRAM first (not .bss)
  *   LV_USE_OS           FREERTOS    real mutexes: TZ 4.1 splits UI (core 0)
  *                                   and crypto (core 1) across two tasks
  *   LV_DEF_REFR_PERIOD  30 ms       ~33 FPS; TZ 4.1 requires >= 20 FPS
@@ -83,6 +85,15 @@
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
 /** Size of the pool `lv_malloc()` allocates from. Needs to be at least 2kB (2048). */
 #define LV_MEM_SIZE (48 * 1024)
+
+/** 0.3.39: the pool is no longer a 48 KB static array in internal DRAM (DRAM
+ *  was 75 % full with Bluetooth). On the ESP32 it is allocated once in
+ *  lv_init(), from PSRAM if the board has it, else from internal RAM. */
+#if defined(ESP_PLATFORM)
+#define LV_MEM_POOL_INCLUDE "esp_heap_caps.h"
+#define LV_MEM_POOL_ALLOC(size) heap_caps_malloc_prefer((size), 2, \
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#endif
 
 /** Place the pool at a fixed address instead of allocating it as a normal array.
  *  0: unused.
