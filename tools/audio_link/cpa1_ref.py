@@ -271,6 +271,33 @@ def session_keys(shared, link_id, cmt, pk_dev, nonce_dev, pk_pc, nonce_pc):
     sas = struct.unpack(">I", hkdf_expand(prk, b"cpa1 sas", 4))[0] % 1000000
     return th, prk, k, "%06d" % sas
 
+# --- handshake v2 (0.3.40, audio_link.md §10.2): the DEVICE checks the code (PAKE, pake.py)
+HS_VERSION = 2
+ABORT_CODE = 9                 # ABORT reason: the code typed on the PC is wrong
+CI2 = b"cpa2"                  # PAKE channel id of the sound link
+def hello2_body(link_id, nonce_pc, y_pc_share, name):
+    return bytes([2, 0]) + struct.pack("<I", link_id) + nonce_pc + y_pc_share + bytes([len(name)]) + name
+def hello2_parse(b):
+    if len(b) < 55 or b[0] != 2 or b[1] != 0: raise ValueError("HELLO v2")
+    m = min(b[54], 32, len(b) - 55)
+    return struct.unpack("<I", b[2:6])[0], bytes(b[6:22]), bytes(b[22:54]), bytes(b[55:55 + m])
+def hello2_sid(hello_b): return bytes(hello_b[2:22])           # link_id | nonce_pc
+def hello2_r_body(y_dev_share, nonce_dev, max_profile, tag_dev):
+    return bytes([2, 0]) + y_dev_share + nonce_dev + bytes([max_profile, 3]) + tag_dev
+def hello2_r_parse(b):
+    if len(b) < 68 or b[0] != 2 or b[1] != 0: raise ValueError("HELLO_R v2")
+    return bytes(b[2:34]), bytes(b[34:50]), b[50], b[51], bytes(b[52:68])
+def transcript2(link_id, hello_b, hello_r_b):
+    """th = SHA-256("ColdPunk-audio-v2" | link_id u32 | HELLO | HELLO_R[0..52), i.e. without tag_dev)."""
+    return hashlib.sha256(b"ColdPunk-audio-v2" + struct.pack("<I", link_id) + bytes(hello_b) +
+                          bytes(hello_r_b[:52])).digest()
+def session_keys2(isk, th):
+    """-> (keys dict as session_keys, tag_dev 16, tag_pc 16)."""
+    prk = hkdf_extract(th, isk)
+    k = {n: hkdf_expand(prk, ("cpa2 " + n).encode(), 32)
+         for n in ("key pc->dev", "key dev->pc", "ack pc->dev", "ack dev->pc")}
+    return k, hkdf_expand(prk, b"cpa2 confirm dev", 16), hkdf_expand(prk, b"cpa2 confirm pc", 16)
+
 def seal(key, link_id, ctr, inner):
     nonce = b"\0\0\0\0" + struct.pack("<Q", ctr)
     aad = b"CPA1" + struct.pack("<I", link_id) + b"\x10" + struct.pack("<Q", ctr)

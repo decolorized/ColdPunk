@@ -204,7 +204,7 @@ static bool   l_stub(uint8_t* lv, char* line, size_t cap) { (void)lv; (void)line
 static bool   b_stub(void) { return false; }
 
 MW_TEST(test_cpa1_dev_listens_only) {
-    cpa1_dev_port_t port = { h_stub, l_stub, b_stub, NULL, NULL };
+    cpa1_dev_port_t port = { h_stub, l_stub, b_stub, NULL, NULL, NULL };
     cpa1_dev_t* d = cpa1_dev_create(&port, 70);
     CHECK(d != NULL);
     if (!d) return;
@@ -225,6 +225,148 @@ MW_TEST(test_cpa1_dev_listens_only) {
     cpa1_dev_destroy(d);
 }
 
+// ---- handshake v2 (0.3.40, audio_link.md appendix B): the device checks the code.
+// Fixed random: code 181136 (first 4 bytes), then y_dev = 21..40, nonce_dev = b0..bf.
+static uint8_t s_ar[52];
+static size_t  s_ar_pos;
+static void a_random(void* out, size_t n) {
+    for (size_t i = 0; i < n; ++i, ++s_ar_pos)                // after the vector bytes: a counter
+        ((uint8_t*)out)[i] = s_ar_pos < sizeof s_ar ? s_ar[s_ar_pos] : (uint8_t)(s_ar_pos * 37u + (s_ar_pos >> 8) * 11u + 5u);
+}
+static uint8_t (*s_blk)[CPA1_DATA_PAYLOAD];
+
+// One PC burst carrying `rec` (a whole record) in data blocks idx0, idx0+1, ...
+static bool feed_record(cpa1_dev_t* d, uint32_t link, uint16_t* idx, uint16_t seq,
+                        const uint8_t* rec, size_t n, uint32_t now) {
+    static cpa1_rx_t r;
+    memset(&r, 0, sizeof r);
+    if (!s_blk) s_blk = (uint8_t (*)[CPA1_DATA_PAYLOAD])calloc(CPA1_MAX_BLOCKS, CPA1_DATA_PAYLOAD);
+    r.ok = true; r.link_id = link; r.seq = seq; r.snr_da = 20; r.blk_data = s_blk;
+    for (size_t o = 0; o < n; o += CPA1_DATA_PAYLOAD) {
+        const size_t k = n - o < CPA1_DATA_PAYLOAD ? n - o : CPA1_DATA_PAYLOAD;
+        memcpy(s_blk[r.nblocks_ok], rec + o, k);
+        r.blk_len[r.nblocks_ok] = (uint8_t)k;
+        r.blk_idx[r.nblocks_ok++] = (*idx)++;
+    }
+    return cpa1_dev_on_burst(d, &r, now);
+}
+
+static cpa1_dev_t* new_audio_dev(void) {
+    s_ar[0] = 0x10; s_ar[1] = 0x32; s_ar[2] = 0x54; s_ar[3] = 0x06;
+    for (int i = 0; i < 32; ++i) s_ar[4 + i] = (uint8_t)(0x21 + i);
+    for (int i = 0; i < 16; ++i) s_ar[36 + i] = (uint8_t)(0xB0 + i);
+    s_ar_pos = 0;
+    cpa1_dev_port_t port = { h_stub, l_stub, b_stub, NULL, NULL, a_random };
+    return cpa1_dev_create(&port, 70);
+}
+
+static const char* A_HELLO = "013c000000020044332211a0a1a2a3a4a5a6a7a8a9aaabacadaeaffb0f6053f1911bcefa04e3ab62978082"
+                             "eacf2b74fcabe4898961dbf9f4c5cc76056d77706331";
+static const char* A_CONFIRM = "03100000009a9741f8acd36771c1d59f7d9b2e8766";
+
+MW_TEST(test_cpa1_dev_code_v2) {
+    cpa1_dev_t* d = new_audio_dev();
+    CHECK(d != NULL);
+    if (!d) return;
+    cpa1_status_t st;
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_STR(st.code, "181136");                    // on the listen page before any PC calls
+    uint8_t rec[128];
+    uint16_t idx = 0;
+    size_t n = mw_test_hex(A_HELLO, rec, sizeof rec);
+    CHECK(feed_record(d, 0x11223344, &idx, 0, rec, n, 1000));
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_HANDSHAKE);
+    CHECK_EQ_STR(st.peer_name, "mwpc1");
+    CHECK_EQ_STR(st.code, "181136");
+    // CONFIRM of appendix B: the device derived the same tag_pc as vectors.py
+    n = mw_test_hex(A_CONFIRM, rec, sizeof rec);
+    CHECK(feed_record(d, 0x11223344, &idx, 1, rec, n, 1500));
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_READY);
+    CHECK_EQ_STR(st.code, "");
+    CHECK_EQ_INT(st.fails, 0);
+    // after the session: a new code for the next one
+    cpa1_dev_reset(d);
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_LISTEN);
+    CHECK_EQ_INT(strlen(st.code), 6);
+    CHECK(strcmp(st.code, "181136") != 0);
+    cpa1_dev_destroy(d);
+}
+
+MW_TEST(test_cpa1_dev_wrong_code) {
+    cpa1_dev_t* d = new_audio_dev();
+    CHECK(d != NULL);
+    if (!d) return;
+    cpa1_status_t st;
+    char prev[8] = "181136";
+    for (int k = 0; k < CPA1_N_FAIL; ++k) {
+        uint8_t rec[128];
+        uint16_t idx = 0;
+        const uint32_t link = 0x11223344u + (uint32_t)k;
+        size_t n = mw_test_hex(A_HELLO, rec, sizeof rec);
+        rec[7] = (uint8_t)link; rec[8] = (uint8_t)(link >> 8);  // HELLO's own link_id
+        CHECK(feed_record(d, link, &idx, 0, rec, n, 1000u + 10000u * (uint32_t)k));
+        cpa1_dev_status(d, &st);
+        CHECK_EQ_INT(st.state, CPA1_S_HANDSHAKE);
+        n = mw_test_hex("0310000000", rec, sizeof rec);
+        memset(rec + 5, 0x5A, 16);                           // a CONFIRM made without the code
+        CHECK(feed_record(d, link, &idx, 1, rec, 21, 1500u + 10000u * (uint32_t)k));
+        cpa1_dev_status(d, &st);
+        CHECK_EQ_INT(st.state, CPA1_S_ABORTED);
+        CHECK_EQ_INT(st.abort_reason, CPA1_E_CODE);
+        CHECK_EQ_INT(st.fails, k + 1);
+        CHECK(strcmp(st.code, prev) != 0);                   // a wrong code changes the code
+        memcpy(prev, st.code, sizeof prev);
+        cpa1_dev_reset(d);                                   // the screen goes back to listening
+        cpa1_dev_status(d, &st);
+        CHECK_EQ_STR(st.code, prev);                         // ...with the same (new) code
+    }
+    cpa1_dev_status(d, &st);
+    CHECK(st.locked);
+    // locked: a new call is not answered at all
+    uint8_t rec[128];
+    uint16_t idx = 0;
+    size_t n = mw_test_hex(A_HELLO, rec, sizeof rec);
+    CHECK(!feed_record(d, 0x55, &idx, 0, rec, n, 90000));
+    // T_CONFIRM: HELLO_R sent, no CONFIRM -> ABORT 5, also a failed try
+    cpa1_dev_destroy(d);
+    d = new_audio_dev();
+    idx = 0;
+    n = mw_test_hex(A_HELLO, rec, sizeof rec);
+    CHECK(feed_record(d, 0x11223344, &idx, 0, rec, n, 1000));
+    cpa1_dev_tick(d, 1000 + CPA1_T_CONFIRM_MS - 1);
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_HANDSHAKE);
+    cpa1_dev_tick(d, 1000 + CPA1_T_CONFIRM_MS + 1);
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_ABORTED);
+    CHECK_EQ_INT(st.abort_reason, 5);
+    CHECK_EQ_INT(st.fails, 1);
+    // an old v1 HELLO -> ABORT 3, no try spent, nothing changes on screen
+    cpa1_dev_destroy(d);
+    d = new_audio_dev();
+    idx = 0;
+    memset(rec, 0, sizeof rec);
+    rec[0] = 1; rec[1] = 39; rec[5] = 1;                    // type 1, len 39, ver 1
+    CHECK(feed_record(d, 7, &idx, 0, rec, 44, 1000));
+    cpa1_dev_status(d, &st);
+    CHECK(st.state != CPA1_S_ABORTED);                   // silent: the PC's version probe
+    CHECK_EQ_INT(st.abort_reason, 0);
+    CHECK_EQ_INT(st.fails, 0);
+    CHECK_EQ_STR(st.code, "181136");
+    // ...and the v2 HELLO that follows on a new link works with the same code
+    idx = 0;
+    n = mw_test_hex(A_HELLO, rec, sizeof rec);
+    CHECK(feed_record(d, 0x11223344, &idx, 0, rec, n, 2000));
+    n = mw_test_hex(A_CONFIRM, rec, sizeof rec);
+    CHECK(feed_record(d, 0x11223344, &idx, 1, rec, n, 2500));
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_READY);
+    cpa1_dev_destroy(d);
+}
+
 int main(void) {
     printf("== test_audio ==\n");
     RUN_TEST(test_x25519_rfc7748);
@@ -238,5 +380,7 @@ int main(void) {
     RUN_TEST(test_cpa1_loopback_a6);
     RUN_TEST(test_cpa1_loopback_a0_noisy);
     RUN_TEST(test_cpa1_dev_listens_only);
+    RUN_TEST(test_cpa1_dev_code_v2);
+    RUN_TEST(test_cpa1_dev_wrong_code);
     return mw_test_summary();
 }

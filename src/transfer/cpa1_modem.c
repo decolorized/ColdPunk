@@ -324,7 +324,8 @@ typedef struct {
     double perr;
     long   pn;
     // work (in the caller's work area)
-    float* grid;       // LLR grid of the current section [S][nc][m]
+    int8_t* grid;      // LLR grid of the current section [S][nc][m], int8 x gscale[S]
+    float*  gscale;    // per-symbol LLR scale of the grid
     cpx*   P;          // pilots per symbol [S][20]
     float* esym;       // [S]
     float* ehist;      // all symbols so far
@@ -341,8 +342,16 @@ typedef struct {
 #define GRID_MAX ((size_t)CPA1_RX_MAX_DATA_SYMS * CPA1_NDATA * 6)
 #define BLK_MAX  (4092u * 4u)
 
+// 2026-12-13: the LLR grid is int8 with one float scale per OFDM symbol
+// (was float: 1.07 MB of PSRAM, now 269 KB). Scale = 4 x mean |LLR| of the
+// symbol / 127, so a few very strong LLRs saturate at +-127 (they are sure
+// anyway) instead of crushing the weak ones to 0. Host sweep (AWGN and a
+// two-echo channel, A0/A3/A6/A9): the same block success as float within
+// the trial-to-trial spread.
+#define GRID_CLIP 4.0f
+
 size_t cpa1_rx_work_size(void) {
-    return sizeof(float) * GRID_MAX + sizeof(cpx) * CPA1_RX_MAX_DATA_SYMS * CPA1_NPILOT
+    return sizeof(int8_t) * GRID_MAX + sizeof(float) * CPA1_RX_MAX_DATA_SYMS + 8 + sizeof(cpx) * CPA1_RX_MAX_DATA_SYMS * CPA1_NPILOT
          + sizeof(float) * CPA1_RX_MAX_DATA_SYMS + 2 * sizeof(float) * EH_MAX
          + sizeof(float) * BLK_MAX + cpa1_viterbi_work(CPA1_DATA_CW)
          + sizeof(cpx) * CPA1_HDR_SYMS * CPA1_NDATA + sizeof(float) * CPA1_HDR_SYMS * CPA1_NDATA + 64;
@@ -350,7 +359,9 @@ size_t cpa1_rx_work_size(void) {
 
 static void brx_setup(brx_t* r, void* work) {
     uint8_t* p = (uint8_t*)work;
-    r->grid = (float*)p;  p += sizeof(float) * GRID_MAX;
+    r->grid = (int8_t*)p; p += sizeof(int8_t) * GRID_MAX;
+    p = (uint8_t*)(((uintptr_t)p + 7) & ~(uintptr_t)7);
+    r->gscale = (float*)p; p += sizeof(float) * CPA1_RX_MAX_DATA_SYMS;
     r->P = (cpx*)p;       p += sizeof(cpx) * CPA1_RX_MAX_DATA_SYMS * CPA1_NPILOT;
     r->esym = (float*)p;  p += sizeof(float) * CPA1_RX_MAX_DATA_SYMS;
     r->ehist = (float*)p; p += sizeof(float) * EH_MAX;
@@ -542,6 +553,7 @@ static bool section(brx_t* r, unsigned m, const uint16_t* bins, size_t nc,
         r->perr += pe / CPA1_NPILOT; r->pn++;
         if (!fft_at(r, 2 + sym_start + (unsigned)i, Y)) return false;
         float lw[6];
+        float* row = r->blk;                          // this symbol's float LLRs (nc * m <= 840)
         for (size_t q = 0; q < nc; ++q) {
             unsigned k = bins[q] - CPA1_BIN_LO;
             cpx he = cmul(r->H[k], cexpi(a + b * (float)k));
@@ -552,11 +564,25 @@ static bool section(brx_t* r, unsigned m, const uint16_t* bins, size_t nc,
             z.re /= h2; z.im /= h2;
             float w = h2 / r->nv[k] / (factor * factor);
             demap(z, w, m, lw);
-            memcpy(&r->grid[(i * nc + q) * m], lw, m * sizeof(float));
+            memcpy(&row[q * m], lw, m * sizeof(float));
             if (r->keep_hdr && i < CPA1_HDR_SYMS && nc == CPA1_NDATA) {
                 r->hz[i * CPA1_NDATA + q] = z;
                 r->hh[i * CPA1_NDATA + q] = h2;
             }
+        }
+        const size_t nl = nc * m;
+        float sa = 0;
+        for (size_t j = 0; j < nl; ++j) sa += fabsf(row[j]);
+        float clip = nl ? GRID_CLIP * sa / (float)nl : 0.f;
+        float sc = clip > 1e-30f ? clip / 127.0f : 1.0f;
+        r->gscale[i] = sc;
+        int8_t* gq = &r->grid[i * nl];
+        for (size_t j = 0; j < nl; ++j) {
+            float v = row[j] / sc;
+            v = v >= 0 ? v + 0.5f : v - 0.5f;
+            if (v > 127.f) v = 127.f;
+            if (v < -127.f) v = -127.f;
+            gq[j] = (int8_t)v;
         }
     }
     return true;
@@ -567,7 +593,7 @@ static void gather(const brx_t* r, size_t i0, size_t n, size_t S, size_t nc, uns
     for (size_t i = 0; i < n; ++i) {
         size_t s, q, t;
         cpa1_il_where(i0 + i, S, nc, &s, &q, &t);
-        out[i] = r->grid[(s * nc + q) * m + t];
+        out[i] = (float)r->grid[(s * nc + q) * m + t] * r->gscale[s];
     }
 }
 

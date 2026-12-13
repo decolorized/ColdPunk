@@ -36,7 +36,6 @@ mw_err_t mw_audio_start(unsigned max_vol_pct);
 void     mw_audio_stop(void);
 bool     mw_audio_running(void);
 void     mw_audio_status(cpa1_status_t* st);
-void     mw_audio_user_answer(bool match);
 // "Начать заново": drop the link and the session, keep listening.
 void     mw_audio_restart(void);
 // The user keeps the confirmed link: forget the call of the other PC.

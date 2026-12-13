@@ -67,7 +67,6 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power);
 void     mw_ble_stop(void);
 bool     mw_ble_running(void);
 void     mw_ble_status(mw_ble_status_t* st);
-void     mw_ble_user_answer(bool match);
 // "Отключить": SEALED{CLOSE(4)} / ABORT(4), drop the link, visible again
 // for a new T_ADV. Not counted as a failed attempt.
 void     mw_ble_disconnect(void);

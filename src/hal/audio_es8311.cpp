@@ -556,13 +556,6 @@ void mw_audio_status(cpa1_status_t* st) {
     xSemaphoreGive(g_a.mu);
 }
 
-void mw_audio_user_answer(bool match) {
-    if (!g_a.dev) return;
-    xSemaphoreTake(g_a.mu, portMAX_DELAY);
-    cpa1_dev_user_answer(g_a.dev, match);
-    xSemaphoreGive(g_a.mu);
-}
-
 void mw_audio_restart(void) {
     if (!g_a.dev) return;
     xSemaphoreTake(g_a.mu, portMAX_DELAY);
@@ -593,7 +586,6 @@ mw_err_t mw_audio_start(unsigned) { return MW_ERR_NOT_SUPPORTED; }
 void     mw_audio_stop(void) {}
 bool     mw_audio_running(void) { return false; }
 void     mw_audio_status(cpa1_status_t* st) { memset(st, 0, sizeof *st); }
-void     mw_audio_user_answer(bool) {}
 void     mw_audio_restart(void) {}
 void     mw_audio_keep_link(void) {}
 uint32_t mw_audio_idle_ms(void) { return UINT32_MAX; }

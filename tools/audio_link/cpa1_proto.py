@@ -8,7 +8,10 @@ from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.exceptions import InvalidTag
 from cpa1_ref import (DATA_PAYLOAD, DATA_PROFILES, CTRL_PROFILES, DATA_BINS, BIN_LO, FS, NSYM,
                       data_block, ctrl_block, burst_header, make_burst, record, commit,
-                      session_keys, x25519, x25519_pub, ack_tag, p3_message, crc32, P3_MAGIC)
+                      session_keys, x25519, x25519_pub, ack_tag, p3_message, crc32, P3_MAGIC,
+                      hello2_body, hello2_parse, hello2_sid, hello2_r_body, hello2_r_parse,
+                      transcript2, session_keys2, CI2, ABORT_CODE)
+import pake
 from cpa1_rx import coded_len
 
 WINDOW = 64
@@ -30,6 +33,7 @@ def max_level_dbfs(pct):
     pct = max(10, min(100, int(pct)))
     return round(-5.9 + 20 * np.log10(pct / 100.0), 1)
 REC_HELLO, REC_HELLO_R, REC_REVEAL, REC_ABORT, REC_SEALED = 1, 2, 3, 4, 0x10
+REC_CONFIRM = 3                 # v2: the same record type as REVEAL in v1, body tag_pc[16]
 IN_CONFIRMED, IN_LINK, IN_CLOSE = 1, 2, 3
 
 def d16(a, b): return (a - b) & 0xFFFF            # distance a-b mod 65536
@@ -117,13 +121,29 @@ class SessionError(Exception): pass
 
 class Session:
     """role 'pc' or 'dev'. Feeds records in, produces records out, delivers
-    protocol-3 messages to `on_link`."""
-    def __init__(self, role, link_id, rng=os.urandom, name=b"mwpc-test"):
+    protocol-3 messages to `on_link`.
+
+    hs=2 (0.3.40, default): the device shows `code` and checks it itself (PAKE):
+      pc:  HELLO(Y_pc) -> HELLO_R(Y_dev, tag_dev) -> CONFIRM(tag_pc) -> sealed CONFIRMED
+           a wrong tag_dev -> ABORT 9, state "aborted", wrong_code = True
+      dev: states idle -> wait_pc_confirm -> confirmed; wrong CONFIRM -> ABORT 9.
+    hs=1: firmware 0.3.38/0.3.39 (commit + SAS, "Совпадает" on the device).
+    A dev Session with hs=2 refuses a v1 HELLO with ABORT 3 and vice versa."""
+    def __init__(self, role, link_id, rng=os.urandom, name=b"mwpc-test", hs=2, code=None):
         self.role, self.link_id, self.rng, self.name = role, link_id, rng, name
+        self.hs, self.code = hs, code
         self.state = "idle"; self.out = []; self.links_in = []
         self.sas = None; self.keys = None; self.ctr_tx = 0; self.ctr_rx = 0
-        self.abort_reason = None; self.events = []
-        if role == "pc":
+        self.abort_reason = None; self.events = []; self.wrong_code = False; self.attempt = False
+        if role == "pc" and hs == 2:
+            if code is None or len(code) != 6 or not str(code).isdigit(): raise ValueError("code: 6 digits")
+            self.nonce = rng(16)
+            sid = struct.pack("<I", link_id) + self.nonce
+            self.y = rng(32); self.Y = pake.share(self.y, pake.generator(code, CI2, sid))
+            self.hello = hello2_body(link_id, self.nonce, self.Y, name)
+            self.out.append(record(REC_HELLO, self.hello))
+            self.state = "wait_hello_r"
+        elif role == "pc":
             self.sk = rng(32); self.pk = x25519_pub(self.sk); self.nonce = rng(16)
             self.cmt = commit(self.pk, self.nonce)
             self.out.append(record(REC_HELLO, bytes([1, 0]) + struct.pack("<I", link_id) + self.cmt
@@ -163,7 +183,13 @@ class Session:
     def send_link(self, msg):
         assert self.state == "confirmed"; self.seal(bytes([IN_LINK]) + msg)
 
-    def user_answer(self, matches):          # device: the user pressed a button
+    def _keys_from(self, k):
+        self.keys = k
+        me, peer = ("pc->dev", "dev->pc") if self.role == "pc" else ("dev->pc", "pc->dev")
+        self.k_tx, self.k_rx = k["key " + me], k["key " + peer]
+        self.a_tx, self.a_rx = k["ack " + me], k["ack " + peer]
+
+    def user_answer(self, matches):          # device v1: the user pressed a button
         assert self.role == "dev" and self.state == "wait_user"
         if matches: self.state = "confirmed"; self.seal(bytes([IN_CONFIRMED]))
         else: self.abort(2)
@@ -181,8 +207,12 @@ class Session:
     def _feed(self, t, b):
         if t == REC_ABORT:
             self.state = "aborted"; self.abort_reason = b[0]; return
+        if self.hs == 2 and not (self.role == "dev" and t == REC_HELLO and self.state == "idle" and b[:1] == b"\x01"):
+            if self._feed2(t, b): return
         if self.role == "dev":
             if t == REC_HELLO and self.state == "idle":
+                if self.hs == 2:                 # v2 device: the PC's version probe, stay idle (§10.2)
+                    self.out.append(record(REC_ABORT, bytes([3]))); return
                 if b[0] != 1: return self.abort(3)
                 self.cmt = b[6:38]; self.peer_name = b[39:39 + b[38]]
                 self.sk = self.rng(32); self.pk = x25519_pub(self.sk); self.nonce = self.rng(16)
@@ -215,6 +245,45 @@ class Session:
                 self._inner(self._open(b))
             else:
                 return self.abort(7)
+
+    def _feed2(self, t, b):
+        """Handshake v2 records; True when handled here."""
+        if self.role == "dev":
+            if t == REC_HELLO and self.state == "idle":
+                if b[:1] != b"\x02" or b[1:2] != b"\x00": self.abort(3); return True
+                try: link, _n, Y_pc, nm = hello2_parse(b)
+                except ValueError: self.abort(7); return True
+                self.peer_name = nm; sid = hello2_sid(b)
+                y = self.rng(32)
+                try:
+                    Y_dev = pake.share(y, pake.generator(self.code, CI2, sid))
+                    isk = pake.isk(y, Y_pc, Y_pc, Y_dev, sid)
+                except ValueError: self.abort(6); return True
+                r0 = hello2_r_body(Y_dev, self.rng(16), MAX_PROFILE, bytes(16))
+                k, tdev, self.tag_pc = session_keys2(isk, transcript2(self.link_id, b, r0))
+                self._keys_from(k); self.attempt = True       # a guess was spent from here on
+                self.out.append(record(REC_HELLO_R, r0[:52] + tdev))
+                self.state = "wait_pc_confirm"; return True
+            if t == REC_CONFIRM and self.state == "wait_pc_confirm":
+                if len(b) != 16 or not hmac.compare_digest(bytes(b), self.tag_pc):
+                    self.wrong_code = True; self.abort(ABORT_CODE); return True
+                self.state = "confirmed"; self.seal(bytes([IN_CONFIRMED])); return True
+            if t == REC_SEALED and self.state != "confirmed": self.abort(7); return True
+            return False
+        if t == REC_HELLO_R and self.state == "wait_hello_r":
+            try: Y_dev, self.n_dev, self.dev_max, _p, tag_dev = hello2_r_parse(b)
+            except ValueError: self.abort(7); return True
+            sid = hello2_sid(self.hello)
+            try: isk = pake.isk(self.y, Y_dev, self.Y, Y_dev, sid)
+            except ValueError: self.abort(6); return True
+            self.y = None
+            k, tdev, tpc = session_keys2(isk, transcript2(self.link_id, self.hello, b))
+            if not hmac.compare_digest(tdev, tag_dev):
+                self.wrong_code = True; self.abort(ABORT_CODE); return True
+            self._keys_from(k)
+            self.out.append(record(REC_CONFIRM, tpc))
+            self.state = "wait_confirm"; return True
+        return False
 
     def _inner(self, inner):
         if inner[0] == IN_LINK: self.links_in.append(inner[1:])
@@ -300,6 +369,8 @@ class Endpoint:
         self.prop_mask = (0, None); self.next_mask_id = 1; self.vol_req = 0; self.heard_bad = 0
         self.clean = 0; self.session = None; self.stats = dict(bursts_rx=0, blocks_rx=0, blocks_bad=0, acks_bad_tag=0)
         self.busy = False
+        if role == "dev" and not hasattr(self, "code"):
+            self.hs = 2; self.fails = 0; self.on_new_code = None; self.code = pake.random_code()
 
     # ---- receiver side: measurements -> my recommendation for the peer
     def _recommend(self, r):
@@ -473,8 +544,12 @@ class Endpoint:
         if r["flags"] & 1 == self.dir: return False               # own echo
         if r["link_id"] != self.link_id:
             if self.role == "dev" and not (self.session and self.session.state == "confirmed"):
-                rng = self.rng; self.__init__("dev", link_id=r["link_id"], rng=rng)
-                self.session = Session("dev", r["link_id"])
+                if self.locked: return False                 # 3 wrong codes: no more guesses
+                self._attempt_end()
+                keep = (self.rng, self.code, self.fails, self.hs, self.on_new_code)
+                self.__init__("dev", link_id=r["link_id"], rng=keep[0])
+                self.code, self.fails, self.hs, self.on_new_code = keep[1:]
+                self.session = Session("dev", r["link_id"], hs=self.hs, code=self.code)
             else:
                 self.stats["foreign"] = self.stats.get("foreign", 0) + 1
                 return False
@@ -494,8 +569,26 @@ class Endpoint:
         self.peer_busy = bool(r["flags"] & 8); self.peer_more = bool(r["flags"] & 2)
         for t, b in parse_records(self.rx.out):
             if self.session: self.session.feed(t, b)
+        if self.role == "dev" and self.session and self.session.state in ("aborted", "closed"):
+            self._attempt_end()
         self._flush_session()
         return True
+
+    # ---- device v2: the code on the screen (audio_link.md §10.2)
+    N_FAIL = 3
+    def new_code(self):
+        self.code = pake.random_code()
+        if self.on_new_code: self.on_new_code(self.code)
+
+    @property
+    def locked(self): return self.role == "dev" and self.hs == 2 and self.fails >= self.N_FAIL
+
+    def _attempt_end(self):
+        """The session that spent a guess (HELLO_R sent) ended without CONFIRM:
+        one failed attempt, and a new code for the next one."""
+        s = self.session
+        if self.role != "dev" or s is None or not s.attempt or s.state == "confirmed": return
+        s.attempt = False; self.fails += 1; self.new_code()
 
     def _flush_session(self):
         if self.session:

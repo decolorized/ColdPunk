@@ -1,7 +1,7 @@
 // ============================================================================
 // CPA1 - the sound (speaker / microphone) link, device side.
 //
-// Normative description: tools/docs/audio_link.md (v4.2). Python reference
+// Normative description: tools/docs/audio_link.md (v5.0). Python reference
 // and tests: tools/audio_link/. This header carries the constants and the
 // three layers, all platform independent (compiled into the host tests):
 //
@@ -14,7 +14,9 @@
 //                 SNR, LLRs, decoding of header / ACK / data blocks).
 //   cpa1_link.c   the device endpoint (cpa1_proto.py, role "dev"): block
 //                 streams with selective repeat, records, the secure session
-//                 (X25519 + commit + SAS, HKDF, ChaCha20-Poly1305), ACK block
+//                 (handshake v2, 0.3.40: the device shows a random code and
+//                 checks it itself - PAKE on X25519, crypto/pake.c - HKDF,
+//                 ChaCha20-Poly1305), ACK block
 //                 with the §10.6 tag rules, rate / mask / volume adaptation,
 //                 quiet start (§8.4), progress "X KB of Y KB" (§9.1), and the
 //                 bridge to the protocol-3 dispatcher mw_link_handle().
@@ -244,7 +246,10 @@ void cpa1_receive(const int16_t* x, size_t n, size_t start,
 #define CPA1_V_STEP          6.0f
 #define CPA1_V_MAX_PRE     (-12.0f)
 #define CPA1_MAX_VOL_DEFAULT 70           // "Макс. громкость", percent
-#define CPA1_T_SAS_MS      120000u
+#define CPA1_HS_VERSION      2            // handshake v2 (HELLO / HELLO_R / CONFIRM)
+#define CPA1_T_CONFIRM_MS  60000u         // HELLO_R sent, waiting for the PC's CONFIRM
+#define CPA1_N_FAIL          3            // wrong codes before the device stops answering
+#define CPA1_E_CODE          9            // ABORT reason: the code typed on the PC is wrong
 #define CPA1_T_IDLE_MS     600000u
 #define CPA1_REC_MAX       300000u        // longest record accepted
 #define CPA1_PROGRESS_MIN  1024u
@@ -261,13 +266,13 @@ typedef struct {
     bool   (*busy)(void);
     void*  (*alloc)(size_t n);            // NULL: malloc
     void   (*free)(void* p);
+    void   (*random)(void* out, size_t n); // NULL: mw_random_bytes (tests: fixed bytes)
 } cpa1_dev_port_t;
 
 typedef enum {
     CPA1_S_LISTEN = 0,     // no link_id yet: microphone on, waiting for the PC
-    CPA1_S_HANDSHAKE,      // HELLO seen, waiting for REVEAL
-    CPA1_S_SAS,            // keys derived: show the code, wait for the user
-    CPA1_S_READY,          // code confirmed, protocol 3 runs
+    CPA1_S_HANDSHAKE,      // a PC is calling / HELLO_R sent, waiting for its CONFIRM
+    CPA1_S_READY,          // the PC proved the code, protocol 3 runs
     CPA1_S_ABORTED,        // ABORT sent or received (reason in abort_reason)
     CPA1_S_CLOSED          // the session broke (bad tag / counter) or CLOSE
 } cpa1_state_t;
@@ -275,7 +280,9 @@ typedef enum {
 typedef struct {
     cpa1_state_t state;
     uint8_t  abort_reason;
-    char     sas[8];          // "123456"
+    char     code[8];         // "123456": on screen until the PC proved it ("" when READY)
+    uint8_t  fails;           // sessions that ended without the right code
+    bool     locked;          // CPA1_N_FAIL reached: the device no longer answers
     char     peer_name[33];   // program name from HELLO, printable ASCII only
     bool     new_link;        // a PC with another link_id calls while confirmed
     uint8_t  prof_tx, prof_rx, ctrl_tx;
@@ -292,13 +299,12 @@ typedef struct cpa1_dev cpa1_dev_t;
 // Allocates the endpoint (about 650 KB: stream buffers; PSRAM on the device).
 cpa1_dev_t* cpa1_dev_create(const cpa1_dev_port_t* port, unsigned max_vol_pct);
 void        cpa1_dev_destroy(cpa1_dev_t* d);
-// Back to listening: forgets the link, the session and all keys.
+// Back to listening: forgets the link, the session and all keys. A new code
+// after a confirmed session; the count of wrong codes stays.
 void        cpa1_dev_reset(cpa1_dev_t* d);
-// The user's answer on the code screen.
-void        cpa1_dev_user_answer(cpa1_dev_t* d, bool match);
 // The user keeps the confirmed link when another PC calls (clears new_link).
 void        cpa1_dev_keep_link(cpa1_dev_t* d);
-// Timeouts (T_SAS, T_IDLE). now_ms: any monotonic clock.
+// Timeouts (T_CONFIRM, T_IDLE). now_ms: any monotonic clock.
 void        cpa1_dev_tick(cpa1_dev_t* d, uint32_t now_ms);
 // A decoded burst (cpa1_receive). Returns true when the device must answer.
 bool        cpa1_dev_on_burst(cpa1_dev_t* d, const cpa1_rx_t* r, uint32_t now_ms);

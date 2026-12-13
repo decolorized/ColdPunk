@@ -20,7 +20,6 @@ int dev_process(const int16_t* x, size_t n, uint32_t now, float* snr, int* hdr_o
 }
 size_t dev_build(int16_t* out, size_t cap) { return cpa1_dev_build(D, out, cap); }
 size_t dev_max(void) { return cpa1_dev_max_burst(); }
-void dev_answer(int m) { cpa1_dev_user_answer(D, m); }
 void dev_tick(uint32_t now) { cpa1_dev_tick(D, now); }
 void dev_status(cpa1_status_t* s) { cpa1_dev_status(D, s); }
 size_t status_size(void) { return sizeof(cpa1_status_t); }

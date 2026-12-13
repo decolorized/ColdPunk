@@ -3,7 +3,9 @@
 Session + DeviceApp, protocol 3) behind the channel model. Time is virtual:
 sleep() advances the clock, so a whole session runs in seconds of CPU.
 
-SimAudioIO(user="yes"|"no"|"never", chan="near"|"touch"|"silent")
+SimAudioIO(user="yes"|"no"|"never", chan="near"|"touch"|"silent", hs=2|1)
+hs=2 (0.3.40): the device shows `io.code` and checks it itself (user unused).
+hs=1 (0.3.38/0.3.39): the old device; `user` answers "Совпадает" / "Не совпадает".
 """
 import os
 import sys
@@ -24,13 +26,16 @@ TURN_S = 0.15
 
 
 class SimAudioIO:
-    def __init__(self, user="yes", chan="near", seed=3, user_turns=2):
+    def __init__(self, user="yes", chan="near", seed=3, user_turns=2, hs=2):
         R = lambda s: np.random.default_rng(s)
         geo = {"near": (0.3, 15), "touch": (0.3, 25)}.get(chan, (0.3, 15))
         self.silent = chan == "silent"
         self.pd = Chan(R(seed), geo, 150, 0, -50)
         self.dp = Chan(R(seed + 9), geo, -150, 0, -50)
         self.dev = Endpoint("dev", link_id=0, rng=R(seed + 1))
+        self.dev.hs = hs
+        self.codes = [self.dev.code]
+        self.dev.on_new_code = self.codes.append
         self.app = DeviceApp()
         self.user, self.user_turns, self._wait = user, user_turns, 0
         self.t = 0.0
@@ -41,6 +46,11 @@ class SimAudioIO:
 
     def describe(self):
         return "sound (simulated)"
+
+    @property
+    def code(self):
+        """What the device screen shows now (v2)."""
+        return self.dev.code
 
     def now(self):
         return self.t

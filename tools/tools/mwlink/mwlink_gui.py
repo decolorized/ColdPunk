@@ -121,19 +121,18 @@ class Worker(threading.Thread):
                 ask = self.ble_ask
 
                 def on_code_a(ev, left):
-                    self.log("code is right - press 'Совпадает' on the device" if ev == "ok"
-                             else "wrong code, %d tries left" % left)
+                    self.log(mwlink.code_event_text(ev, left, "en"))
                 extra = dict(ask_code=ask.ask_code if ask else None, on_code=on_code_a,
                              on_status=lambda s: self.log(s))
             if kind == "ble":
                 # 0.3.39: the user types the code from the device screen here
-                # (3 tries); the link opens after that and "Совпадает" on the device.
+                # (3 tries). 0.3.40: the device checks it (PAKE), nothing to press there;
+                # older firmware: "Совпадает" on the device.
                 self.log("Bluetooth: 'Обмен по Bluetooth' must be open on the device")
                 ask = self.ble_ask
 
                 def on_code(ev, left):
-                    self.log("code is right - press 'Совпадает' on the device" if ev == "ok"
-                             else "wrong code, %d tries left" % left)
+                    self.log(mwlink.code_event_text(ev, left, "en"))
                 extra = dict(ask_code=ask.ask_code if ask else None,
                              choose=ask.choose if ask else None,
                              on_code=on_code, on_status=lambda s: self.log(s))

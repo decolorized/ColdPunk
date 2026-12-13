@@ -9,6 +9,11 @@
         $S/crypto/*.c $S/hal/hal_host.c $S/hal/log.c -lm
     python3 sim_c.py near_quiet,mid,near_loss20,touch_quiet
 
+2026-12-13 (0.3.40, рукопожатие версии 2: модель ПК вводит код устройства,
+устройство проверяет его само): touch_quiet ok 49,1 с (A9), near_quiet ok
+53,5 с (A7), 0 отброшенных ACK. `python3 sim_c.py touch_quiet -wrong` — ПК
+вводит неверный код: `tag_dev` не сходится, ПК шлёт ABORT 9 без CONFIRM.
+
 Результат 2026-12-12 (0.3.38, правила v4.3), все ok, 0 отброшенных ACK:
 
 | сценарий | время, с | таймауты | макс. профиль |

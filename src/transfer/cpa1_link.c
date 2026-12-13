@@ -1,4 +1,4 @@
-// CPA1 device endpoint (tools/docs/audio_link.md §7-§11, v4.3).
+// CPA1 device endpoint (tools/docs/audio_link.md §7-§11, v5.0: handshake v2).
 // A C port of tools/audio_link/cpa1_proto.py, role "dev": TxStream,
 // RxStream, Session and Endpoint. The PC is the master; the device only
 // answers PC bursts.
@@ -16,10 +16,11 @@
 #include "../crypto/memzero.h"
 #include "../crypto/random.h"
 #include "../crypto/x25519.h"
+#include "../crypto/pake.h"
 
 #define REC_HELLO     1
 #define REC_HELLO_R   2
-#define REC_REVEAL    3
+#define REC_CONFIRM   3                 // v2 (REVEAL in v1): tag_pc[16]
 #define REC_ABORT     4
 #define REC_SEALED    0x10
 #define IN_CONFIRMED  1
@@ -49,7 +50,7 @@ typedef struct { uint16_t idx; uint32_t off; uint8_t len; bool used; } txslot_t;
 typedef struct { uint32_t a, b, shown, acked; } txrec_t;
 typedef struct { uint16_t idx; uint8_t len; bool used; uint8_t data[CPA1_DATA_PAYLOAD]; } rxslot_t;
 
-typedef enum { SS_IDLE, SS_WAIT_REVEAL, SS_WAIT_USER, SS_CONFIRMED, SS_ABORTED, SS_CLOSED } sstate_t;
+typedef enum { SS_IDLE, SS_WAIT_CONFIRM, SS_CONFIRMED, SS_ABORTED, SS_CLOSED } sstate_t;
 
 struct cpa1_dev {
     cpa1_dev_port_t port;
@@ -96,19 +97,22 @@ struct cpa1_dev {
     uint32_t bursts_rx, acks_bad_tag;
     float    last_snr_da;
     uint8_t  last_rx_prof;
-    uint32_t last_rx_ms, sas_since_ms;
+    uint32_t last_rx_ms, confirm_since_ms;
     bool     clock_ok;
     // ---- session
     sstate_t ss;
     uint8_t  abort_reason;
-    uint8_t  cmt[32], sk[32], pk[32], nonce[16];
+    uint8_t  tag_pc[16];
     uint8_t  k_tx[32], k_rx[32], a_tx[32], a_rx[32];
     bool     keys;
     uint64_t ctr_tx, ctr_rx;
-    char     sas[8];
+    // ---- the code on the screen (survives link resets, §10.2)
+    char     code[8];
+    bool     attempt;            // HELLO_R sent for this session: a guess was spent
+    bool     used;               // a session was confirmed with the current code
+    uint8_t  fails;
     char     peer_name[33];
     // ---- buffers
-    uint8_t* link_out;
     uint8_t* bits_work;
     uint8_t  blocks[CPA1_MAX_BLOCKS][CPA1_DATA_CW];
 };
@@ -123,14 +127,34 @@ static uint64_t get64(const uint8_t* p) { uint64_t v = 0; for (int i = 7; i >= 0
 
 // ------------------------------------------------------------------ reset
 static void wipe_session(cpa1_dev_t* d) {
-    mw_memzero(d->sk, sizeof d->sk); mw_memzero(d->k_tx, sizeof d->k_tx);
+    mw_memzero(d->tag_pc, sizeof d->tag_pc); mw_memzero(d->k_tx, sizeof d->k_tx);
     mw_memzero(d->k_rx, sizeof d->k_rx); mw_memzero(d->a_tx, sizeof d->a_tx);
-    mw_memzero(d->a_rx, sizeof d->a_rx); mw_memzero(d->nonce, sizeof d->nonce);
-    mw_memzero(d->sas, sizeof d->sas);
+    mw_memzero(d->a_rx, sizeof d->a_rx);
     d->keys = false;
 }
 
+static void get_random(cpa1_dev_t* d, void* out, size_t n) {
+    if (d->port.random) d->port.random(out, n);
+    else mw_random_bytes(out, n);
+}
+
+static void new_code(cpa1_dev_t* d) {
+    mw_pake_random_code(d->code, d->port.random);
+    d->used = false;
+}
+
+// The session that got HELLO_R ended without the right CONFIRM (wrong code,
+// ABORT, timeout, another PC): one failed try and a new code (§10.2).
+static void attempt_end(cpa1_dev_t* d) {
+    if (!d->attempt) return;
+    d->attempt = false;
+    if (d->ss == SS_CONFIRMED) return;
+    if (d->fails < 255) d->fails++;
+    new_code(d);
+}
+
 static void link_reset(cpa1_dev_t* d, uint32_t link_id) {
+    attempt_end(d);
     wipe_session(d);
     if (d->tbuf) mw_memzero(d->tbuf, TX_CAP);
     if (d->obuf) mw_memzero(d->obuf, RX_CAP);
@@ -151,7 +175,26 @@ static void link_reset(cpa1_dev_t* d, uint32_t link_id) {
     d->hs_cap = CPA1_MAX_PROFILE; d->new_link = false;
     d->ss = SS_IDLE; d->abort_reason = 0; d->ctr_tx = d->ctr_rx = 0;
     d->peer_name[0] = '\0';
-    d->sas_since_ms = 0;
+    d->confirm_since_ms = 0;
+}
+
+// Largest burst cpa1_dev_build() makes: the same block count rule there
+// (max_data_s <= 8 s, all 140 bins), for every data and control profile.
+static size_t bits_work_size(void) {
+    size_t best = 0;
+    for (unsigned dp = 0; dp < CPA1_N_DATA_PROF; ++dp) {
+        cpa1_prof_t pr = cpa1_data_prof[dp];
+        size_t per = cpa1_coded_len(CPA1_DATA_CW, pr.rate) * pr.rep;
+        size_t capb = (size_t)(int)(8.0f * 37.5f) * CPA1_NDATA * pr.m;
+        size_t n = capb / per;
+        if (n < 1) n = 1;
+        if (n > CPA1_MAX_BLOCKS) n = CPA1_MAX_BLOCKS;
+        for (unsigned cp = 0; cp < CPA1_N_CTRL_PROF; ++cp) {
+            size_t w = cpa1_tx_work(dp, cp, (unsigned)n);
+            if (w > best) best = w;
+        }
+    }
+    return best;
 }
 
 cpa1_dev_t* cpa1_dev_create(const cpa1_dev_port_t* port, unsigned pct) {
@@ -165,25 +208,30 @@ cpa1_dev_t* cpa1_dev_create(const cpa1_dev_port_t* port, unsigned pct) {
     d->max_level = cpa1_max_level_dbfs(pct);
     d->tbuf = (uint8_t*)dalloc(d, TX_CAP);
     d->obuf = (uint8_t*)dalloc(d, RX_CAP);
-    d->link_out = (uint8_t*)dalloc(d, LINK_OUT);
-    d->bits_work = (uint8_t*)dalloc(d, cpa1_tx_work(0, 0, CPA1_MAX_BLOCKS) > cpa1_tx_work(9, 2, CPA1_MAX_BLOCKS)
-                                           ? cpa1_tx_work(0, 0, CPA1_MAX_BLOCKS) : cpa1_tx_work(9, 2, CPA1_MAX_BLOCKS));
-    if (!d->tbuf || !d->obuf || !d->link_out || !d->bits_work) { cpa1_dev_destroy(d); return NULL; }
+    // 2026-12-13 (PSRAM): no separate protocol-3 reply buffer (replies are
+    // built straight in tbuf, on_link_msg), and bits_work sized for the
+    // largest burst cpa1_dev_build can make, not A0 x 64 blocks (~1 MB).
+    d->bits_work = (uint8_t*)dalloc(d, bits_work_size());
+    if (!d->tbuf || !d->obuf || !d->bits_work) { cpa1_dev_destroy(d); return NULL; }
     link_reset(d, 0);
+    new_code(d);
     return d;
 }
 
 void cpa1_dev_destroy(cpa1_dev_t* d) {
     if (!d) return;
     link_reset(d, 0);
-    if (d->link_out) mw_memzero(d->link_out, LINK_OUT);
-    dfree(d, d->tbuf); dfree(d, d->obuf); dfree(d, d->link_out); dfree(d, d->bits_work);
+    dfree(d, d->tbuf); dfree(d, d->obuf); dfree(d, d->bits_work);
     void (*fr)(void*) = d->port.free;
     mw_memzero(d, sizeof *d);
     if (fr) fr(d); else free(d);
 }
 
-void cpa1_dev_reset(cpa1_dev_t* d) { link_reset(d, 0); }
+void cpa1_dev_reset(cpa1_dev_t* d) {
+    const bool used = d->used || d->ss == SS_CONFIRMED;
+    link_reset(d, 0);
+    if (used) new_code(d);                       // a code is good for one session only
+}
 
 // ------------------------------------------------------------------ tx stream
 static uint32_t shown_size(uint8_t t, uint32_t n) {
@@ -369,12 +417,15 @@ static void abort_session(cpa1_dev_t* d, uint8_t reason) {
     d->ss = SS_ABORTED;
     d->abort_reason = reason;
     wipe_session(d);
+    attempt_end(d);
 }
 
 static void close_session(cpa1_dev_t* d, uint8_t reason) {
+    if (d->ss == SS_CONFIRMED) d->used = true;
     d->ss = SS_CLOSED;
     d->abort_reason = reason;
     wipe_session(d);
+    attempt_end(d);
 }
 
 // SEALED record built in place: [type][len][ctr][inner...][tag]
@@ -416,35 +467,77 @@ static bool send_link_msg(cpa1_dev_t* d, const uint8_t* msg, size_t n) {
     return true;
 }
 
-static void derive(cpa1_dev_t* d, const uint8_t pk_pc[32], const uint8_t n_pc[16], bool* ok) {
-    uint8_t sh[32], th[32], prk[32];
-    mw_x25519(sh, d->sk, pk_pc);
-    uint8_t z = 0;
-    for (int i = 0; i < 32; ++i) z |= sh[i];
-    if (!z) { *ok = false; return; }
+// HELLO v2 (§10.2): ver 2 | 0 | link_id u32 | nonce_pc[16] | Y_pc[32] | m | name[m].
+// The PC made Y_pc from the code the user typed; the answer carries the
+// device's share and tag_dev, which the PC can only check with that code.
+static void on_hello(cpa1_dev_t* d, const uint8_t* b, uint32_t n) {
+    if (n < 2 || b[0] != CPA1_HS_VERSION || b[1] != 0) {
+        // A v1 HELLO (or a newer one): ABORT 3 and keep listening. The PC
+        // calls with v1 first to find out the firmware (§10.2): no try is
+        // spent and nothing is shown here.
+        uint8_t r = 3;
+        tx_record(d, REC_ABORT, &r, 1);
+        return;
+    }
+    if (n < 55 || get32(b + 2) != d->link_id) { abort_session(d, 7); return; }
+    unsigned nl = b[54];
+    if (nl > 32) nl = 32;
+    if (55 + nl > n) nl = n - 55;
+    unsigned o = 0;
+    for (unsigned i = 0; i < nl; ++i) {
+        uint8_t ch = b[55 + i];
+        d->peer_name[o++] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : '?';
+    }
+    d->peer_name[o] = '\0';
+    const uint8_t* sid = b + 2;                       // link_id | nonce_pc
+    const uint8_t* y_pc = b + 22;
+    uint8_t g[32], y[32], isk[32], hr[68];
+    mw_pake_generator(g, d->code, "cpa2", sid, 20);
+    get_random(d, y, 32);
+    hr[0] = CPA1_HS_VERSION; hr[1] = 0;
+    bool ok = mw_pake_share(hr + 2, y, g);             // Y_dev
+    ok = ok && mw_pake_isk(isk, y, y_pc, y_pc, hr + 2, sid, 20);
+    mw_memzero(y, sizeof y);
+    mw_memzero(g, sizeof g);
+    if (!ok) { mw_memzero(isk, sizeof isk); abort_session(d, 6); return; }
+    get_random(d, hr + 34, 16);                        // nonce_dev
+    hr[50] = CPA1_MAX_PROFILE; hr[51] = 3;
+    // th = SHA-256("ColdPunk-audio-v2" | link_id | HELLO | HELLO_R[0..52))
+    uint8_t th[32], prk[32], lid[4];
     mw_sha256_ctx c;
     mw_sha256_init(&c);
-    mw_sha256_update(&c, (const uint8_t*)"ColdPunk-audio-v1", 17);
-    uint8_t lid[4]; put32(lid, d->link_id);
+    mw_sha256_update(&c, (const uint8_t*)"ColdPunk-audio-v2", 17);
+    put32(lid, d->link_id);
     mw_sha256_update(&c, lid, 4);
-    mw_sha256_update(&c, d->cmt, 32);
-    mw_sha256_update(&c, d->pk, 32);
-    mw_sha256_update(&c, d->nonce, 16);
-    mw_sha256_update(&c, pk_pc, 32);
-    mw_sha256_update(&c, n_pc, 16);
+    mw_sha256_update(&c, b, n);
+    mw_sha256_update(&c, hr, 52);
     mw_sha256_final(&c, th);
-    mw_hkdf_extract(prk, th, 32, sh, 32);
-    hkdf_expand_str(d->k_rx, 32, prk, "cpa1 key pc->dev");
-    hkdf_expand_str(d->k_tx, 32, prk, "cpa1 key dev->pc");
-    hkdf_expand_str(d->a_rx, 32, prk, "cpa1 ack pc->dev");
-    hkdf_expand_str(d->a_tx, 32, prk, "cpa1 ack dev->pc");
-    uint8_t s4[4];
-    hkdf_expand_str(s4, 4, prk, "cpa1 sas");
-    uint32_t v = ((uint32_t)s4[0] << 24) | ((uint32_t)s4[1] << 16) | ((uint32_t)s4[2] << 8) | s4[3];
-    snprintf(d->sas, sizeof d->sas, "%06u", (unsigned)(v % 1000000u));
+    mw_hkdf_extract(prk, th, 32, isk, 32);
+    hkdf_expand_str(d->k_rx, 32, prk, "cpa2 key pc->dev");
+    hkdf_expand_str(d->k_tx, 32, prk, "cpa2 key dev->pc");
+    hkdf_expand_str(d->a_rx, 32, prk, "cpa2 ack pc->dev");
+    hkdf_expand_str(d->a_tx, 32, prk, "cpa2 ack dev->pc");
+    hkdf_expand_str(hr + 52, 16, prk, "cpa2 confirm dev");
+    hkdf_expand_str(d->tag_pc, 16, prk, "cpa2 confirm pc");
     d->keys = true;
-    mw_memzero(sh, sizeof sh); mw_memzero(prk, sizeof prk); mw_memzero(th, sizeof th);
-    *ok = true;
+    mw_memzero(isk, sizeof isk); mw_memzero(prk, sizeof prk); mw_memzero(th, sizeof th);
+    tx_record(d, REC_HELLO_R, hr, sizeof hr);
+    mw_memzero(hr, sizeof hr);
+    d->attempt = true;                                 // from here a wrong / missing CONFIRM costs a try
+    d->ss = SS_WAIT_CONFIRM;
+}
+
+// CONFIRM v2: the PC proves it used the code on the screen. Only here does
+// the device accept the PC; a wrong one ends the session with ABORT 9.
+static void on_confirm(cpa1_dev_t* d, const uint8_t* b, uint32_t n) {
+    if (n != 16 || !mw_ct_equal(b, d->tag_pc, 16)) { abort_session(d, CPA1_E_CODE); return; }
+    mw_memzero(d->tag_pc, sizeof d->tag_pc);
+    d->attempt = false;
+    d->fails = 0;
+    d->used = true;
+    d->ss = SS_CONFIRMED;
+    uint8_t in = IN_CONFIRMED;
+    seal_small(d, &in, 1);
 }
 
 static void on_link_msg(cpa1_dev_t* d, const uint8_t* msg, size_t n) {
@@ -468,46 +561,12 @@ static void on_link_msg(cpa1_dev_t* d, const uint8_t* msg, size_t n) {
 static void session_feed(cpa1_dev_t* d, uint8_t t, uint8_t* b, uint32_t n) {
     if (d->ss == SS_ABORTED || d->ss == SS_CLOSED) return;
     if (d->ss == SS_CONFIRMED && t != REC_SEALED) return;          // §10.4: plaintext ignored
-    if (t == REC_ABORT) { d->ss = SS_ABORTED; d->abort_reason = n ? b[0] : 0; wipe_session(d); return; }
-    if (t == REC_HELLO && d->ss == SS_IDLE) {
-        if (n < 39 || b[0] != 1) { abort_session(d, 3); return; }
-        memcpy(d->cmt, b + 6, 32);
-        unsigned nl = b[38];
-        if (nl > 32 || 39 + nl > n) nl = n > 39 ? (unsigned)(n - 39) : 0;
-        if (nl > 32) nl = 32;
-        unsigned o = 0;
-        for (unsigned i = 0; i < nl; ++i) {
-            uint8_t ch = b[39 + i];
-            d->peer_name[o++] = (ch >= 0x20 && ch < 0x7F) ? (char)ch : '?';
-        }
-        d->peer_name[o] = '\0';
-        mw_random_bytes(d->sk, 32);
-        mw_x25519_base(d->pk, d->sk);
-        mw_random_bytes(d->nonce, 16);
-        uint8_t hr[52];
-        hr[0] = 1; hr[1] = 0;
-        memcpy(hr + 2, d->pk, 32); memcpy(hr + 34, d->nonce, 16);
-        hr[50] = CPA1_MAX_PROFILE; hr[51] = 3;
-        tx_record(d, REC_HELLO_R, hr, sizeof hr);
-        d->ss = SS_WAIT_REVEAL;
+    if (t == REC_ABORT) {
+        d->ss = SS_ABORTED; d->abort_reason = n ? b[0] : 0; wipe_session(d); attempt_end(d);
         return;
     }
-    if (t == REC_REVEAL && d->ss == SS_WAIT_REVEAL) {
-        if (n < 48) { abort_session(d, 7); return; }
-        uint8_t c[32];
-        mw_sha256_ctx h;
-        mw_sha256_init(&h);
-        mw_sha256_update(&h, (const uint8_t*)"cpa1 commit", 11);
-        mw_sha256_update(&h, b, 32);
-        mw_sha256_update(&h, b + 32, 16);
-        mw_sha256_final(&h, c);
-        if (!mw_ct_equal(c, d->cmt, 32)) { abort_session(d, 1); return; }
-        bool ok;
-        derive(d, b, b + 32, &ok);
-        if (!ok) { abort_session(d, 6); return; }
-        d->ss = SS_WAIT_USER;
-        return;
-    }
+    if (t == REC_HELLO && d->ss == SS_IDLE) { on_hello(d, b, n); return; }
+    if (t == REC_CONFIRM && d->ss == SS_WAIT_CONFIRM) { on_confirm(d, b, n); return; }
     if (t == REC_SEALED && d->ss != SS_CONFIRMED) { abort_session(d, 7); return; }
     if (t == REC_SEALED) {
         if (n < 8 + MW_AEAD_TAG_LEN + 1) { close_session(d, 6); return; }
@@ -546,17 +605,6 @@ static void parse_records(cpa1_dev_t* d) {
         mw_memzero(d->obuf, pos);
         memmove(d->obuf, d->obuf + pos, d->olen - pos);
         d->olen -= pos;
-    }
-}
-
-void cpa1_dev_user_answer(cpa1_dev_t* d, bool match) {
-    if (d->ss != SS_WAIT_USER) return;
-    if (match) {
-        d->ss = SS_CONFIRMED;
-        uint8_t in = IN_CONFIRMED;
-        seal_small(d, &in, 1);
-    } else {
-        abort_session(d, 2);
     }
 }
 
@@ -679,7 +727,7 @@ static int ack_auth(cpa1_dev_t* d, const uint8_t* ack, const uint8_t* hdr) {
     static const uint8_t zero[8] = {0};
     bool confirmed = d->ss == SS_CONFIRMED;
     if (!memcmp(ack + 44, zero, 8)) return (confirmed && d->peer_tagged) ? -1 : 0;
-    // The PC tags only after it opened CONFIRMED: before "Совпадает" a tag,
+    // The PC tags only after it opened CONFIRMED: before the right CONFIRM a tag,
     // even a valid one, can only come from a man in the middle.
     if (!confirmed || !d->keys) return -1;
     uint8_t t[8];
@@ -761,6 +809,7 @@ bool cpa1_dev_on_burst(cpa1_dev_t* d, const cpa1_rx_t* r, uint32_t now_ms) {
     }
     if (r->flags & CPA1_F_DEV) return false;                 // own echo / another device
     if (r->link_id == 0) return false;
+    if (d->fails >= CPA1_N_FAIL && d->ss != SS_CONFIRMED) return false;   // §10.2: no more guesses
     if (r->link_id != d->link_id) {
         if (d->ss != SS_CONFIRMED) {
             link_reset(d, r->link_id);                       // new PC connection: quiet start again
@@ -788,13 +837,14 @@ bool cpa1_dev_on_burst(cpa1_dev_t* d, const cpa1_rx_t* r, uint32_t now_ms) {
     for (unsigned i = 0; i < r->nblocks_ok; ++i) rx_put(d, r->blk_idx[i], r->blk_data[i], r->blk_len[i]);
     sstate_t before = d->ss;
     parse_records(d);
-    if (d->ss == SS_WAIT_USER && before != SS_WAIT_USER) d->sas_since_ms = now_ms;
+    if (d->ss == SS_WAIT_CONFIRM && before != SS_WAIT_CONFIRM) d->confirm_since_ms = now_ms;
     pump_logs(d);
     return true;
 }
 
 void cpa1_dev_tick(cpa1_dev_t* d, uint32_t now_ms) {
-    if (d->ss == SS_WAIT_USER && d->sas_since_ms && now_ms - d->sas_since_ms > CPA1_T_SAS_MS) abort_session(d, 5);
+    if (d->ss == SS_WAIT_CONFIRM && d->confirm_since_ms && now_ms - d->confirm_since_ms > CPA1_T_CONFIRM_MS)
+        abort_session(d, 5);
     if (d->clock_ok && d->link_id && now_ms - d->last_rx_ms > CPA1_T_IDLE_MS) {
         if (d->ss == SS_CONFIRMED) close_session(d, 5);
         else link_reset(d, 0);
@@ -823,7 +873,7 @@ size_t cpa1_dev_build(cpa1_dev_t* d, int16_t* out, size_t cap) {
     unsigned n = tx_has_data(d) ? tx_blocks(d, (unsigned)maxn, idx, off, len) : 0;
     uint8_t flags = CPA1_F_DEV;
     if (tx_has_data(d) && (d->npend + (d->tlen - d->tcut)) > n) flags |= CPA1_F_MORE;
-    bool busy = d->ss == SS_WAIT_USER || (d->port.busy && d->port.busy());
+    bool busy = d->port.busy && d->port.busy();
     if (busy) flags |= CPA1_F_BUSY;
     uint8_t hdr[CPA1_HDR_LEN], ack[CPA1_ACK_LEN], ctrl[CPA1_CTRL_CW];
     int att = (int)(-d->level);
@@ -848,14 +898,15 @@ void cpa1_dev_status(const cpa1_dev_t* d, cpa1_status_t* st) {
     memset(st, 0, sizeof *st);
     switch (d->ss) {
     case SS_IDLE:        st->state = d->link_id ? CPA1_S_HANDSHAKE : CPA1_S_LISTEN; break;
-    case SS_WAIT_REVEAL: st->state = CPA1_S_HANDSHAKE; break;
-    case SS_WAIT_USER:   st->state = CPA1_S_SAS; break;
+    case SS_WAIT_CONFIRM: st->state = CPA1_S_HANDSHAKE; break;
     case SS_CONFIRMED:   st->state = CPA1_S_READY; break;
     case SS_ABORTED:     st->state = CPA1_S_ABORTED; break;
     default:             st->state = CPA1_S_CLOSED; break;
     }
     st->abort_reason = d->abort_reason;
-    if (d->ss == SS_WAIT_USER) memcpy(st->sas, d->sas, sizeof st->sas);
+    if (d->ss != SS_CONFIRMED) memcpy(st->code, d->code, sizeof st->code);
+    st->fails = d->fails;
+    st->locked = d->fails >= CPA1_N_FAIL && d->ss != SS_CONFIRMED;
     memcpy(st->peer_name, d->peer_name, sizeof st->peer_name);
     st->new_link = d->new_link;
     st->prof_tx = d->data_prof; st->prof_rx = d->last_rx_prof; st->ctrl_tx = d->ctrl_prof;

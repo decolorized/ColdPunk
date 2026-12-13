@@ -1,11 +1,17 @@
-"""Bluetooth (BLE) transport for mwlink (0.3.39): the link protocol 3 over the
+"""Bluetooth (BLE) transport for mwlink (0.3.40): the link protocol 3 over the
 CPB1 BLE link, tools/docs/ble_link.md and tools/docs/ble_client.md.
 
 Open the wallet on the device and choose "Обмен по Bluetooth" there: the
 device advertises as "ColdPunk <ID>" (or "ColdPunk XXXX" without the ID) for
-120 s. This side scans, connects WITHOUT pairing, runs the CPB1 handshake and
-asks the user to TYPE the 6-digit code shown on the device screen (3 tries;
-the PC never shows its own code). The user presses "Совпадает" on the device.
+120 s. This side scans, connects WITHOUT pairing and asks the user to TYPE
+the 6-digit code shown on the device screen.
+
+Handshake v2 (firmware 0.3.40+, INFO byte 4 = 2): the DEVICE checks the code
+(PAKE): the code never goes over the radio, nothing is pressed on the device.
+A wrong code ends the connection; this side reconnects and the device shows
+a NEW code (3 tries; the device stops being visible after 3 failures).
+Handshake v1 (firmware 0.3.39): the old way - the code is compared here
+(3 tries) and the user presses "Совпадает" on the device.
 From then on every protocol-3 message (PING, INFO, PUT, GET, REQ, LOG ...)
 travels sealed (ChaCha20-Poly1305) inside CPB1 records, so Wallet / Exchange
 of mwlink.py work as over USB.
@@ -42,6 +48,7 @@ ERROR_TEXT = {
     E_ABORT: "the device stopped the session",
     E_WRONG_DEVICE: "another device answered (name / ID do not match)",
     E_REJECTED: "the device says the code does not match ('Не совпадает' was pressed)",
+    # v2: E_CODE after CODE_TRIES connections with a wrong code (see _open)
     E_CRYPTO: "check failed (data damaged or forged)",
     E_TIMEOUT: "timeout",
     E_CLOSED: "the device closed the link",
@@ -138,7 +145,8 @@ class BleTransport:
                 take the only one found (several: choose(names) -> name | None)
     ask_code    ask_code(try_no, tries, name) -> str (typed from the DEVICE screen)
                 or None = cancel. Called on a worker thread; it may block.
-    on_code     on_code("ok" | "wrong", tries_left)
+                v2: each try is a new connection, the device shows a NEW code.
+    on_code     on_code("ok" | "wrong" | "format", tries_left)
     on_status   short state lines (scan, connect, progress), optional
     scan_fn / link_factory   tests: a scan coroutine and a GATT link stand-in
     """
@@ -200,8 +208,33 @@ class BleTransport:
                 raise LinkError("Bluetooth: several devices found (%s); pick one%s"
                                 % (", ".join(names), "" if self._choose else " with --ble NAME"))
         self.dev_name = name
+        self._wrong = 0
+        for try_no in range(CODE_TRIES):
+            try:
+                self._connect_once(name, found[name][0], link_factory, try_no)
+                return
+            except Cpb1Error as e:
+                v2 = getattr(self.link, "hs", 2) != 1
+                self._drop_link()
+                if not (v2 and e.code == E_CODE) or try_no == CODE_TRIES - 1:
+                    if v2 and e.code == E_CODE:
+                        raise LinkError("Bluetooth: %s" % ERROR_TEXT[E_CODE])
+                    raise LinkError("Bluetooth: %s" % describe_error(e))
+                self._status("Bluetooth: wrong code; the device shows a NEW code, reconnecting...")
+
+    def _drop_link(self):
+        try:
+            if self.link is not None:
+                self._lp.run(self.link.disconnect(), 5)
+        except Exception:
+            pass
+        self.client = None
+        self.link = None
+
+    def _connect_once(self, name, devobj, link_factory, try_no):
+        LinkError, _, _ = _link_errors()
         self._status("Bluetooth: connecting to %s..." % name)
-        link = link_factory(found[name][0])
+        link = link_factory(devobj)
         self.link = link
         try:
             self._lp.run(link.open(), CONNECT_S)
@@ -219,23 +252,24 @@ class BleTransport:
 
         def on_code(ev):
             if ev == "wrong":
-                self._wrong = getattr(self, "_wrong", 0) + 1
+                self._wrong += 1
             if self._on_code:
                 try:
-                    self._on_code(ev, CODE_TRIES - getattr(self, "_wrong", 0))
+                    self._on_code(ev, CODE_TRIES - self._wrong)
                 except Exception:
                     pass
 
+        hs = getattr(link, "hs", 2)
+
         async def make():
             return Cpb1Client(link, name, program=PROGRAM, ask_code=ask, on_code=on_code,
-                              on_progress=self._progress)
+                              on_progress=self._progress, hs=hs, try_no=try_no)
         self.client = self._lp.run(make(), 5)
-        self._status("Bluetooth: connected to %s, checking the code..." % name)
+        self._status("Bluetooth: connected to %s, type the code from its screen" % name)
+        wait = (Cpb1Client.T_CODE + Cpb1Client.T_HELLO_R + Cpb1Client.T_CONFIRMED if hs == 2
+                else Cpb1Client.T_HELLO_R + Cpb1Client.T_SAS) + 15
         try:
-            self.device_id = self._lp.run(self.client.connect(),
-                                          Cpb1Client.T_HELLO_R + Cpb1Client.T_SAS + 15)
-        except Cpb1Error as e:
-            raise LinkError("Bluetooth: %s" % describe_error(e))
+            self.device_id = self._lp.run(self.client.connect(), wait)
         except concurrent.futures.TimeoutError:
             raise LinkError("Bluetooth: no answer from the device")
 

@@ -9,25 +9,34 @@
 # Needs: cryptography (and bleak only for BleakLink).
 import asyncio, hmac, os, secrets, struct
 from cpb1_ref import *
+import pake
 
 class Cpb1Error(Exception):
     def __init__(s, code, text): super().__init__(text); s.code = code
 
 # error codes of the client (what the UI shows, ble_client.md §8)
 E_TRANSPORT, E_ABORT, E_WRONG_DEVICE, E_REJECTED, E_CRYPTO, E_TIMEOUT, E_CLOSED, E_CODE, E_CANCELLED = range(1, 10)
+E_CODE_REASON = 9           # ABORT reason on the wire: wrong code (cpb1_ref ABORT_CODE)
 
 class Cpb1Client:
     T_HELLO_R = 10.0          # HELLO -> HELLO_R
-    T_SAS     = 125.0         # REVEAL -> CONFIRMED and the code typed (device waits 120 s)
-    CODE_TRIES = 3            # typos allowed when the code is typed on the PC
+    T_SAS     = 125.0         # v1: REVEAL -> CONFIRMED and the code typed (device waits 120 s)
+    T_CODE    = 115.0         # v2: the code typed before HELLO (device waits 120 s from connect)
+    T_CONFIRMED = 10.0        # v2: CONFIRM -> CONFIRMED
+    CODE_TRIES = 3            # typos allowed (v2: each try is a new connection and a new code)
     T_REPLY   = 30.0          # protocol 3 request -> reply (PUT of 256 KiB on BT 4.0 fits)
     RX_WINDOW = MAX_BODY + 64
 
     def __init__(s, link, chosen_name, program="mwpc 1.0", ask_code=None, on_code=None,
-                 on_progress=None, on_log=None):
+                 on_progress=None, on_log=None, hs=None, try_no=0):
         # ask_code(try_no) -> awaitable str (6 digits typed from the DEVICE screen) or None = cancel.
-        #   The PC never shows its own code before it was typed right (ble_link.md §8.1).
-        # on_code(event): "ok" after a right code, "wrong" after a wrong one.
+        # on_code(event): "ok" (v2: the device checked the code), "ok_press" (v1: right,
+        #   now "Совпадает" on the device), "wrong", "format" (not 6 digits, asked again).
+        # hs: handshake version from INFO byte 4 (link.hs after BleakLink.open; default 2).
+        #   2 (0.3.40+): the device checks the code itself (PAKE, ble_link.md §8); a wrong
+        #     code ends this connection with E_CODE, the caller reconnects (new code).
+        #   1 (0.3.39): old SAS handshake; the PC compares the typed code (3 tries).
+        # try_no: which try this connection is (v2), passed to ask_code.
         s.link, s.chosen, s.program = link, chosen_name, program.encode()[:32].decode("utf-8", "ignore")
         s.ask_code, s.on_code, s.on_progress, s.on_log = ask_code, on_code, on_progress, on_log
         s.tx_seq = 0; s.rx_seq = 0
@@ -36,6 +45,7 @@ class Cpb1Client:
         s.records = asyncio.Queue(); s.credit_evt = asyncio.Event()
         s.ctr_tx = s.ctr_rx = 0; s.k_pd = s.k_dp = None; s.link_id = 0
         s.device_id = None; s.failed = None; s.cur_in = None
+        s.hs = hs if hs is not None else getattr(link, "hs", HS_VERSION); s.try_no = try_no
         link.on_notify = s._on_frame
         if hasattr(link, "on_lost"):            # the radio link dropped (out of range, device off)
             link.on_lost = lambda: s._fail(E_CLOSED, "the Bluetooth connection was lost")
@@ -116,6 +126,69 @@ class Cpb1Client:
 
     # ---------------------------------------------------------- session
     async def connect(s):
+        if s.hs == 1: return await s._connect_v1()
+        if s.hs != 2: raise Cpb1Error(E_TRANSPORT, "unknown handshake version %d" % s.hs)
+        await s.link.write(frame_credit(0, s.RX_WINDOW))
+        # 1. The code from the device screen, before anything is sent: the device
+        #    only checks it (PAKE), it never travels over the radio in any form
+        #    that lets an eavesdropper or a fake device test guesses offline.
+        if not s.ask_code: raise Cpb1Error(E_CODE, "no way to type the code")
+        try: code = await asyncio.wait_for(s._ask6(), s.T_CODE)
+        except asyncio.TimeoutError: await s._abort(5); raise Cpb1Error(E_TIMEOUT, "code not typed in time")
+        if code is None: await s._abort(2); raise Cpb1Error(E_CANCELLED, "cancelled")
+        # 2. HELLO v2 with the PAKE share made from the code.
+        s.link_id = 0
+        while s.link_id == 0: s.link_id = struct.unpack("<I", secrets.token_bytes(4))[0]
+        nonce = secrets.token_bytes(16); sid = struct.pack("<I", s.link_id) + nonce
+        g = pake.generator(code, ci2(s.chosen), sid); y = secrets.token_bytes(32)
+        Y_pc = pake.share(y, g); code = g = None
+        hb = hello2_body(s.link_id, nonce, Y_pc, s.program)
+        await s._send_stream(record(R_HELLO, hb))
+        t, hrb = await s._record(s.T_HELLO_R)
+        if t == R_ABORT:
+            r = hrb[0] if hrb else 0
+            raise Cpb1Error(E_ABORT, "device refused (%d)%s" % (r, " - firmware too old/new" if r == 3 else ""))
+        try: Y_dev, _n, tag_dev, proto, name = hello2_r_parse(hrb)
+        except (ValueError, UnicodeDecodeError):
+            await s._abort(7); raise Cpb1Error(E_TRANSPORT, "bad HELLO_R")
+        if name != s.chosen:
+            await s._abort(8); raise Cpb1Error(E_WRONG_DEVICE, "another device answered: " + name)
+        try: isk = pake.isk(y, Y_dev, Y_pc, Y_dev, sid)
+        except ValueError: await s._abort(6); raise Cpb1Error(E_CRYPTO, "bad device share")
+        y = None
+        s.k_pd, s.k_dp, tdev, tpc = session_keys2(isk, transcript2(hb, hrb)); isk = None
+        # 3. The device proved the same code (or it was mistyped / another device).
+        if not hmac.compare_digest(tdev, tag_dev):
+            s.k_pd = s.k_dp = None
+            if s.on_code: s.on_code("wrong")
+            await s._abort(E_CODE_REASON); raise Cpb1Error(E_CODE, "wrong code (or not this device)")
+        if s.on_code: s.on_code("ok")
+        await s._send_stream(record(R_CONFIRM, tpc))
+        t, body = await s._record(s.T_CONFIRMED)
+        if t == R_ABORT:
+            r = body[0] if body else 0
+            if r == E_CODE_REASON: raise Cpb1Error(E_CODE, "the device did not accept the code")
+            raise Cpb1Error(E_ABORT, "device aborted (%d)" % r)
+        if t != R_SEALED: await s._abort(7); raise Cpb1Error(E_TRANSPORT, "unexpected record")
+        try: inner = open_sealed(s.k_dp, s.link_id, 0, body); s.device_id = confirmed_id(inner)
+        except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
+        nid = name_id(name)
+        if nid is not None and nid != s.device_id:
+            await s.link.disconnect(); raise Cpb1Error(E_WRONG_DEVICE, "ID mismatch")
+        s.ctr_rx = 1
+        return s.device_id
+
+    async def _ask6(s):
+        """Six digits typed by the user; anything else is asked again (not a try)."""
+        while True:
+            got = await s.ask_code(s.try_no)
+            if got is None: return None
+            code = "".join(ch for ch in got if ch.isdigit())
+            if len(code) == 6: return code
+            if s.on_code: s.on_code("format")
+
+    async def _connect_v1(s):
+        """Firmware 0.3.39 (INFO handshake 1): commit + SAS, compared here."""
         await s.link.write(frame_credit(0, s.RX_WINDOW))
         sk = secrets.token_bytes(32); pk = x25519_pub(sk); nonce = secrets.token_bytes(16)
         s.link_id = 0
@@ -170,7 +243,7 @@ class Cpb1Client:
                 await s._abort(2); raise Cpb1Error(E_CANCELLED, "cancelled")
             digits = "".join(ch for ch in got if ch.isdigit()).encode()
             if hmac.compare_digest(digits, sas.encode()):
-                if s.on_code: s.on_code("ok")
+                if s.on_code: s.on_code("ok_press")      # v1: "Совпадает" on the device still needed
                 return
             if s.on_code: s.on_code("wrong")
         await s._abort(2); raise Cpb1Error(E_CODE, "code typed wrong %d times" % s.CODE_TRIES)
@@ -239,7 +312,7 @@ class BleakLink:
         from bleak import BleakClient
         import threading
         s._cb = None; s._early = []; s._mu = threading.Lock(); s._loop = None
-        s.on_lost = None; s.mtu = 23; s.closing = False
+        s.on_lost = None; s.mtu = 23; s.closing = False; s.hs = HS_VERSION
         # No services= filter: it makes Windows 11 use Find By Type Value, and
         # NimBLE answers it with end handle 0xFFFF for the last service (legal
         # per spec), which Windows 11 rejects: "[WinError -2147024874] the
@@ -276,7 +349,9 @@ class BleakLink:
         await s.cl.connect()                    # no pair(): CPB1 never pairs
         s.mtu = max(23, min(getattr(s.cl, "mtu_size", 23), 247))
         info = await s.cl.read_gatt_char(INFO_UUID)
-        if info[:4] != b"CPB1" or info[4] != 1: raise Cpb1Error(E_TRANSPORT, "not a CPB1 v1 device")
+        if info[:4] != b"CPB1" or info[4] not in (1, 2):
+            raise Cpb1Error(E_TRANSPORT, "not a CPB1 device this program knows (update it)")
+        s.hs = info[4]                          # 2: device-checked code, 1: firmware 0.3.39
         await s.cl.start_notify(TX_UUID, s._rx)
         return info
     async def write(s, frame):

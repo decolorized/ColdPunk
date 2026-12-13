@@ -608,15 +608,6 @@ void mw_ble_status(mw_ble_status_t* st) {
     xSemaphoreGive(g_b.mu);
 }
 
-void mw_ble_user_answer(bool match) {
-    if (!g_b.dev) return;
-    xSemaphoreTake(g_b.mu, portMAX_DELAY);
-    cpb1_dev_user_answer(g_b.dev, match);
-    if (!match) g_b.user_drop = false;              // "Не совпадает" counts as a failure
-    xSemaphoreGive(g_b.mu);
-    if (g_b.worker) xTaskNotifyGive(g_b.worker);
-}
-
 void mw_ble_disconnect(void) {
     if (!g_b.dev) return;
     xSemaphoreTake(g_b.mu, portMAX_DELAY);
@@ -633,7 +624,7 @@ uint32_t mw_ble_idle_ms(void) {
     if (!g_b.dev || !g_b.connected) return UINT32_MAX;
     mw_ble_status_t st;
     mw_ble_status(&st);
-    if (st.link.state != CPB1_S_READY && st.link.state != CPB1_S_SAS) return UINT32_MAX;
+    if (st.link.state != CPB1_S_READY) return UINT32_MAX;
     return millis() - st.link.last_rx_ms;
 }
 
@@ -648,7 +639,6 @@ mw_err_t mw_ble_start(const char*, const char*, unsigned) { return MW_ERR_NOT_SU
 void     mw_ble_stop(void) {}
 bool     mw_ble_running(void) { return false; }
 void     mw_ble_status(mw_ble_status_t* st) { memset(st, 0, sizeof *st); }
-void     mw_ble_user_answer(bool) {}
 void     mw_ble_disconnect(void) {}
 uint32_t mw_ble_idle_ms(void) { return UINT32_MAX; }
 void     mw_ble_mem(uint32_t* f, uint32_t* l, uint32_t* n) {

@@ -141,3 +141,47 @@ void mw_x25519_base(uint8_t out[MW_X25519_LEN], const uint8_t scalar[MW_X25519_L
     static const uint8_t nine[32] = { 9 };
     mw_x25519(out, scalar, nine);
 }
+
+// ---------------------------------------------------------------------------
+// 0.3.40: Elligator 2 for Curve25519 (RFC 9380 section 6.7.1), u-coordinate
+// only, constant time. r: 32 bytes little-endian, bit 255 ignored, any value
+// mod p. out: the u-coordinate of a point of the curve (not of the twist):
+//   x1 = -J / (1 + 2 r^2)                       (1 + 2 r^2 != 0: -1/2 is not a square)
+//   u  = x1             if x1^3 + J x1^2 + x1 is a square
+//        -x1 - J        otherwise
+void mw_x25519_map(uint8_t out[MW_X25519_LEN], const uint8_t r[MW_X25519_LEN]) {
+    static const gf one = { 1 };
+    static const gf J = { 0x6D06, 0x0007 };            // 486662 = 0x76D06
+    gf u, t, x1, x2, gx, c;
+    uint8_t rb[32], cb[32];
+    memcpy(rb, r, 32);
+    rb[31] &= 0x7f;
+    unpack25519(u, rb);
+    S(t, u);
+    A(t, t, t);
+    A(t, t, one);                                      // t = 1 + 2 r^2
+    inv25519(t, t);
+    M(x1, J, t);
+    for (int i = 0; i < 16; ++i) x1[i] = -x1[i];       // x1 = -J / t
+    A(t, x1, J);
+    M(t, t, x1);
+    A(t, t, one);
+    M(gx, t, x1);                                      // gx = x1 (x1 (x1 + J) + 1)
+    // Legendre symbol: c = gx^((p-1)/2), (p-1)/2 = 2^254 - 10: every bit of
+    // 253..0 set except bits 3 and 0 (public exponent).
+    memcpy(c, gx, sizeof(gf));
+    for (int a = 252; a >= 0; --a) {
+        S(c, c);
+        if (a != 3 && a != 0) M(c, c, gx);
+    }
+    pack25519(cb, c);
+    uint8_t diff = (uint8_t)(cb[0] ^ 1);
+    for (int i = 1; i < 32; ++i) diff |= cb[i];
+    const int square = (int)(1 & ((diff - 1) >> 8));   // 1 when c == 1
+    for (int i = 0; i < 16; ++i) x2[i] = -x1[i] - J[i];
+    sel25519(x1, x2, 1 - square);                       // x1 := x2 when not a square
+    pack25519(out, x1);
+    mw_memzero(u, sizeof u); mw_memzero(t, sizeof t); mw_memzero(x1, sizeof x1);
+    mw_memzero(x2, sizeof x2); mw_memzero(gx, sizeof gx); mw_memzero(c, sizeof c);
+    mw_memzero(rb, sizeof rb); mw_memzero(cb, sizeof cb);
+}

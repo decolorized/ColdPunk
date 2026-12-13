@@ -32,8 +32,10 @@ int  shim_open(const char* name, const char* id, unsigned mtu, unsigned get_len)
 }
 void shim_frame(const uint8_t* f, size_t n) { cpb1_dev_on_frame(d, f, n, 2000); }
 size_t shim_next(uint8_t* out, size_t cap) { return cpb1_dev_next_frame(d, out, cap); }
-void shim_answer(int ok) { cpb1_dev_user_answer(d, ok != 0); }
-int  shim_sas(char* out) { cpb1_status_t st; cpb1_dev_status(d, &st); memcpy(out, st.sas, 8); return st.state; }
+// The code on the device screen (what the user reads and types on the PC).
+int  shim_code(char* out) { cpb1_status_t st; cpb1_dev_status(d, &st); memcpy(out, st.code, 8); return st.state; }
+int  shim_end_reason(void) { cpb1_status_t st; cpb1_dev_status(d, &st); return st.end_reason; }
+int  shim_confirmed(void) { cpb1_status_t st; cpb1_dev_status(d, &st); return st.confirmed; }
 int  shim_state(void) { cpb1_status_t st; cpb1_dev_status(d, &st); return st.state; }
 int  shim_drop(void) { return cpb1_dev_drop_wanted(d); }
 void shim_tick(unsigned ms) { cpb1_dev_tick(d, ms); }

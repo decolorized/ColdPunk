@@ -2,16 +2,24 @@
 sound link, tools/docs/audio_link.md.
 
 The PC is the initiator (§7.1): open the wallet on the device, choose
-"Обмен звуком" there (the device only listens), then connect here. The PC
-sends its first bursts quietly and raises the volume until the device
-answers (§8.4), both sides derive the session keys. 2026-12-13 (audio_link
-v4.4 §10.1, §10.4, same as Bluetooth): the device shows a 6-digit code and the
-user TYPES it here (3 tries; this program never shows its own code), then
-presses "Совпадает" on the device. Nothing is sealed before BOTH the device's
-CONFIRMED and the right code; a wrong code 3 times or "cancel" ends the
-session (ABORT 2, or a sealed CLOSE if the device had already confirmed). From then on every protocol-3 message (PING, INFO, PUT, GET,
-REQ, LOG ...) travels sealed (ChaCha20-Poly1305) inside CPA1 bursts, so
-Wallet / Exchange of mwlink.py work as over USB, only slower.
+"Обмен звуком" there (the device only listens and shows a 6-digit code).
+
+Handshake v2 (firmware 0.3.40+, audio_link.md v5.0 §10.2): the PC calls
+quietly and raises the volume until the device answers (§8.4), then the user
+TYPES the code from the device screen here. The DEVICE checks the code (PAKE):
+the code never goes over the sound in any form, nothing is pressed on the
+device. A wrong code: the PC sends ABORT 9, the device shows a NEW code, the
+user types again (3 tries; the device stops answering after 3 failures).
+
+The call starts with a v1 HELLO: firmware 0.3.40+ answers it with ABORT 3
+(no try spent) and the v2 handshake follows; firmware 0.3.38/0.3.39 goes on
+with handshake v1: the device shows the code after the key exchange, the user types it here (3 tries; compared here), then presses
+"Совпадает" on the device (a wrong code 3 times or "cancel": ABORT 2, or a
+sealed CLOSE if the device had already confirmed).
+
+From then on every protocol-3 message (PING, INFO, PUT, GET, REQ, LOG ...)
+travels sealed (ChaCha20-Poly1305) inside CPA1 bursts, so Wallet / Exchange
+of mwlink.py work as over USB, only slower.
 
 The modem, the protocol engine and the session are the reference code of
 tools/audio_link (cpa1_ref.py, cpa1_rx.py, cpa1_proto.py); this file only
@@ -51,7 +59,9 @@ CODE_TRIES = 3          # §10.4: typos allowed when the code is typed on the PC
 CLOSE_TURNS = 4         # turns spent delivering our ABORT / CLOSE before giving up
 ABORT_NAMES = {1: "commitment mismatch", 2: "the user said the code does not match",
                3: "protocol version", 4: "the screen was closed on the device",
-               5: "timeout", 6: "crypto / counter error", 7: "bad record or order"}
+               5: "timeout", 6: "crypto / counter error", 7: "bad record or order",
+               9: "wrong code"}
+WRONG_3 = "the code was typed wrong %d times - this may be a different device" % CODE_TRIES
 
 
 def _link_errors():
@@ -140,7 +150,8 @@ class AudioTransport:
 
     ask_code(try_no, tries, name) -> str typed from the DEVICE screen, or None =
                      cancel (worker thread; may block). Default: console input.
-    on_code(event, tries_left)  "ok" after a right code, "wrong" after a wrong one
+    on_code(event, tries_left)  "ok" (v2: the device checked the code), "ok_press" (v1: right,
+                     press "Совпадает" on the device), "wrong", "format" (not 6 digits)
     on_status(text)  short state lines (volume, profile, progress), optional
     max_volume_pct   upper limit of the PC speaker (§8.3), default 70 %
     io               SoundDeviceIO or a test stand-in (tests: SimAudioIO)
@@ -157,41 +168,142 @@ class AudioTransport:
         self._code = None            # None: not asked yet; "asking"; "ok"; or the failure text
         self.on_status = on_status
         self.io = io if io is not None else SoundDeviceIO(input, output)
+        self._max_level = max_level_dbfs(max_volume_pct or MAX_VOL_DEFAULT_PCT)
+        self._cv = threading.Condition()
+        self._thread = None
+        self.hs = 2
+        self.turns = 0
+        try:
+            self._open(handshake_s)
+        except LinkError:
+            self._close_io()
+            raise
+
+    def _open(self, handshake_s):
+        """First a v1 HELLO as a probe: firmware 0.3.38/0.3.39 goes on with the
+        v1 handshake in the same call; 0.3.40+ answers ABORT 3 at once (no try
+        spent, no message on the device) and then the code is typed and the
+        v2 handshake runs (§10.2)."""
+        LinkError, _, _ = _link_errors()
+        self.hs = 1
+        out = self._attempt(Session("pc", self._new_link(), name=b"mwlink", hs=1), handshake_s)
+        if out == "ok":
+            return                               # old firmware, v1 session confirmed
+        if out != "new":
+            raise LinkError("sound link: %s" % out)
+        self.hs = 2
+        level = self.ep.level                    # the device heard us at this level
+        wrong = 0
+        while True:
+            code = self._ask6(wrong)
+            if code is None:
+                self._status("sound: cancelled")
+                raise LinkError("sound link: cancelled")
+            self._status("sound: checking the code with the device...")
+            out = self._attempt(Session("pc", self._new_link(level), name=b"mwlink", code=code),
+                                handshake_s)
+            if out == "ok":
+                self._notify_code("ok", CODE_TRIES - wrong)
+                return
+            if out == "wrong":
+                wrong += 1
+                self._notify_code("wrong", CODE_TRIES - wrong)
+                if wrong >= CODE_TRIES:
+                    raise LinkError("sound link: " + WRONG_3)
+                level = self.ep.level
+                continue
+            raise LinkError("sound link: %s" % out)
+
+    def _new_link(self, level=None):
         self.ep = Endpoint("pc")
-        self.ep.max_level = max_level_dbfs(max_volume_pct or MAX_VOL_DEFAULT_PCT)
-        self.ep.session = Session("pc", self.ep.link_id, name=b"mwlink")
+        self.ep.max_level = self._max_level
+        if level is not None:
+            self.ep.level = level
+        return self.ep.link_id
+
+    def _ask6(self, try_no):
+        """v2: six digits from the device screen, BEFORE anything is sent."""
+        while True:
+            try:
+                got = self._ask(try_no, CODE_TRIES, "")
+            except Exception:
+                got = None
+            if got is None:
+                return None
+            code = "".join(ch for ch in got if ch.isdigit())
+            if len(code) == 6:
+                return code
+            self._notify_code("format", CODE_TRIES - try_no)
+
+    def _status(self, text):
+        if self.on_status:
+            try:
+                self.on_status(text)
+            except Exception:
+                pass
+
+    def _attempt(self, session, handshake_s):
+        """One session with the device: "ok", "new" (v1 probe answered with
+        ABORT 3: firmware 0.3.40+), "wrong" (v2: the code did not fit) or the
+        failure text."""
+        self.ep.session = session
         self.ep._flush_session()
         self._outq = deque()
         self._inq = deque()
-        self._cv = threading.Condition()
         self._stop = False
         self._awaiting = 0           # messages sent, answers not yet back
         self._error = None
         self._last_prog = None
-        self.turns = 0
+        self._closing = False
+        self._close_turns = 0
+        self._close_sealed = False
+        self._code = "ok" if session.hs == 2 else None   # v1: None, "asking", "ok" or the failure
         self._thread = threading.Thread(target=self._run, name="cpa1", daemon=True)
         self._thread.start()
-        # The transport is usable once the user confirmed the code.
         deadline = self.io.now() + handshake_s
         with self._cv:
             while True:
                 st = self.ep.session.state
                 if st == "confirmed" and self._code == "ok":
-                    break
-                if self._code not in (None, "asking", "ok"):
+                    return "ok"
+                if session.hs == 1 and st == "aborted" and session.abort_reason == 3 and \
+                        self._code is None:
+                    self._finish_attempt()
+                    return "new"
+                if session.hs == 1 and self._code not in (None, "asking", "ok"):
                     why = self._code
                     self._end_handshake()
-                    raise LinkError("sound link: %s" % why)
+                    return why
+                if st in ("aborted", "closed") and session.hs == 2:
+                    r = session.abort_reason
+                    if session.wrong_code or r == 9:
+                        self._finish_attempt()     # the ABORT 9 goes out first
+                        return "wrong"
                 if self._error or st in ("aborted", "closed"):
                     why = self._error or ABORT_NAMES.get(self.ep.session.abort_reason,
                                                          "session %s" % st)
-                    self._shutdown()
-                    raise LinkError("sound link: %s" % why)
+                    self._finish_attempt()
+                    return why
                 if self.io.now() > deadline:
-                    self._shutdown()
-                    raise LinkError("sound link: no answer from the device (is 'Обмен звуком' "
-                                    "open on it, the volume up, the device next to the PC?)")
+                    self._finish_attempt()
+                    return ("no answer from the device (is 'Обмен звуком' open on it, the "
+                            "volume up, the device next to the PC?)")
                 self._cv.wait(0.2)
+
+    def _finish_attempt(self):
+        """Called under _cv: let the loop deliver what is queued (ABORT 9) and stop it."""
+        t_end = time.monotonic() + MAX_BURST_S * 2
+        while self._thread.is_alive() and time.monotonic() < t_end:
+            self._cv.wait(0.1)
+        self._stop = True
+        self._cv.notify_all()
+        th = self._thread
+        self._cv.release()
+        try:
+            if th is not threading.current_thread():
+                th.join(timeout=MAX_BURST_S + 5)
+        finally:
+            self._cv.acquire()
 
     # ---- code typed on the PC (§10.4)
     def _start_code_entry(self):
@@ -217,13 +329,12 @@ class AudioTransport:
             digits = "".join(ch for ch in got if ch.isdigit()).encode()
             if hmac.compare_digest(digits, sas):
                 result = "ok"
-                self._notify_code("ok", CODE_TRIES - wrong)
+                self._notify_code("ok_press", CODE_TRIES - wrong)
                 break
             wrong += 1
             self._notify_code("wrong", CODE_TRIES - wrong)
         if result is None:
-            result = ("the code was typed wrong %d times - this may be a different device"
-                      % CODE_TRIES)
+            result = WRONG_3
         with self._cv:
             if self._code == "asking":
                 self._code = result
@@ -251,9 +362,13 @@ class AudioTransport:
         t_end = time.monotonic() + 30.0
         while self._thread.is_alive() and time.monotonic() < t_end and not self._error:
             self._cv.wait(0.1)
+        self._stop = True
+        self._cv.notify_all()
+        th = self._thread
         self._cv.release()
         try:
-            self._shutdown()
+            if th is not threading.current_thread():
+                th.join(timeout=MAX_BURST_S + 5)
         finally:
             self._cv.acquire()
 
@@ -307,8 +422,11 @@ class AudioTransport:
         with self._cv:
             self._stop = True
             self._cv.notify_all()
-        if threading.current_thread() is not self._thread:
+        if self._thread is not None and threading.current_thread() is not self._thread:
             self._thread.join(timeout=MAX_BURST_S + 5)
+        self._close_io()
+
+    def _close_io(self):
         try:
             self.io.close()
         except Exception:
@@ -351,6 +469,11 @@ class AudioTransport:
                             self._cv.notify_all()
                         return
                 st = self.ep.session.state
+                s = self.ep.session
+                if st == "aborted" and s.wrong_code and self.ep.tx.has_data() and \
+                        self._close_turns < CLOSE_TURNS:
+                    self._close_turns += 1      # v2: carry ABORT 9 so the device shows a new code
+                    continue
                 if st in ("aborted", "closed"):
                     with self._cv:
                         self._error = ABORT_NAMES.get(self.ep.session.abort_reason,

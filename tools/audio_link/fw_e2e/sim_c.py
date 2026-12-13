@@ -9,14 +9,15 @@ L = ctypes.CDLL(os.path.join(HERE, 'libdev.so'))
 HF = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t)
 L.dev_build.restype = ctypes.c_size_t; L.dev_max.restype = ctypes.c_size_t; L.status_size.restype = ctypes.c_size_t
 class St(ctypes.Structure):
-    _fields_ = [("state", ctypes.c_int), ("abort_reason", ctypes.c_uint8), ("sas", ctypes.c_char * 8), ("peer_name", ctypes.c_char * 33),
+    _fields_ = [("state", ctypes.c_int), ("abort_reason", ctypes.c_uint8), ("code", ctypes.c_char * 8),
+                ("fails", ctypes.c_uint8), ("locked", ctypes.c_bool), ("peer_name", ctypes.c_char * 33),
                 ("new_link", ctypes.c_bool), ("prof_tx", ctypes.c_uint8), ("prof_rx", ctypes.c_uint8), ("ctrl_tx", ctypes.c_uint8),
                 ("level_dbfs", ctypes.c_float), ("snr_db", ctypes.c_float), ("bursts_rx", ctypes.c_uint32),
                 ("rx_prog", ctypes.c_bool), ("rx_done", ctypes.c_uint32), ("rx_total", ctypes.c_uint32),
                 ("tx_prog", ctypes.c_bool), ("tx_done", ctypes.c_uint32), ("tx_total", ctypes.c_uint32), ("acks_bad_tag", ctypes.c_uint32)]
 assert ctypes.sizeof(St) == L.status_size(), (ctypes.sizeof(St), L.status_size())
 
-def run(name, chan_pd, chan_dp, ops, limit_s=600, user_delay=2, switch=None, verbose=False):
+def run(name, chan_pd, chan_dp, ops, limit_s=600, switch=None, verbose=False, wrong_code=None):
     dapp = DeviceApp()
     pending_logs = []
     def handle(m, n, o, cap):
@@ -26,8 +27,10 @@ def run(name, chan_pd, chan_dp, ops, limit_s=600, user_delay=2, switch=None, ver
     cb = HF(handle)
     assert L.dev_create(cb, 70)
     out = (ctypes.c_int16 * L.dev_max())()
-    pc = Endpoint("pc", rng=np.random.default_rng(1)); pc.session = Session("pc", pc.link_id); pc._flush_session()
-    app = PCApp(ops); t = 0.0; st = St(); user_wait = None
+    st = St(); L.dev_status(ctypes.byref(st))
+    code = (wrong_code or st.code.decode())                 # the user types the code from the device screen
+    pc = Endpoint("pc", rng=np.random.default_rng(1)); pc.session = Session("pc", pc.link_id, code=code); pc._flush_session()
+    app = PCApp(ops); t = 0.0
     stats = dict(bursts=0, timeouts=0); hist = []; prog = []
     while t < limit_s and not app.done():
         if switch and len(app.ops) <= switch[0]:
@@ -45,10 +48,6 @@ def run(name, chan_pd, chan_dp, ops, limit_s=600, user_delay=2, switch=None, ver
                               ctypes.byref(snr), ctypes.byref(hok), ctypes.byref(nok), ctypes.byref(nbad)) == 1
         ok = False
         if heard:
-            L.dev_status(ctypes.byref(st))
-            if st.state == 2:
-                user_wait = (user_wait or 0) + 1
-                if user_wait >= user_delay: L.dev_answer(1 if st.sas.decode() == pc.session.sas else 0); user_wait = None
             for lg in dapp.tick(): pass
             L.dev_set_busy(1 if dapp.state == 3 else 0)
             n = L.dev_build(out, ctypes.c_size_t(len(out)))
@@ -73,7 +72,8 @@ def run(name, chan_pd, chan_dp, ops, limit_s=600, user_delay=2, switch=None, ver
     L.dev_status(ctypes.byref(st))
     return dict(name=name, ok=app.done(), time_s=round(t, 1), stats=stats, results=app.results.get("done"), errors=app.results.get("errors"),
                 files={k: len(v) for k, v in app.results.items() if k.startswith("file")}, pc_bad_tag=pc.stats["acks_bad_tag"],
-                dev_bad_tag=st.acks_bad_tag, sas_pc=pc.session.sas, prof_max_dev=max(h["dev_prof"] for h in hist),
+                dev_bad_tag=st.acks_bad_tag, pc_state=pc.session.state, pc_abort=pc.session.abort_reason,
+                dev_state=st.state, dev_abort=st.abort_reason, dev_fails=st.fails, prof_max_dev=max(h["dev_prof"] for h in hist),
                 prof_max_pc=max(h["pc_prof"] for h in hist), prog=prog, hist=hist, file3=app.results.get("file3"), file4=app.results.get("file4"))
 
 if __name__ == "__main__":
@@ -81,7 +81,8 @@ if __name__ == "__main__":
     for n in names:
         a, b = scenarios(11)[n]
         t0 = time.time()
-        r = run(n, a, b, OPS, verbose="-v" in sys.argv)
+        wrong = "000000" if "-wrong" in sys.argv else None
+        r = run(n, a, b, OPS, verbose="-v" in sys.argv, wrong_code=wrong)
         r.pop("hist"); prog = r.pop("prog"); r.pop("file3"); r.pop("file4")
         r["cpu_s"] = round(time.time() - t0)
         print(json.dumps(r, default=str), flush=True)

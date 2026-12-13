@@ -1,9 +1,12 @@
 # ColdPunk: клиент обмена по Bluetooth LE (CPB1) — спецификация программы на ПК
 
-Версия документа 1.1 (2026-12-12). Для протокола CPB1 v1 (`ble_link.md` v1.2). В 1.1 по ревью: код **вводится** на ПК (§7), кредиты считаются по кадрам (§6).
-Статус: **проект; прошивки с BLE ещё нет**. Эталонный клиент на Python
-(приложение A) проверен против модели устройства, написанной по
-`ble_link.md`. С живым радио не проверялся.
+Версия документа 2.0 (2026-12-13). Для протокола CPB1, рукопожатие версии 2
+(`ble_link.md` v2.0, прошивка 0.3.40) и версии 1 (прошивка 0.3.39). В 2.0
+(решение владельца 2026-12-13): **код проверяет устройство** (PAKE), ПК
+спрашивает код до HELLO, кнопки «Совпадает» на устройстве больше нет (§7).
+Статус: эталонный клиент на Python (приложение A) проверен против модели
+устройства на Python и против кода прошивки на C (`tools/ble_link/fw_e2e`).
+С живым радио версия 2 не проверялась.
 
 Этот файл — задание для проекта программы на ПК (и, позже, телефона). Здесь
 описано, **как построить клиента**: модули, автомат состояний, поиск,
@@ -47,9 +50,10 @@
 1. находит в эфире устройства `ColdPunk …` и показывает список; пользователь
    выбирает имя, которое видно на экране устройства;
 2. подключается **без сопряжения** (никаких окон Bluetooth в ОС);
-3. просит **ввести** 6-значный код с экрана устройства и сама проверяет
-   его; когда код верный, пользователь нажимает «Совпадает» **на
-   устройстве**. Свой код программа заранее не показывает;
+3. просит **ввести** 6-значный код с экрана устройства. Код проверяет
+   **устройство** (и одновременно программа убеждается, что ответило то
+   самое устройство): по радио код не передаётся ни в каком виде, на
+   устройстве ничего нажимать не нужно (§7);
 4. дальше работает как USB-фронтенд: отправляет файлы Feather (выходы,
    неподписанные транзакции), забирает результаты (key images, подписанные
    транзакции), по запросу получает адрес, открытые ключи и данные для
@@ -67,8 +71,9 @@ view key, и то лишь если пользователь сам попрос
 - сопрягать устройство, просить «добавить устройство Bluetooth» в
   настройках ОС, хранить ключи Bluetooth;
 - опознавать устройство по Bluetooth-адресу (адрес меняется каждый раз);
-- слать команды, пока нет и CONFIRMED, и верно введённого кода;
-- показывать свой код до верного ввода (его можно было бы переписать с экрана ПК, не глядя на устройство);
+- слать команды до открытого CONFIRMED;
+- слать CONFIRM, если метка устройства `tag_dev` не сошлась (§7);
+- запоминать, показывать или писать в журнал введённый код;
 - писать в журналы ключи сессии, view key и содержимое файлов;
 - держать соединение открытым без надобности (устройство пока подключено
   не видно никому, но и его радио всё это время включено).
@@ -84,7 +89,7 @@ view key, и то лишь если пользователь сам попрос
  UI (экраны §11)
   └ Контроллер обмена: автомат §3, очередь задач Feather, переподключение
       ├ Клиент протокола 3: PING/INFO/STATUS/PUT/GET/CLEAR/REQ, LOG       §9
-      │   └ Сессия CPB1: HELLO → HELLO_R → REVEAL → код → CONFIRMED, SEALED §7
+      │   └ Сессия CPB1: код → HELLO → HELLO_R → CONFIRM → CONFIRMED, SEALED §7
       │       └ Поток записей: заголовок 5 байт, сборка, прогресс           §6, §10
       │           └ Кадры: DATA(seq) / CREDIT / CLOSE, кредиты              §6
       │               └ Радио (адаптер ОС): поиск, соединение, RX/TX, MTU  §4, §5
@@ -119,8 +124,8 @@ view key, и то лишь если пользователь сам попрос
 | `IDLE` | ничего, радио ПК не занято | кнопка «Найти устройство» |
 | `SCANNING` | активный поиск, список обновляется | список имён, подсказка §11 |
 | `CONNECTING` | соединение, сервис, INFO, подписка TX, CREDIT | «Подключение к ColdPunk 1A2B-3C4D…» |
-| `HELLO` | отправлен HELLO, ждём HELLO_R | то же |
-| `CODE` | отправлен REVEAL; ждём ввод кода **и** CONFIRMED (в любом порядке) | поле ввода «Введите код с экрана устройства», после верного ввода — «Код верный. Нажмите „Совпадает“ на устройстве» |
+| `CODE` | соединение есть, на устройстве новый код; ждём ввода (ничего не отправлено, кроме CREDIT) | поле ввода «Введите код с экрана устройства» |
+| `HELLO` | отправлен HELLO, ждём HELLO_R, проверяем `tag_dev`, шлём CONFIRM, ждём CONFIRMED | «Проверка кода…» |
 | `READY` | сессия подтверждена, можно слать команды | «Подключено: ColdPunk 1A2B-3C4D», действия |
 | `BUSY` | идёт запрос протокола 3 (PUT, GET, ожидание кнопки на устройстве) | прогресс или «Подтвердите на устройстве» |
 | `CLOSING` | SEALED{CLOSE}, затем разрыв | «Отключение…» |
@@ -129,15 +134,17 @@ view key, и то лишь если пользователь сам попрос
 ### 3.2 Переходы
 
 ```
-IDLE ─[Найти]→ SCANNING ─[выбрано имя]→ CONNECTING ─[INFO ок, TX подписан]→ HELLO
-HELLO ─[HELLO_R, имя совпало]→ CODE ─[код введён верно И CONFIRMED открыт, ID совпал]→ READY
+IDLE ─[Найти]→ SCANNING ─[выбрано имя]→ CONNECTING ─[INFO ок (версия 2), TX подписан]→ CODE
+CODE ─[введено 6 цифр]→ HELLO ─[имя совпало, tag_dev верный, CONFIRMED открыт, ID совпал]→ READY
+HELLO ─[tag_dev неверный / ABORT(9)]→ разрыв → CONNECTING (тот же выбор, новый код, попытка 2 из 3)
 READY ─[действие]→ BUSY ─[ответ]→ READY
 READY/BUSY ─[Отключить]→ CLOSING → IDLE
 любое ─[ошибка §8 / обрыв]→ LOST ─[Переподключиться]→ SCANNING (с тем же именем)
 ```
 
-Одна сессия CPB1 живёт ровно одно соединение (Л§8.4). После любого разрыва
-нужно новое соединение, новый HELLO и **новый код**.
+Одна сессия CPB1 живёт ровно одно соединение (Л§8.4). Устройство придумывает
+**новый код на каждое соединение**: после любого разрыва (неверный код,
+обрыв, отмена) нужно новое соединение, новый HELLO и новый код с экрана.
 
 ### 3.3 Таймауты программы
 
@@ -145,15 +152,17 @@ READY/BUSY ─[Отключить]→ CLOSING → IDLE
 | :--- | ---: | :--- | :--- |
 | `T_SCAN` | 10 с | начало поиска — первое устройство | подсказка «Откройте на устройстве…» (поиск продолжается до 60 с) |
 | `T_CONNECT` | 15 с | выбор — TX подписан | `LOST`: «Не удалось подключиться» |
+| `T_CODE` | 115 с | TX подписан — введено 6 цифр (устройство ждёт HELLO 120 с от соединения, Л§11.3) | ABORT(5), `LOST`: «Код не введён вовремя» |
 | `T_HELLO_R` | 10 с | HELLO отправлен — HELLO_R | `LOST`: «Устройство не отвечает» |
-| `T_CODE` | 125 с | REVEAL — верный ввод и CONFIRMED (устройство ждёт 120 с, Л§11.3) | ABORT(5), `LOST`: «Код не подтверждён вовремя» |
+| `T_CONFIRMED` | 10 с | CONFIRM отправлен — CONFIRMED (устройство ждёт CONFIRM 10 с) | `LOST`: «Устройство не отвечает» |
 | `T_REPLY` | 30 с | запрос — ответ (без учёта ожидания кнопки, см. §9.2) | `LOST`: «Устройство не отвечает» |
 | `T_POLL_BUSY` | 1 с | период STATUS, пока устройство занято / ждёт кнопку | — |
 | `T_POLL_IDLE` | 5 с | период STATUS в простое | — |
 | `T_IDLE_CLOSE` | 9 мин | без действий пользователя в `READY` | закрыть сессию сам (устройство закроет через 10 мин, Л§11.3) |
 
-Устройство само рвёт соединение без полного HELLO за 10 с (Л§5.2): HELLO
-надо отправить сразу после подписки на TX.
+Устройство само рвёт соединение без полного HELLO за 120 с (`T_CODE`,
+Л§5.2), поэтому код надо спрашивать сразу после подписки на TX. В версии 1
+(0.3.39) было 10 с, и HELLO уходил сразу, до ввода кода (§7.3).
 
 ---
 
@@ -218,13 +227,13 @@ Bluetooth на ПК выключен или адаптера нет — сказ
 1. остановить поиск (на многих ОС соединение во время поиска хуже);
 2. подключиться **без сопряжения**;
 3. найти сервис `ac44b99c-…-edd8` **без кэша ОС**;
-4. прочитать INFO (`…eddb`): первые 4 байта `CPB1`, версия транспорта
-   `1` (Л§5.3); иначе «Нужна новая версия программы» или «Это не
+4. прочитать INFO (`…eddb`): первые 4 байта `CPB1`, версия рукопожатия
+   `2` или `1` (Л§5.3, §7); иначе «Нужна новая версия программы» или «Это не
    ColdPunk»;
 5. включить уведомления TX (`…edda`);
 6. узнать MTU (если ОС не говорит — считать 23 и уметь уменьшать длину
    кадра, §6.4);
-7. сразу отправить CREDIT и HELLO (§6, §7).
+7. сразу отправить CREDIT и спросить код, затем HELLO (§6, §7; версия 1 — HELLO сразу).
 
 Если на любом шаге ОС предлагает сопряжение или PIN, откажитесь и
 покажите «Устройство не требует сопряжения. Если Windows предлагает
@@ -454,41 +463,86 @@ room = mtu − 6                                   # 3 ATT + 3 заголово�
 
 ## 7. Сессия и код
 
-Криптография — Л§8. Порядок для клиента:
+Криптография — Л§8. Версию рукопожатия программа берёт из INFO (байт 4,
+Л§5.3): **2** — прошивка 0.3.40 и новее (§7.1), **1** — 0.3.39 (§7.3).
+Другая — «Обновите программу».
 
-1. **HELLO**. Случайные `sk_pc` (32), `nonce_pc` (16), `link_id` (u32, не 0)
-   из криптостойкого ГСЧ ОС; `commit = SHA256("cpb1 commit" ‖ pk_pc ‖
-   nonce_pc)`. Имя программы — до 32 байт UTF-8, например `mwpc 1.2`
-   (оно будет на экране устройства).
-2. **HELLO_R** (ждать `T_HELLO_R`). ABORT вместо него → §8. Проверить:
-   версия 1, длина тела = 52 + `n`, имя = выбранное **точно**. Не совпало —
-   ABORT(8), разрыв, «Ответило другое устройство».
-3. **REVEAL** = `pk_pc ‖ nonce_pc`. Сразу посчитать `shared`; если нули —
-   ABORT(6). `th` по трём телам целиком, ключи `k_pd`, `k_dp`, код.
-   `sk_pc` и `shared` после этого затереть.
-4. **Ввод кода** (Л§8.1, §8.4). Свой код НЕ показывать. Поле на 6 цифр
-   (пробелы и прочее игнорировать), текст «Введите код с экрана
-   устройства». Сравнение со своим SAS — за постоянное время
-   (`hmac.compare_digest`, `CryptographicOperations.FixedTimeEquals`).
-   - Верно → «Код верный. Нажмите „Совпадает“ на устройстве» (теперь свой
-     код можно показать рядом для спокойствия).
-   - Неверно → «Код не совпал — проверьте цифры», ещё попытка; 3 неверных
-     подряд → ABORT(2), разрыв, «Код не совпал. Рядом может быть чужое
-     устройство».
-   - «Отмена» → ABORT(2), разрыв.
-   Зачем: если код только показывать, а подтверждать на устройстве, ПК не
-   защищён от поддельного устройства (оно рекламирует то же имя, проходит
-   рукопожатие и шлёт свой CONFIRMED). Код с настоящего экрана у подделки
-   не совпадёт.
-5. **CONFIRMED** (ждать `T_CODE`, параллельно с вводом). ABORT(2) → «На
-   устройстве нажали „Не совпадает“», ввод закрыть. ABORT(1) → ошибка
-   программы (commit). SEALED: открыть ключом `k_dp`, `ctr` = 0; первый байт
-   `0x01`, затем длина ID `k` (0…16) и ID. Ошибка тега — разрыв, «Сбой
-   проверки». В имени был ID → он ДОЛЖЕН совпасть с ID из CONFIRMED; не
-   совпал — разрыв. CONFIRMED, пришедший раньше верного ввода, держать: в
-   `READY` переходить только когда есть **оба**.
-6. **READY** (оба условия). Код убрать с экрана, показать «Подключено: ColdPunk
-   1A2B-3C4D» (ID из CONFIRMED; в режиме «без ID» — тоже он).
+### 7.1 Версия 2: код проверяет устройство
+
+1. **Код.** Сразу после подписки на TX и CREDIT (§6.3) — поле «Введите код
+   с экрана устройства». Устройство уже показывает новый код. Ввод:
+   цифры, пробелы и прочее отбросить; не 6 цифр — спросить снова (попытка
+   не тратится, на устройство ничего не уходит). «Отмена» — ABORT(2),
+   разрыв. Не введено за `T_CODE` — ABORT(5), разрыв.
+2. **HELLO**. Случайные `link_id` (u32, не 0), `nonce_pc` (16), `y_pc` (32)
+   из криптостойкого ГСЧ ОС. `sid = link_id ‖ nonce_pc`, `ci = "cpb2 " ‖
+   выбранное имя`, `g = генератор(код, ci, sid)`, `Y_pc = X25519(y_pc, g)`
+   (Л§8.3). Код и `g` сразу затереть. Тело: `2 | 0 | link_id | nonce_pc |
+   Y_pc | m | имя программы` (имя до 32 байт UTF-8, например `mwpc 1.2`;
+   оно будет на экране устройства).
+3. **HELLO_R** (ждать `T_HELLO_R`). ABORT вместо него → §8 (ABORT(3) —
+   устройство не понимает эту версию). Проверить: версия 2, флаги 0,
+   протокол команд 3, длина = 68 + `n`, имя = выбранное **точно**. Не
+   совпало — ABORT(8), разрыв, «Ответило другое устройство».
+4. **Ключи.** `K = X25519(y_pc, Y_dev)`; `Y_dev` или `K` из нулей — ABORT(6).
+   `ISK`, `th`, `k_pd`, `k_dp`, `tag_dev`, `tag_pc` (Л§8.3). `y_pc`, `K`,
+   `ISK` затереть.
+5. **Проверка устройства.** Сравнить свой `tag_dev` с полученным за
+   постоянное время (`hmac.compare_digest`,
+   `CryptographicOperations.FixedTimeEquals`). Не сошлось — код введён
+   неверно **или** ответило не то устройство: ABORT(9), разрыв, ключи
+   затереть, **CONFIRM не слать**, текст «Код неверный. На устройстве будет
+   новый код» (§7.2: попытка 2 из 3).
+6. **CONFIRM** = `tag_pc` (запись 0x03). Ждать `T_CONFIRMED`:
+   - ABORT(9) — устройство не приняло код (так бывает только если ПК ошибся
+     в расчёте; показать как «Код неверный»);
+   - другой ABORT — §8;
+   - SEALED: открыть ключом `k_dp`, `ctr` = 0; первый байт `0x01`, затем
+     длина ID `k` (0…16) и ID. Ошибка тега — разрыв, «Сбой проверки». В имени
+     был ID → он ДОЛЖЕН совпасть с ID из CONFIRMED; не совпал — разрыв.
+7. **READY.** «Подключено: ColdPunk 1A2B-3C4D» (ID из CONFIRMED; в режиме
+   «без ID» — тоже он).
+
+### 7.2 Неверный код и повтор
+
+Каждая попытка — **новое соединение и новый код** на устройстве (старый
+код после разрыва недействителен). Рекомендуемый порядок в программе:
+
+- после неверного кода сразу переподключиться к тому же имени (в режиме
+  «без ID» имя не меняется, пока экран устройства открыт) и спросить код
+  снова: «Код неверный. Введите новый код с экрана устройства (попытка 2 из
+  3)»;
+- всего 3 попытки, как `N_FAIL` устройства (после 3 неудач подряд
+  устройство перестаёт быть видимым до «Показаться ещё», Л§11.3); после
+  третьей — «Код трижды неверный. Рядом может быть чужое устройство.
+  Проверьте имя и подключитесь заново»;
+- при каждой попытке поле ввода пустое: прежний код не подставлять.
+
+Почему так надёжно: код не уходит в эфир, по записанному рукопожатию его
+не перебрать; поддельное устройство (то же имя) кода с настоящего экрана не
+знает — его `tag_dev` не сойдётся на шаге 5; посредник получает одну
+догадку из миллиона на соединение, а после трёх неудач устройство
+замолкает.
+
+### 7.3 Версия 1 (прошивка 0.3.39)
+
+Совместимость со старой прошивкой (ДОЛЖНА поддерживаться, пока такие
+устройства есть):
+
+1. HELLO сразу после подписки: `1 | 0 | link_id | commit | m | имя`, где
+   `commit = SHA256("cpb1 commit" ‖ pk_pc ‖ nonce_pc)`.
+2. HELLO_R: версия 1, длина 52 + `n`, имя = выбранное (иначе ABORT(8)).
+3. REVEAL = `pk_pc ‖ nonce_pc`; `shared` (нули — ABORT(6)), `th`, `k_pd`,
+   `k_dp`, SAS (Л§8.7).
+4. Ввод кода: свой SAS не показывать; сравнение за постоянное время;
+   неверно — «Код не совпал — проверьте цифры», ещё попытка; 3 неверных
+   подряд — ABORT(2), разрыв. Верно — «Код верный. Нажмите „Совпадает“ на
+   устройстве».
+5. CONFIRMED (ждать 125 с параллельно с вводом): ABORT(2) — «На устройстве
+   нажали „Не совпадает“»; ABORT(1) — ошибка программы. CONFIRMED, пришедший
+   раньше верного ввода, держать: `READY` — только когда есть **оба**.
+
+### 7.4 SEALED и закрытие
 
 SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), чужой — тоже с
 0 (CONFIRMED — 0, дальше 1, 2, …). Ровно следующий, иначе разрыв.
@@ -509,9 +563,11 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 | Не подключилось | `T_CONNECT`, ошибка ОС | «Не удалось подключиться. Подойдите ближе или нажмите на устройстве „Показаться ещё“» | `LOST` |
 | Не ColdPunk / старая версия | INFO | «Это не ColdPunk» / «Обновите программу: устройство использует более новую версию обмена» | разрыв |
 | Ответило другое устройство | имя в HELLO_R ≠ выбранного, ID в CONFIRMED ≠ ID в имени | «Ответило другое устройство. Выберите имя с экрана устройства ещё раз» | ABORT(8) / разрыв, назад к списку |
-| Код не подтверждён | `T_CODE` | «Код не подтверждён вовремя» | ABORT(5), разрыв, «Переподключиться» |
-| Код введён неверно 3 раза | §7 п. 4 | «Код не совпал. Рядом может быть чужое устройство. Подключитесь заново и введите код с экрана своего устройства» | ABORT(2), разрыв |
-| «Не совпадает» на устройстве | ABORT(2) | «На устройстве нажали „Не совпадает“. Если коды действительно разные — рядом может быть чужое устройство. Подключитесь заново и сверьте код» | разрыв |
+| Код не введён | `T_CODE` | «Код не введён вовремя» | ABORT(5), разрыв, «Переподключиться» |
+| Код неверный | `tag_dev` не сошёлся (§7.1 п. 5) или ABORT(9) от устройства | «Код неверный. Введите новый код с экрана устройства (попытка N из 3)» | ABORT(9), разрыв, новое соединение (§7.2) |
+| Код неверный 3 раза | §7.2 | «Код трижды неверный. Рядом может быть чужое устройство. Проверьте имя и подключитесь заново» | разрыв, назад к списку |
+| Устройство не понимает версию | ABORT(3) на HELLO | «Версии программы и устройства не совпадают. Обновите программу или прошивку» | разрыв |
+| (версия 1) «Не совпадает» на устройстве | ABORT(2) | «На устройстве нажали „Не совпадает“. Если коды действительно разные — рядом может быть чужое устройство» | разрыв |
 | Устройство закрыло экран / заблокировано | ABORT(4), CLOSE(4) | «Устройство закрыло обмен (выключен Bluetooth, экран закрыт или устройство заблокировано)» | `LOST` |
 | Таймаут на устройстве | ABORT(5) / CLOSE(5) | «Устройство закрыло обмен по таймауту» | `LOST` |
 | Сбой проверки | тег AEAD, `ctr`, CRC протокола 3, незашифрованная запись после CONFIRMED | «Сбой проверки: помеха или попытка подмены. Подключитесь заново» | разрыв |
@@ -580,7 +636,7 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
   устройства сам возобновляет рекламу на 2 минуты): одна автоматическая
   попытка переподключиться к тому же имени (в режиме «без ID» — то же имя
   до закрытия экрана), с текстом «Связь прервалась. Введите новый код с
-  экрана устройства». Код новый, его снова надо ввести и подтвердить.
+  экрана устройства». Код новый, его снова надо ввести.
 - После подключения: STATUS; если в outbox есть результат — GET, сохранить,
   CLEAR; если PUT не дошёл (нет ни результата, ни «занято»), предложить
   отправить файл ещё раз.
@@ -621,9 +677,11 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 2. **Подключение**: «Подключение к ColdPunk 1A2B-3C4D…», кнопка «Отмена».
 3. **Код**: поле ввода на 6 цифр, крупно (как 2 группы по 3); «Введите код
    с экрана устройства»; имя устройства и имя этой программы (так же оно
-   видно на устройстве); обратный отсчёт до `T_CODE`; кнопка «Отмена».
-   Своего кода на экране нет до верного ввода. После верного ввода — галочка
-   и «Код верный. Нажмите „Совпадает“ на устройстве».
+   видно на устройстве); обратный отсчёт до `T_CODE`; номер попытки
+   («попытка 2 из 3») после неверного кода; кнопка «Отмена». После ввода —
+   «Проверка кода…», затем сразу экран 4 (на устройстве ничего нажимать не
+   нужно). Версия 1: после верного ввода — «Код верный. Нажмите
+   „Совпадает“ на устройстве».
 4. **Подключено**: «ColdPunk 1A2B-3C4D · кошелёк borya · mainnet»; действия
    (Отправить файл, Забрать результат, Адрес, Открытые ключи, View-only);
    строка состояния (LOG, «Подтвердите на устройстве»); прогресс; кнопка
@@ -643,9 +701,13 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 | conn.wait | Подключение к {name}… |
 | code.title | Код подключения |
 | code.text | Введите код с экрана устройства. |
-| code.ok | Код верный. Нажмите «Совпадает» на устройстве. |
-| code.wrong | Код не совпал — проверьте цифры. |
-| err.code | Код не совпал. Рядом может быть чужое устройство. Подключитесь заново и введите код с экрана своего устройства. |
+| code.check | Проверка кода… |
+| code.wrong | Код неверный. Введите новый код с экрана устройства (попытка {n} из 3). |
+| code.format | Нужно 6 цифр. |
+| err.code | Код трижды неверный. Рядом может быть чужое устройство. Проверьте имя и подключитесь заново. |
+| err.version | Версии программы и устройства не совпадают. Обновите программу или прошивку. |
+| v1.code.ok | Код верный. Нажмите «Совпадает» на устройстве. |
+| v1.code.wrong | Код не совпал — проверьте цифры. |
 | ready.title | Подключено: {name} |
 | busy.confirm | Подтвердите на устройстве |
 | prog.out | Передача: {x} из {y} ({p} %) |
@@ -653,7 +715,7 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 | lost.title | Связь прервалась |
 | lost.reconnect | Связь прервалась. Введите новый код с экрана устройства. |
 | err.other_device | Ответило другое устройство. Выберите имя с экрана устройства ещё раз. |
-| err.rejected | На устройстве нажали «Не совпадает». Если коды действительно разные — рядом может быть чужое устройство. Подключитесь заново и сверьте код. |
+| v1.err.rejected | На устройстве нажали «Не совпадает». Если коды действительно разные — рядом может быть чужое устройство. |
 | err.check | Сбой проверки: помеха или попытка подмены. Подключитесь заново. |
 | err.closed | Устройство закрыло обмен (Bluetooth выключен, экран закрыт или устройство заблокировано). |
 | pair.no | Устройство не требует сопряжения. Если система предлагает «Добавить устройство», отмените. |
@@ -669,9 +731,13 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 | conn.wait | Connecting to {name}… |
 | code.title | Pairing code |
 | code.text | Type the code shown on the device screen. |
-| code.ok | Code is correct. Press "Match" on the device. |
-| code.wrong | Wrong code — check the digits. |
-| err.code | Wrong code. A foreign device may be nearby. Reconnect and type the code from your own device. |
+| code.check | Checking the code… |
+| code.wrong | Wrong code. Type the new code from the device screen (try {n} of 3). |
+| code.format | 6 digits are needed. |
+| err.code | Wrong code three times. A foreign device may be nearby. Check the name and reconnect. |
+| err.version | The program and the device use different versions. Update the program or the firmware. |
+| v1.code.ok | Code is correct. Press "Match" on the device. |
+| v1.code.wrong | Wrong code — check the digits. |
 | ready.title | Connected: {name} |
 | busy.confirm | Confirm on the device |
 | prog.out | Sending: {x} of {y} ({p} %) |
@@ -679,7 +745,7 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 | lost.title | Connection lost |
 | lost.reconnect | Connection lost. Type the new code from the device screen. |
 | err.other_device | A different device answered. Pick the name from the device screen again. |
-| err.rejected | "No match" was pressed on the device. If the codes really differ, a foreign device may be nearby. Reconnect and compare the code. |
+| v1.err.rejected | "No match" was pressed on the device. If the codes really differ, a foreign device may be nearby. |
 | err.check | Check failed: interference or a tampering attempt. Reconnect. |
 | err.closed | The device closed the exchange (Bluetooth off, screen closed or device locked). |
 | pair.no | The device needs no pairing. If the system offers to "Add a device", cancel it. |
@@ -693,13 +759,17 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 
 ДОЛЖНА:
 
-- брать `sk_pc`, `nonce_pc`, `link_id` из криптостойкого ГСЧ ОС, новые на
-  каждое соединение; не хранить их;
-- отклонять нулевой общий секрет X25519;
+- брать `y_pc` (версия 1: `sk_pc`), `nonce_pc`, `link_id` из криптостойкого
+  ГСЧ ОС, новые на каждое соединение; не хранить их;
+- спрашивать код **до** HELLO и не держать его дольше, чем нужно для
+  генератора `g`; не подставлять прежний код при повторе;
+- отклонять нулевые `Y_dev` и `K` (версия 1: нулевой общий секрет);
+- не слать CONFIRM, если `tag_dev` не сошёлся;
 - сравнивать теги за постоянное время (готовые AEAD-библиотеки так и
   делают);
 - требовать ровно следующий `ctr`; любая ошибка проверки — разрыв;
-- ничего не слать, кроме HELLO/REVEAL/ABORT, до открытого CONFIRMED;
+- ничего не слать, кроме HELLO/CONFIRM/ABORT (версия 1: HELLO/REVEAL/ABORT),
+  до открытого CONFIRMED;
 - сверять имя (HELLO_R) и ID (CONFIRMED) с выбранным;
 - затирать ключи сессии при разрыве (насколько позволяет язык; в .NET —
   `CryptographicOperations.ZeroMemory`, в Python — `bytearray` и затирание,
@@ -712,7 +782,7 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 НЕ ДОЛЖНА:
 
 - сопрягать, хранить ключи Bluetooth, хранить адреса устройств;
-- писать в журнал ключи, код (после подключения), view key, содержимое
+- писать в журнал ключи, код, view key, содержимое
   файлов, адреса Monero целиком (рекомендация: первые и последние 6
   символов);
 - отправлять что-либо в сеть (телеметрия, «проверка обновлений» с
@@ -723,9 +793,9 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 по умолчанию только уровень ошибок.
 
 Посредник и поддельное устройство: защита — код, введённый с экрана
-устройства (Л§8.1, §12.1). Программа помогает пользователю: поле ввода
-крупно, свой код не показан до верного ввода, предупреждение о двух одинаковых именах (§4.1), понятный текст при
-«Не совпадает».
+устройства и проверенный PAKE с обеих сторон (Л§8.1, §12.1). Программа
+помогает пользователю: поле ввода крупно, номер попытки, предупреждение о
+двух одинаковых именах (§4.1), понятный текст при неверном коде.
 
 ---
 
@@ -751,17 +821,19 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 
 ### 14.1 Без устройства
 
-1. Байты сессии и записей совпадают с тест-векторами Л приложение A (A.1,
-   A.2), кадры — с A.3, разбор рекламы и INFO — с A.4.
+1. Байты сессии совпадают с тест-векторами Л приложение A (A.0 — версия 2,
+   A.1–A.2 — версия 1), кадры — с A.3, разбор рекламы и INFO — с A.4.
 2. Свой клиент против модели устройства (приложение B): все сценарии
    проходят. Если клиент не на Python, перенесите модель или гоняйте свою
    реализацию против эталонного устройства из приложения B через локальный
    «поддельный адаптер».
-3. Отказы: чужое имя в HELLO_R → ABORT(8); ID в CONFIRMED не тот → разрыв;
-   неверный ввод кода 3 раза → ABORT(2), ни одного SEALED от ПК; ввод
-   отменён → ABORT(2); CONFIRMED раньше ввода → READY только после ввода;
-   испорченный тег → разрыв; пропуск `seq` → разрыв; превышение кредита
-   устройством → разрыв; ABORT(2) → текст §8.
+3. Отказы (версия 2): чужое имя в HELLO_R → ABORT(8); ID в CONFIRMED не тот
+   → разрыв; неверный код → ABORT(9), CONFIRM не отправлен; ввод отменён →
+   ABORT(2), HELLO не отправлен; не 6 цифр → снова вопрос, HELLO не
+   отправлен; устройство с версией 1 → путь §7.3; испорченный тег → разрыв;
+   пропуск `seq` → разрыв; превышение кредита устройством → разрыв.
+   Версия 1: неверный ввод 3 раза → ABORT(2); CONFIRMED раньше ввода → READY
+   только после ввода; ABORT(2) → текст §8.
 
 ### 14.2 С устройством (когда будет прошивка)
 
@@ -772,12 +844,13 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 | 3 | Linux (BlueZ), macOS | то же |
 | 4 | Chrome (Web Bluetooth) | то же; выбор устройства в окне браузера |
 | 5 | Режим «без ID» на устройстве | имя `ColdPunk XXXX`, после кода показан настоящий ID |
-| 6 | «Не совпадает» на устройстве | текст err.rejected, разрыв, устройство снова видно |
-| 7 | 3 неудачные попытки подряд | устройство перестаёт быть видимым, программа говорит scan.none |
+| 6 | Неверный код | code.wrong, на устройстве «На ПК введён неверный код», затем новый код; вторая попытка с верным кодом проходит |
+| 7 | 3 неверных кода подряд | err.code; устройство перестаёт быть видимым, программа говорит scan.none |
 | 8 | «Выключить Bluetooth» на устройстве во время GET | err.closed или обрыв; после «Показаться ещё» — новое подключение, GET повторяется, файл тот же |
 | 9 | Унести устройство посреди PUT | обрыв, одна автопопытка, после неё — по кнопке |
 | 10 | Автоблокировка устройства во время ожидания кнопки | CLOSE(4), err.closed |
-| 11 | Два телефона рекламируют то же имя (имитация) | предупреждение scan.dup; при подключении к поддельному введённый с устройства код не совпадёт, 3 попытки — err.code, ни одной команды не отправлено |
+| 11 | Два телефона рекламируют то же имя (имитация) | предупреждение scan.dup; при подключении к поддельному `tag_dev` не сойдётся, CONFIRM не отправлен, 3 попытки — err.code |
+| 14 | Прошивка 0.3.39 (версия 1) | путь §7.3: код + «Совпадает» на устройстве |
 | 12 | Журнал программы после всех тестов | нет ключей, view key, содержимого файлов |
 | 13 | 20 циклов подключить/отключить | без утечек ресурсов ОС, устройство каждый раз снова видно |
 
@@ -785,19 +858,29 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 
 ## 15. Версии и совместимость
 
-- Транспорт CPB1 v1 (INFO байт 4 = 1, HELLO/HELLO_R версия 1). Другая
-  версия транспорта — «Обновите программу».
-- Протокол команд — 3 (INFO байт 6, HELLO_R байт 50). Тот же, что по USB и
-  звуку.
+- Транспорт CPB1: кадры и кредиты одинаковы в обеих версиях. Рукопожатие —
+  по INFO байт 4: 2 (0.3.40+, §7.1) или 1 (0.3.39, §7.3). Другое значение —
+  «Обновите программу».
+- Прошивка 0.3.40 на HELLO версии 1 отвечает ABORT(3): программа без
+  версии 2 с ней не работает (текст err.version).
+- Протокол команд — 3 (INFO байт 6, HELLO_R байт 66 в версии 2 / 50 в
+  версии 1). Тот же, что по USB и звуку.
 - Поля, которые программа ДОЛЖНА пропускать, если они появятся: байты INFO
   после имени, байты CONFIRMED после ID, байты ABORT после причины (текст).
-- Новые типы кадров и записей в v1 не появятся. Их появление = новая
-  версия транспорта.
+- Новые типы кадров в CPB1 не появятся. Новые записи — только вместе с
+  новой версией рукопожатия.
 
 ---
 
 ## 16. Изменения
 
+- **2.0** (2026-12-13, решение владельца «устройство должно проверять код,
+  введённый на компьютере; компьютер не должен получать код по радио»):
+  рукопожатие версии 2 — PAKE (CPace на X25519) с кодом; код спрашивается
+  до HELLO, новый на каждое соединение; CONFIRM вместо REVEAL; ABORT(9)
+  «неверный код»; 3 попытки = 3 соединения; «Совпадает» на устройстве
+  убрано; версия 1 оставлена для 0.3.39 (§1, §3, §7, §8, §11, §12, §14,
+  §15, эталон и тесты).
 - **1.1** (2026-12-12, по ревью): путь Signer на Windows (§5.6); код вводится на ПК, свой код не
   показывается до верного ввода, 3 попытки, READY только при верном вводе и
   CONFIRMED (§1, §3, §7, §8, §11, §14, эталон и тесты); про кредиты
@@ -808,8 +891,8 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 
 ## Приложение A. Эталонный клиент (Python, asyncio)
 
-Нормативен вместе с текстом. Нужен `cpb1_ref.py` из `ble_link.md`
-(приложение B) и `cryptography`. Для настоящего радио — `bleak` ≥ 0.22
+Нормативен вместе с текстом. Нужны `cpb1_ref.py` и `pake.py` из
+`ble_link.md` (приложение B) и `cryptography`. Для настоящего радио — `bleak` ≥ 0.22
 (адаптер `BleakLink` и `scan()` внизу; **на живом радио не проверялись**).
 
 Минимальный пример с радио:
@@ -822,11 +905,11 @@ async def main():
     found = await scan(5)                       # {"ColdPunk 1A2B-3C4D": (BLEDevice, rssi)}
     name = next(iter(found))                    # в программе — выбор пользователя
     link = BleakLink(found[name][0]); await link.open()
-    async def ask(i):                           # в программе — поле ввода; свой код НЕ показывать
+    async def ask(i):                           # в программе — поле ввода (пустое при каждой попытке)
         return await asyncio.to_thread(input, "Код с экрана устройства: ")
     c = Cpb1Client(link, name, "mwpc 1.0", ask_code=ask, on_code=print,
                    on_progress=lambda d, x, y: print(d, x, "/", y))
-    print("ID:", await c.connect())             # верный ввод + «Совпадает» на устройстве
+    print("ID:", await c.connect())             # код проверило устройство (PAKE); E_CODE -> новое соединение
     print(await c.request(0x01, 0x2A, b"hi"))   # PING -> (0x81, 0x2A, b"hi")
     await c.close()
 
@@ -847,25 +930,34 @@ asyncio.run(main())
 # Needs: cryptography (and bleak only for BleakLink).
 import asyncio, hmac, os, secrets, struct
 from cpb1_ref import *
+import pake
 
 class Cpb1Error(Exception):
     def __init__(s, code, text): super().__init__(text); s.code = code
 
 # error codes of the client (what the UI shows, ble_client.md §8)
 E_TRANSPORT, E_ABORT, E_WRONG_DEVICE, E_REJECTED, E_CRYPTO, E_TIMEOUT, E_CLOSED, E_CODE, E_CANCELLED = range(1, 10)
+E_CODE_REASON = 9           # ABORT reason on the wire: wrong code (cpb1_ref ABORT_CODE)
 
 class Cpb1Client:
     T_HELLO_R = 10.0          # HELLO -> HELLO_R
-    T_SAS     = 125.0         # REVEAL -> CONFIRMED and the code typed (device waits 120 s)
-    CODE_TRIES = 3            # typos allowed when the code is typed on the PC
+    T_SAS     = 125.0         # v1: REVEAL -> CONFIRMED and the code typed (device waits 120 s)
+    T_CODE    = 115.0         # v2: the code typed before HELLO (device waits 120 s from connect)
+    T_CONFIRMED = 10.0        # v2: CONFIRM -> CONFIRMED
+    CODE_TRIES = 3            # typos allowed (v2: each try is a new connection and a new code)
     T_REPLY   = 30.0          # protocol 3 request -> reply (PUT of 256 KiB on BT 4.0 fits)
     RX_WINDOW = MAX_BODY + 64
 
     def __init__(s, link, chosen_name, program="mwpc 1.0", ask_code=None, on_code=None,
-                 on_progress=None, on_log=None):
+                 on_progress=None, on_log=None, hs=None, try_no=0):
         # ask_code(try_no) -> awaitable str (6 digits typed from the DEVICE screen) or None = cancel.
-        #   The PC never shows its own code before it was typed right (ble_link.md §8.1).
-        # on_code(event): "ok" after a right code, "wrong" after a wrong one.
+        # on_code(event): "ok" (v2: the device checked the code), "ok_press" (v1: right,
+        #   now "Совпадает" on the device), "wrong", "format" (not 6 digits, asked again).
+        # hs: handshake version from INFO byte 4 (link.hs after BleakLink.open; default 2).
+        #   2 (0.3.40+): the device checks the code itself (PAKE, ble_link.md §8); a wrong
+        #     code ends this connection with E_CODE, the caller reconnects (new code).
+        #   1 (0.3.39): old SAS handshake; the PC compares the typed code (3 tries).
+        # try_no: which try this connection is (v2), passed to ask_code.
         s.link, s.chosen, s.program = link, chosen_name, program.encode()[:32].decode("utf-8", "ignore")
         s.ask_code, s.on_code, s.on_progress, s.on_log = ask_code, on_code, on_progress, on_log
         s.tx_seq = 0; s.rx_seq = 0
@@ -874,7 +966,10 @@ class Cpb1Client:
         s.records = asyncio.Queue(); s.credit_evt = asyncio.Event()
         s.ctr_tx = s.ctr_rx = 0; s.k_pd = s.k_dp = None; s.link_id = 0
         s.device_id = None; s.failed = None; s.cur_in = None
+        s.hs = hs if hs is not None else getattr(link, "hs", HS_VERSION); s.try_no = try_no
         link.on_notify = s._on_frame
+        if hasattr(link, "on_lost"):            # the radio link dropped (out of range, device off)
+            link.on_lost = lambda: s._fail(E_CLOSED, "the Bluetooth connection was lost")
 
     # ---------------------------------------------------------- transport
     def _fail(s, code, text):
@@ -939,6 +1034,7 @@ class Cpb1Client:
                 s.on_progress("out", done * y // total, y)
 
     async def _record(s, timeout):
+        if s.failed and s.records.empty(): raise s.failed
         try: r = await asyncio.wait_for(s.records.get(), timeout)
         except asyncio.TimeoutError: raise Cpb1Error(E_TIMEOUT, "no answer from the device")
         if r is None: raise s.failed
@@ -951,6 +1047,69 @@ class Cpb1Client:
 
     # ---------------------------------------------------------- session
     async def connect(s):
+        if s.hs == 1: return await s._connect_v1()
+        if s.hs != 2: raise Cpb1Error(E_TRANSPORT, "unknown handshake version %d" % s.hs)
+        await s.link.write(frame_credit(0, s.RX_WINDOW))
+        # 1. The code from the device screen, before anything is sent: the device
+        #    only checks it (PAKE), it never travels over the radio in any form
+        #    that lets an eavesdropper or a fake device test guesses offline.
+        if not s.ask_code: raise Cpb1Error(E_CODE, "no way to type the code")
+        try: code = await asyncio.wait_for(s._ask6(), s.T_CODE)
+        except asyncio.TimeoutError: await s._abort(5); raise Cpb1Error(E_TIMEOUT, "code not typed in time")
+        if code is None: await s._abort(2); raise Cpb1Error(E_CANCELLED, "cancelled")
+        # 2. HELLO v2 with the PAKE share made from the code.
+        s.link_id = 0
+        while s.link_id == 0: s.link_id = struct.unpack("<I", secrets.token_bytes(4))[0]
+        nonce = secrets.token_bytes(16); sid = struct.pack("<I", s.link_id) + nonce
+        g = pake.generator(code, ci2(s.chosen), sid); y = secrets.token_bytes(32)
+        Y_pc = pake.share(y, g); code = g = None
+        hb = hello2_body(s.link_id, nonce, Y_pc, s.program)
+        await s._send_stream(record(R_HELLO, hb))
+        t, hrb = await s._record(s.T_HELLO_R)
+        if t == R_ABORT:
+            r = hrb[0] if hrb else 0
+            raise Cpb1Error(E_ABORT, "device refused (%d)%s" % (r, " - firmware too old/new" if r == 3 else ""))
+        try: Y_dev, _n, tag_dev, proto, name = hello2_r_parse(hrb)
+        except (ValueError, UnicodeDecodeError):
+            await s._abort(7); raise Cpb1Error(E_TRANSPORT, "bad HELLO_R")
+        if name != s.chosen:
+            await s._abort(8); raise Cpb1Error(E_WRONG_DEVICE, "another device answered: " + name)
+        try: isk = pake.isk(y, Y_dev, Y_pc, Y_dev, sid)
+        except ValueError: await s._abort(6); raise Cpb1Error(E_CRYPTO, "bad device share")
+        y = None
+        s.k_pd, s.k_dp, tdev, tpc = session_keys2(isk, transcript2(hb, hrb)); isk = None
+        # 3. The device proved the same code (or it was mistyped / another device).
+        if not hmac.compare_digest(tdev, tag_dev):
+            s.k_pd = s.k_dp = None
+            if s.on_code: s.on_code("wrong")
+            await s._abort(E_CODE_REASON); raise Cpb1Error(E_CODE, "wrong code (or not this device)")
+        if s.on_code: s.on_code("ok")
+        await s._send_stream(record(R_CONFIRM, tpc))
+        t, body = await s._record(s.T_CONFIRMED)
+        if t == R_ABORT:
+            r = body[0] if body else 0
+            if r == E_CODE_REASON: raise Cpb1Error(E_CODE, "the device did not accept the code")
+            raise Cpb1Error(E_ABORT, "device aborted (%d)" % r)
+        if t != R_SEALED: await s._abort(7); raise Cpb1Error(E_TRANSPORT, "unexpected record")
+        try: inner = open_sealed(s.k_dp, s.link_id, 0, body); s.device_id = confirmed_id(inner)
+        except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
+        nid = name_id(name)
+        if nid is not None and nid != s.device_id:
+            await s.link.disconnect(); raise Cpb1Error(E_WRONG_DEVICE, "ID mismatch")
+        s.ctr_rx = 1
+        return s.device_id
+
+    async def _ask6(s):
+        """Six digits typed by the user; anything else is asked again (not a try)."""
+        while True:
+            got = await s.ask_code(s.try_no)
+            if got is None: return None
+            code = "".join(ch for ch in got if ch.isdigit())
+            if len(code) == 6: return code
+            if s.on_code: s.on_code("format")
+
+    async def _connect_v1(s):
+        """Firmware 0.3.39 (INFO handshake 1): commit + SAS, compared here."""
         await s.link.write(frame_credit(0, s.RX_WINDOW))
         sk = secrets.token_bytes(32); pk = x25519_pub(sk); nonce = secrets.token_bytes(16)
         s.link_id = 0
@@ -1005,24 +1164,35 @@ class Cpb1Client:
                 await s._abort(2); raise Cpb1Error(E_CANCELLED, "cancelled")
             digits = "".join(ch for ch in got if ch.isdigit()).encode()
             if hmac.compare_digest(digits, sas.encode()):
-                if s.on_code: s.on_code("ok")
+                if s.on_code: s.on_code("ok_press")      # v1: "Совпадает" on the device still needed
                 return
             if s.on_code: s.on_code("wrong")
         await s._abort(2); raise Cpb1Error(E_CODE, "code typed wrong %d times" % s.CODE_TRIES)
 
+    async def send_link(s, msg):
+        """One whole protocol 3 message (built by the caller) -> the device, sealed."""
+        if s.k_pd is None: raise Cpb1Error(E_CLOSED, "no session")
+        ctr = s.ctr_tx; s.ctr_tx += 1                     # reserved before the first await
+        await s._send_stream(seal(s.k_pd, s.link_id, ctr, b"\x02" + bytes(msg)))
+
+    async def recv_link(s, timeout=None):
+        """The next protocol 3 message from the device (LOG events included), raw."""
+        t, body = await s._record(timeout or s.T_REPLY)
+        if t != 0x10: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "plain record after CONFIRMED")
+        try: inner = open_sealed(s.k_dp, s.link_id, s.ctr_rx, body)
+        except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
+        s.ctr_rx += 1
+        if inner[0] == 0x03:
+            s.k_pd = None; await s.link.disconnect()
+            raise Cpb1Error(E_CLOSED, "device closed the session (%d)" % (inner[1] if len(inner) > 1 else 0))
+        if inner[0] != 0x02: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "bad inner")
+        return inner[1:]
+
     async def request(s, cmd, arg=0, payload=b"", timeout=None):
         """One protocol 3 request -> reply (LOG events go to on_log)."""
-        await s._send_stream(seal(s.k_pd, s.link_id, s.ctr_tx, b"\x02" + p3_message(cmd, arg, payload)))
-        s.ctr_tx += 1
+        await s.send_link(p3_message(cmd, arg, payload))
         while True:
-            t, body = await s._record(timeout or s.T_REPLY)
-            if t != 0x10: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "plain record after CONFIRMED")
-            try: inner = open_sealed(s.k_dp, s.link_id, s.ctr_rx, body)
-            except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
-            s.ctr_rx += 1
-            if inner[0] == 0x03: await s.link.disconnect(); raise Cpb1Error(E_CLOSED, "device closed (%d)" % inner[1])
-            if inner[0] != 0x02: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "bad inner")
-            rc, ra, rp = p3_parse(inner[1:])
+            rc, ra, rp = p3_parse(await s.recv_link(timeout))
             if rc == 0x90:
                 if s.on_log: s.on_log(ra, rp.decode("utf-8", "replace"))
                 continue
@@ -1061,17 +1231,54 @@ async def scan(seconds=5.0):
 class BleakLink:
     def __init__(s, device):
         from bleak import BleakClient
-        s.cl = BleakClient(device, services=[SVC_UUID]); s.on_notify = None; s.mtu = 23
+        import threading
+        s._cb = None; s._early = []; s._mu = threading.Lock(); s._loop = None
+        s.on_lost = None; s.mtu = 23; s.closing = False; s.hs = HS_VERSION
+        # No services= filter: it makes Windows 11 use Find By Type Value, and
+        # NimBLE answers it with end handle 0xFFFF for the last service (legal
+        # per spec), which Windows 11 rejects: "[WinError -2147024874] the
+        # device does not recognize the command" (bleak issue #1968).
+        s.cl = BleakClient(device, disconnected_callback=s._lost)
+    # The device may notify right after the subscription (CREDIT), before the
+    # Cpb1Client is built and sets on_notify: keep such frames and hand them
+    # over, in order, on the event loop once on_notify is set.
+    @property
+    def on_notify(s): return s._cb
+    @on_notify.setter
+    def on_notify(s, fn):
+        with s._mu:
+            s._cb = fn
+            if not (fn and s._early): return
+        if s._loop: s._loop.call_soon_threadsafe(s._flush)
+        else: s._flush()
+    def _flush(s):                              # on the event loop, like _rx
+        with s._mu:
+            batch, s._early = s._early, []
+            cb = s._cb
+        for f in batch: cb(f)
+    def _rx(s, _c, d):
+        f = bytes(d)
+        with s._mu:
+            cb = s._cb
+            if cb is None or s._early:          # keep the order behind held frames
+                s._early.append(f); return
+        cb(f)
+    def _lost(s, _client):
+        if s.on_lost and not s.closing: s.on_lost()
     async def open(s):
+        s._loop = asyncio.get_running_loop()
         await s.cl.connect()                    # no pair(): CPB1 never pairs
         s.mtu = max(23, min(getattr(s.cl, "mtu_size", 23), 247))
         info = await s.cl.read_gatt_char(INFO_UUID)
-        if info[:4] != b"CPB1" or info[4] != 1: raise Cpb1Error(E_TRANSPORT, "not a CPB1 v1 device")
-        await s.cl.start_notify(TX_UUID, lambda _c, d: s.on_notify(bytes(d)))
+        if info[:4] != b"CPB1" or info[4] not in (1, 2):
+            raise Cpb1Error(E_TRANSPORT, "not a CPB1 device this program knows (update it)")
+        s.hs = info[4]                          # 2: device-checked code, 1: firmware 0.3.39
+        await s.cl.start_notify(TX_UUID, s._rx)
         return info
     async def write(s, frame):
         await s.cl.write_gatt_char(RX_UUID, frame, response=False)
     async def disconnect(s):
+        s.closing = True
         try: await s.cl.disconnect()
         except Exception: pass
 ```
@@ -1082,15 +1289,20 @@ class BleakLink:
 
 ```python
 # The reference client against a simulated device (the device side written
-# straight from ble_link.md with cpb1_ref): handshake, PUT 20 KB with
-# progress, GET, LOG, wrong device, rejected code, tampering, CLOSE.
+# straight from ble_link.md with cpb1_ref): handshake v2 (device-checked code,
+# PAKE) and the old v1 (SAS, firmware 0.3.39), PUT 20 KB with progress, GET,
+# LOG, wrong device, wrong code, rejected code (v1), tampering, CLOSE.
 import sys, os, asyncio, struct; sys.path.insert(0, sys.argv[1])
+import pake
 from cpb1_ref import *
 from cpb1_client import *
 
 class SimDevice:
-    def __init__(d, name="ColdPunk 1A2B-3C4D", dev_id="1A2B-3C4D", answer=True, mtu=23, window=8192, tamper=None, reply=None):
-        d.name, d.id, d.answer, d.mtu, d.window, d.tamper = name, dev_id, answer, mtu, window, tamper
+    def __init__(d, name="ColdPunk 1A2B-3C4D", dev_id="1A2B-3C4D", answer=True, mtu=23, window=8192, tamper=None,
+                 reply=None, hs=2):
+        d.name, d.id, d.answer, d.mtu, d.window, d.tamper, d.hs = name, dev_id, answer, mtu, window, tamper, hs
+        d.code = pake.random_code() if hs == 2 else None      # on the screen from the connection on
+        d.aborted = None
         d.reply = reply; d.buf = b""; d.seq_in = 0; d.seq_out = 0; d.consumed = 0
         d.limit = W0; d.peer_limit = W0; d.sent = 0; d.state = "hello"; d.ctr_in = d.ctr_out = 0
         d.client_cb = None; d.closed = False; d.got = []
@@ -1115,6 +1327,7 @@ class SimDevice:
             d.granted_at = d.consumed; d.limit = d.consumed + d.window; d.notify(frame_credit(d.consumed, d.window))
         for t, body in done: d.on_record(t, body)
     def on_record(d, t, b):
+        if d.hs == 2: return d.on_record2(t, b)
         if t == 0x01:
             d.hb = b; d.sk = os.urandom(32); d.nonce = os.urandom(16)
             d.hrb = hello_r_body(x25519_pub(d.sk), d.nonce, d.name); d.link = struct.unpack("<I", b[2:6])[0]
@@ -1125,8 +1338,25 @@ class SimDevice:
             if not d.answer: d.send(record(0x04, b"\x02")); return
             inner = confirmed_inner(d.id)
             d.send(seal(d.kdp, d.link, 0, inner)); d.ctr_out = 1
-        elif t == 0x04: d.closed = True
-        elif t == 0x10:
+        elif t == 0x04: d.closed = True; d.aborted = b[0]
+        elif t == 0x10: d.on_sealed(b)
+    def on_record2(d, t, b):
+        if t == 0x01:
+            if b[0] != 2: d.send(record(0x04, b"\x03")); d.closed = True; return
+            d.hb = b; link, _n, Y_pc, _p = hello2_parse(b); d.link = link; sid = hello2_sid(b)
+            g = pake.generator(d.code, ci2(d.name), sid); y = os.urandom(32); Y_dev = pake.share(y, g)
+            isk = pake.isk(y, Y_pc, Y_pc, Y_dev, sid)
+            r0 = hello2_r_body(Y_dev, os.urandom(16), bytes(16), d.name)
+            d.kpd, d.kdp, tdev, d.tpc = session_keys2(isk, transcript2(b, r0))
+            if d.tamper == "tag_dev": tdev = bytes(16)
+            d.send(record(0x02, hello2_r_body(Y_dev, r0[34:50], tdev, d.name)))
+        elif t == 0x03:
+            if b != d.tpc: d.send(record(0x04, b"\x09")); d.closed = True; return
+            d.send(seal(d.kdp, d.link, 0, confirmed_inner(d.id))); d.ctr_out = 1
+        elif t == 0x04: d.closed = True; d.aborted = b[0]
+        elif t == 0x10: d.on_sealed(b)
+    def on_sealed(d, b):
+        if True:
             inner = open_sealed(d.kpd, d.link, d.ctr_in, b); d.ctr_in += 1
             if inner[0] == 0x03: d.closed = True; return
             cmd, arg, pl = p3_parse(inner[1:]); d.got.append((cmd, arg, len(pl)))
@@ -1154,11 +1384,15 @@ async def session(**kw):
         await asyncio.sleep(0.01)                          # the user reads the device screen
         w = typing[min(i, len(typing) - 1)]
         if w == "cancel": return None
-        return dev.sas[:3] + " " + dev.sas[3:] if w == "right" else "000000" if dev.sas != "000000" else "111111"
-    c = Cpb1Client(link, chosen, ask_code=ask, on_code=events.append, on_progress=lambda *a: prog.append(a))
+        if w == "short": typing.pop(0); return "12 34"
+        shown = dev.code if dev.hs == 2 else dev.sas
+        return shown[:3] + " " + shown[3:] if w == "right" else "000000" if shown != "000000" else "111111"
+    c = Cpb1Client(link, chosen, ask_code=ask, on_code=events.append, on_progress=lambda *a: prog.append(a),
+                   hs=dev.hs)
+    session.dev = dev
     try:
         did = await c.connect()
-        assert events[-1] == "ok"
+        assert events[-1] == ("ok" if dev.hs == 2 else "ok_press")
         r = await c.request(0x01, 0x2A, b"hi"); assert r == (0x81, 0x2A, b"hi")
         f = os.urandom(20000); logs = []; c.on_log = lambda lv, t: logs.append(t)
         r = await c.request(0x03, 0xFE, f); assert r[0] == 0x83 and logs == ["[put] got 20000"]
@@ -1175,7 +1409,9 @@ async def session(**kw):
         return e.code, None
 
 def run(**kw): return asyncio.run(session(**kw))
+def run1(**kw): return run(hs=1, **kw)
 
+# handshake v2: the device checks the code
 assert run() == ("ok", "1A2B-3C4D")
 assert run(mtu=247, reply=os.urandom(9000)) == ("ok", "1A2B-3C4D")
 assert run(mtu=23, reply=os.urandom(3000), window=4096) == ("ok", "1A2B-3C4D")
@@ -1184,11 +1420,27 @@ assert run(name="ColdPunk 7F3A", chosen="ColdPunk 7F3A") == ("ok", "1A2B-3C4D") 
 assert run(name="ColdPunk ?7F3A", chosen="ColdPunk ?7F3A", dev_id="")[0] == "ok"      # no eFuse key
 assert run(chosen="ColdPunk 0000-0000")[0] == E_WRONG_DEVICE
 assert run(dev_id="FFFF-FFFF")[0] == E_WRONG_DEVICE
-assert run(answer=False)[0] == E_REJECTED
 assert run(tamper="flip")[0] == E_CRYPTO
-assert run(typing=["wrong", "right"]) == ("ok", "1A2B-3C4D")              # a typo, then right
-assert run(typing=["wrong"])[0] == E_CODE                                  # 3 wrong: fake device / MITM
+assert run(typing=["short", "right"]) == ("ok", "1A2B-3C4D")              # 4 digits: asked again, no try used
+assert run(typing=["wrong"])[0] == E_CODE                                  # one wrong code ends this connection
+assert session.dev.aborted == 9 and session.dev.closed                     # ABORT 9 to the device
+assert run(tamper="tag_dev")[0] == E_CODE                                  # a device without the code
 assert run(typing=["cancel"])[0] == E_CANCELLED
-assert run(answer=False, typing=["right"])[0] == E_REJECTED               # device pressed "No match"
+# handshake v1 (firmware 0.3.39): SAS compared on the PC
+assert run1() == ("ok", "1A2B-3C4D")
+assert run1(mtu=247, reply=os.urandom(9000)) == ("ok", "1A2B-3C4D")
+assert run1(mtu=23, reply=os.urandom(3000), window=4096) == ("ok", "1A2B-3C4D")
+assert run1(mtu=247, reply=os.urandom(200000), more=3) == ("ok", "1A2B-3C4D")   # 800 KB device->PC
+assert run1(name="ColdPunk 7F3A", chosen="ColdPunk 7F3A") == ("ok", "1A2B-3C4D")      # no-ID name
+assert run1(name="ColdPunk ?7F3A", chosen="ColdPunk ?7F3A", dev_id="")[0] == "ok"      # no eFuse key
+assert run1(chosen="ColdPunk 0000-0000")[0] == E_WRONG_DEVICE
+assert run1(dev_id="FFFF-FFFF")[0] == E_WRONG_DEVICE
+assert run1(answer=False)[0] == E_REJECTED
+assert run1(tamper="flip")[0] == E_CRYPTO
+assert run1(typing=["wrong", "right"]) == ("ok", "1A2B-3C4D")              # a typo, then right
+assert run1(typing=["wrong"])[0] == E_CODE                                  # 3 wrong: fake device / MITM
+assert run1(typing=["cancel"])[0] == E_CANCELLED
+assert run1(answer=False, typing=["right"])[0] == E_REJECTED               # device pressed "No match"
+
 print("all CPB1 client tests passed")
 ```

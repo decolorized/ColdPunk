@@ -2177,8 +2177,10 @@ static void qr_exchange(const mw_account_keys_t* keys) {
 //  Sound exchange (0.3.38, tools/docs/audio_link.md)
 // ===========================================================================
 // The menu item starts listening; the device never sounds first (§7.1). The
-// PC is the initiator: HELLO / REVEAL, then the 6-digit code that the user
-// compares with the PC, then protocol 3 exactly as over USB. Files and
+// PC is the initiator. Handshake v2 (0.3.40, §10.2): the page shows a random
+// 6-digit code from the start, the user types it on the PC, the device checks
+// it itself (PAKE) and nothing is pressed here; a wrong code -> a new code,
+// 3 wrong codes -> the exchange stops. Then protocol 3 exactly as over USB. Files and
 // requests arrive in the same link inbox, so handle_pending() runs them with
 // the same confirmations (the view key only after "Да", §13.2).
 // While a message of 1 KiB or more moves, the page shows
@@ -2217,24 +2219,15 @@ static void audio_exchange(const mw_account_keys_t* keys) {
         if (lock_requested() || mw_ui_progress_cancelled()) break;
         cpa1_status_t st;
         mw_audio_status(&st);
-
-        if (st.state == CPA1_S_READY && handle_pending(keys)) {
-            shown[0] = 0; pm_shown = -1;
-            au_page(TX(XSTR_AU_LISTEN));
-            continue;
-        }
-        if (st.state == CPA1_S_SAS) {
+        if (st.locked) {
             mw_ui_progress_cancellable(false);
             mw_ui_progress_close();
-            char code[8];
-            snprintf(code, sizeof(code), "%.3s %.3s", st.sas, st.sas + 3);
-            snprintf(text, sizeof(text), TX(XSTR_AU_SAS_Q), code,
-                     st.peer_name[0] ? st.peer_name : "?");
-            const bool match = mw_ui_confirm(TX(XSTR_AU_TITLE), text, TX(XSTR_AU_SAS_YES),
-                                             TX(XSTR_AU_SAS_NO));
-            if (lock_requested()) break;
-            MW_LOGI("audio", "code %s", match ? "confirmed" : "rejected");
-            mw_audio_user_answer(match);
+            MW_LOGI("audio", "sound exchange: %u wrong codes, stopped", (unsigned)st.fails);
+            mw_ui_message(TX(XSTR_AU_TITLE), TX(XSTR_AU_LOCKED));
+            break;
+        }
+
+        if (st.state == CPA1_S_READY && handle_pending(keys)) {
             shown[0] = 0; pm_shown = -1;
             au_page(TX(XSTR_AU_LISTEN));
             continue;
@@ -2257,12 +2250,16 @@ static void audio_exchange(const mw_account_keys_t* keys) {
             mw_ui_progress_close();
             if (st.state == CPA1_S_CLOSED && st.abort_reason == 0) {
                 mw_ui_message_timeout(TX(XSTR_AU_TITLE), TX(XSTR_AU_CLOSED), 2500);
+            } else if (st.abort_reason == CPA1_E_CODE) {
+                mw_ui_message_timeout(TX(XSTR_AU_TITLE), TX(XSTR_LINK_BAD_CODE), 2500);
             } else {
                 snprintf(text, sizeof(text), TX(XSTR_AU_ABORTED), (unsigned)st.abort_reason);
                 mw_ui_message_timeout(TX(XSTR_AU_TITLE), text, 2500);
             }
             if (lock_requested()) break;
-            mw_audio_restart();                 // listening again, all keys forgotten
+            mw_audio_status(&st);               // a new call may have started meanwhile
+            if (st.state == CPA1_S_ABORTED || st.state == CPA1_S_CLOSED)
+                mw_audio_restart();             // listening again, all keys forgotten
             shown[0] = 0; pm_shown = -1;
             au_page(TX(XSTR_AU_LISTEN));
             continue;
@@ -2281,10 +2278,18 @@ static void audio_exchange(const mw_account_keys_t* keys) {
                          st.peer_name[0] ? st.peer_name : "?", (unsigned)st.prof_rx,
                          (unsigned)st.prof_tx, (int)st.snr_db);
             }
-        } else if (st.state == CPA1_S_HANDSHAKE || st.bursts_rx) {
-            snprintf(text, sizeof(text), TX(XSTR_AU_HEARD), (unsigned)st.prof_rx, (int)st.snr_db);
         } else {
-            snprintf(text, sizeof(text), "%s", TX(XSTR_AU_LISTEN));
+            // the code stays on the page until the PC proved it (§10.2)
+            char code[8], line[48];
+            snprintf(code, sizeof(code), "%.3s %.3s", st.code, st.code + 3);
+            snprintf(line, sizeof(line), TX(XSTR_AU_SAS_Q), code);
+            if (st.state == CPA1_S_HANDSHAKE || st.bursts_rx) {
+                char heard[96];
+                snprintf(heard, sizeof(heard), TX(XSTR_AU_HEARD), (unsigned)st.prof_rx, (int)st.snr_db);
+                snprintf(text, sizeof(text), "%s\n\n%s", line, heard);
+            } else {
+                snprintf(text, sizeof(text), "%s\n\n%s", line, TX(XSTR_AU_LISTEN));
+            }
         }
         if (pm > 1000) pm = 1000;
         if (strcmp(text, shown) != 0 || pm != pm_shown) {
@@ -2312,13 +2317,14 @@ static void audio_exchange(const mw_account_keys_t* keys) {
 //  Bluetooth LE exchange (0.3.39, tools/docs/ble_link.md)
 // ===========================================================================
 // The menu item turns the radio on and makes the device visible for T_ADV
-// (§4.1). The PC connects without pairing, the session is the CPB1 one:
-// commit + X25519, the 6-digit code that the user TYPES into the PC program
-// and then confirms here (§8.1), protocol 3 as over USB inside SEALED.
+// (§4.1). The PC connects without pairing, the session is the CPB1 one
+// (handshake v2, 0.3.40): the device shows a random 6-digit code, the user
+// types it into the PC program, the device checks it itself (PAKE, §8) and
+// nothing has to be pressed here; protocol 3 as over USB inside SEALED.
 // Requests and files land in the same link inbox, so handle_pending() runs
 // them with the usual confirmations. Every exit (button, lock, Back) turns
 // the controller off and wipes the session.
-enum { BLE_K_STARTING = 0, BLE_K_ADV, BLE_K_CONNECTING, BLE_K_SAS, BLE_K_SESSION, BLE_K_OFF };
+enum { BLE_K_STARTING = 0, BLE_K_ADV, BLE_K_CONNECTING, BLE_K_CODE, BLE_K_SESSION, BLE_K_OFF };
 
 typedef struct {
     int     kind;
@@ -2347,7 +2353,8 @@ static int ble_kind(const mw_ble_status_t& st, bool on) {
     if (!on || st.radio == MW_BLE_RADIO_OFF) return BLE_K_OFF;
     if (st.radio == MW_BLE_RADIO_STARTING) return BLE_K_STARTING;
     if (st.radio == MW_BLE_RADIO_CONN) {
-        if (st.link.state == CPB1_S_SAS) return BLE_K_SAS;
+        if ((st.link.state == CPB1_S_CONNECTED || st.link.state == CPB1_S_HELLO) && st.link.code[0])
+            return BLE_K_CODE;
         if (st.link.state == CPB1_S_READY) return BLE_K_SESSION;
         return BLE_K_CONNECTING;
     }
@@ -2374,8 +2381,12 @@ static void ble_text(const mw_ble_status_t& st, char* buf, size_t cap) {
         else
             snprintf(buf, cap, "%s", TX(XSTR_BLE_CONNECTING));
         break;
-    case BLE_K_SAS:
-        snprintf(buf, cap, TX(XSTR_BLE_SAS), peer);
+    case BLE_K_CODE:
+        snprintf(buf, cap, "%s", TX(XSTR_BLE_SAS));
+        if (st.link.state == CPB1_S_HELLO && st.link.peer_name[0]) {
+            const size_t k = strlen(buf);
+            snprintf(buf + k, cap - k, "\n\n%s: %s", TX(XSTR_BLE_PROGRAM), peer);
+        }
         break;
     case BLE_K_SESSION: {
         char line[96], a[24], b[24];
@@ -2474,6 +2485,8 @@ static void ble_exchange(const mw_account_keys_t* keys) {
                 char text[160];
                 if (l.end_reason == CPB1_E_CRYPTO && !l.end_by_peer)
                     snprintf(text, sizeof text, "%s", TX(XSTR_BLE_TAMPER));
+                else if (l.end_reason == CPB1_E_CODE)
+                    snprintf(text, sizeof text, "%s", TX(XSTR_LINK_BAD_CODE));
                 else if (l.confirmed && l.end_by_peer && (l.end_reason == 0 || l.end_reason == CPB1_E_SCREEN))
                     snprintf(text, sizeof text, "%s", TX(XSTR_AU_CLOSED));
                 else
@@ -2497,7 +2510,8 @@ static void ble_exchange(const mw_account_keys_t* keys) {
         // §2.3: waiting for the code and a talking PC count as use.
         const uint32_t now = mw_millis();
         const bool busy = st.radio == MW_BLE_RADIO_CONN &&
-                          (st.link.state == CPB1_S_SAS || mw_ble_idle_ms() < 5000);
+                          (st.link.state == CPB1_S_CONNECTED || st.link.state == CPB1_S_HELLO ||
+                           mw_ble_idle_ms() < 5000);
         if (busy && now - kick_ms >= 5000) {
             kick_ms = now;
             mw_ui_activity_kick();
@@ -2511,16 +2525,15 @@ static void ble_exchange(const mw_account_keys_t* keys) {
         const char* icons[3];
         int acts[3];
         int n = 0;
-        enum { A_RADIO_OFF, A_MATCH, A_NO_MATCH, A_DISCONNECT, A_SHOW };
+        enum { A_RADIO_OFF, A_DISCONNECT, A_SHOW };
         bool back = false;
         snprintf(title, sizeof title, "%s", TX(XSTR_BLE_TITLE));
         switch (s_ble.kind) {
-        case BLE_K_SAS: {
+        case BLE_K_CODE: {
             char code[8];
-            snprintf(code, sizeof code, "%.3s %.3s", st.link.sas, st.link.sas + 3);
+            snprintf(code, sizeof code, "%.3s %.3s", st.link.code, st.link.code + 3);
             snprintf(title, sizeof title, TX(XSTR_BLE_SAS_TITLE), code);
-            items[n] = TX(XSTR_AU_SAS_YES); icons[n] = LV_SYMBOL_OK;    acts[n++] = A_MATCH;
-            items[n] = TX(XSTR_AU_SAS_NO);  icons[n] = LV_SYMBOL_CLOSE; acts[n++] = A_NO_MATCH;
+            items[n] = TX(XSTR_BLE_DISCONNECT); icons[n] = LV_SYMBOL_CLOSE; acts[n++] = A_DISCONNECT;
             break;
         }
         case BLE_K_SESSION:
@@ -2561,12 +2574,6 @@ static void ble_exchange(const mw_account_keys_t* keys) {
         if (r < 0 || r >= n) continue;
         focus = r;
         switch (acts[r]) {
-        case A_MATCH:
-        case A_NO_MATCH:
-            MW_LOGI("ble", "code %s", acts[r] == A_MATCH ? "confirmed" : "rejected");
-            if (acts[r] == A_NO_MATCH) user_end = true;
-            mw_ble_user_answer(acts[r] == A_MATCH);
-            break;
         case A_DISCONNECT:
             user_end = true;
             mw_ble_disconnect();

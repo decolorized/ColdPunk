@@ -64,7 +64,8 @@ def run(name, chan_pd, chan_dp, ops, seed=1, limit_s=900, user_delay=2, verbose=
     only `ops_left` operations remain (e.g. right after PUT of the tx to sign)."""
     rng = np.random.default_rng(seed)
     pc = Endpoint("pc", rng=rng); dev = Endpoint("dev", link_id=0, rng=np.random.default_rng(seed + 1))
-    pc.session = Session("pc", pc.link_id); pc._flush_session()
+    # v2 (0.3.40): the user reads the code on the device screen and types it on the PC first
+    pc.session = Session("pc", pc.link_id, code=dev.code); pc._flush_session()
     app = PCApp(ops); dapp = DeviceApp()
     t = 0.0; turns = 0; timeouts = 0; consec_to = 0; user_wait = None
     hist = []
@@ -87,15 +88,12 @@ def run(name, chan_pd, chan_dp, ops, seed=1, limit_s=900, user_delay=2, verbose=
         if heard:
             # device application
             s = dev.session
-            if s and s.state == "wait_user":
-                user_wait = (user_wait or 0) + 1
-                if user_wait >= user_delay: s.user_answer(s.sas == pc.session.sas); user_wait = None
             if s and s.state == "confirmed":
                 for m in s.links_in:
                     for resp in dapp.handle(m): s.send_link(resp)
                 s.links_in.clear()
                 for lg in dapp.tick(): s.send_link(lg)
-            dev.busy = dapp.state == 3 or (s is not None and s.state == "wait_user")
+            dev.busy = dapp.state == 3
             dev._flush_session()
             x2, meta2 = dev.build(); stats["bursts"] += 1
             y2, lost2 = chan_dp(x2); stats["lost"] += lost2

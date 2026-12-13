@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Tests of the Bluetooth transport (ble_transport.py, 0.3.39) without a
+"""Tests of the Bluetooth transport (ble_transport.py, 0.3.40) without a
 radio: tests/simble.py is a CPB1 device written from tools/docs/ble_link.md
 with a toy protocol-3 wallet behind it; frames pass in memory.
 
     python test_ble_transport.py          (a few seconds)
 
 Needs cryptography (the reference of tools/ble_link). Checks: the code is
-typed (a typo, then right), INFO / PING, a file sent with Exchange and its
+typed and checked by the device (v2: a typo means a new connection and a
+new code, then right), old firmware v1 still works, INFO / PING, a file sent with Exchange and its
 result saved, LOG lines, progress, CLOSE at the end; "Не совпадает" on the
 device; 3 wrong codes; cancel; several devices (choose, --ble NAME / ID);
 no device; the radio link lost; the command line; mwlink_gui with the code
@@ -44,8 +45,8 @@ def open_ble(dev, name=None, typed=("right",), **kw):
         if w == "cancel":
             return None
         if w == "right":
-            return dev.sas[:3] + " " + dev.sas[3:]
-        return "000000" if dev.sas != "000000" else "111111"
+            return dev.shown[:3] + " " + dev.shown[3:]
+        return "000000" if dev.shown != "000000" else "111111"
     t = mwlink.open_transport("ble", name, 10.0, ask_code=ask, scan_fn=dev.scan_fn(),
                               link_factory=dev.link, scan_s=0, **kw)
     return t, asked
@@ -68,6 +69,8 @@ def test_session_and_exchange():
                          on_status=status.append)
     check([a[0] for a in asked] == [0, 1] and asked[0][1] == 3, "asked twice, 3 tries: %r" % asked)
     check(codes == [("wrong", 2), ("ok", 2)], "code events %r" % codes)
+    check(dev.connections == 2 and dev.aborts == [9], "v2: reconnected after ABORT 9 %r" % dev.aborts)
+    check(len(set(dev.codes)) == 2 or dev.codes[0] == dev.codes[1], "a new code per connection")
     check(tr.device_id == "1A2B-3C4D", "device ID from CONFIRMED")
     check("ColdPunk 1A2B-3C4D" in tr.describe() and "MTU 247" in tr.describe(), tr.describe())
     w = mwlink.Wallet(tr, on_log=lambda lv, t: logs.append(t))
@@ -94,18 +97,31 @@ def test_session_and_exchange():
 
 def test_refusals():
     print("refusals")
-    for label, kw, typed, want in (
-            ("device 'Не совпадает'", dict(answer=False), ("right",), "does not match"),
-            ("3 wrong codes", {}, ("wrong",), "typed wrong 3 times"),
-            ("cancel", {}, ("cancel",), "cancelled")):
+    for label, kw, typed, want, aborts in (
+            ("v1 device 'Не совпадает'", dict(answer=False, hs=1), ("right",), "does not match", None),
+            ("v1 3 wrong codes", dict(hs=1), ("wrong",), "typed wrong 3 times", [2]),
+            ("v1 cancel", dict(hs=1), ("cancel",), "cancelled", [2]),
+            ("v2 3 wrong codes", {}, ("wrong",), "typed wrong 3 times", [9, 9, 9]),
+            ("v2 cancel", {}, ("cancel",), "cancelled", [2])):
         dev = SimBleDevice(**kw)
         try:
             open_ble(dev, typed=typed)
             check(False, "%s: open must fail" % label)
         except mwlink.LinkError as e:
             check(want in str(e), "%s: reason %s" % (label, e))
-        if label != "device 'Не совпадает'":
-            check(2 in dev.aborts, "%s: device got ABORT 2 %r" % (label, dev.aborts))
+        if aborts is not None:
+            check(dev.aborts == aborts, "%s: device got ABORT %r" % (label, dev.aborts))
+
+
+def test_old_firmware():
+    print("firmware 0.3.39 (handshake v1): code compared on the PC, 'Совпадает' on the device")
+    dev = SimBleDevice(hs=1)
+    codes = []
+    tr, asked = open_ble(dev, typed=("wrong", "right"), on_code=lambda e, n: codes.append((e, n)))
+    check(dev.connections == 1 and codes == [("wrong", 2), ("ok_press", 2)], "v1: one connection %r" % codes)
+    w = mwlink.Wallet(tr)
+    check(w.info()["wallet"] == "borya", "INFO over v1")
+    w.close()
 
 
 def test_choose_device():
@@ -182,7 +198,7 @@ def test_cli():
     old = (ble_transport._default_scan, ble_transport._default_link, ble_transport._ask_console)
     ble_transport._default_scan = lambda s: dev.scan_fn()(s)
     ble_transport._default_link = dev.link
-    ble_transport._ask_console = lambda i, n, nm: dev.sas
+    ble_transport._ask_console = lambda i, n, nm: dev.shown
     ble_transport.SCAN_S = 0
     try:
         rc = mwlink.main(["--ble", "1A2B-3C4D", "--quiet", "info"])
@@ -227,8 +243,8 @@ def test_gui():
             dlg = app.worker.ble_ask.window
         check(dlg is not None, "code dialog shown")
         if dlg is not None:
-            check(dev.sas is not None, "device shows its code")
-            dlg._mw_var.set(dev.sas)
+            check(dev.shown is not None, "device shows its code")
+            dlg._mw_var.set(dev.shown)
             dlg._mw_ok()
         end = time.monotonic() + 10
         while time.monotonic() < end and app.conn_state != "connected":
@@ -236,7 +252,7 @@ def test_gui():
         check(app.conn_state == "connected", "GUI connected over Bluetooth")
         con = app.console.get("1.0", "end")
         check("Bluetooth ColdPunk 1A2B-3C4D" in con, "transport in the log")
-        check(dev.sas not in con, "the code is never written to the log")
+        check(dev.shown not in con, "the code is never written to the log")
         app.btn_disconnect.invoke()
         end = time.monotonic() + 5
         while time.monotonic() < end and not dev.close_seen:
@@ -253,6 +269,7 @@ def main():
     test_cli()
     test_session_and_exchange()
     test_refusals()
+    test_old_firmware()
     test_choose_device()
     test_winrt_hint()
     test_link_lost()

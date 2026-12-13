@@ -10,7 +10,9 @@ PING/INFO/PUT/GET/STATUS/CLEAR/REQ. Транспорт и обмен файла�
 Что делает GUI:
   • Переключатель транспорта: Авто / Serial / HID / Звук / Bluetooth.
     Bluetooth (0.3.39, CPB1): без сопряжения в Windows; код с экрана
-    устройства вводится здесь (3 попытки), потом «Совпадает» на устройстве.
+    устройства вводится здесь (3 попытки). С 0.3.40 код проверяет само
+    устройство (на нём ничего нажимать не нужно); у старой прошивки —
+    «Совпадает» на устройстве.
   • Список exchange/ показывает имя, тип, размер, время. Свежие сверху.
   • Отправка outputs  → получение keyImages.
   • Отправка unsigned → подпись на устройстве → сохранение
@@ -1348,8 +1350,9 @@ class App:
 
     def _connect_audio(self):
         """0.3.38: обмен звуком (CPA1). Соединение открывается только после
-        того, как пользователь ввёл код с экрана устройства и нажал «Совпадает»,
-        поэтому ждём в отдельном потоке."""
+        того, как пользователь ввёл код с экрана устройства и устройство его
+        проверило (0.3.40; у старой прошивки — «Совпадает»), поэтому ждём в
+        отдельном потоке."""
         import threading
         self.log("Звук: на устройстве должен быть открыт «Обмен звуком»; слушаю...", "ok")
         self.connect_btn.set_enabled(False)
@@ -1359,9 +1362,8 @@ class App:
         ask = UiAsk(self.root, lambda fn: self.root.after(0, fn), lang="ru")
 
         def on_code(ev, left):
-            text = ("Код верный — нажмите на устройстве «Совпадает»" if ev == "ok"
-                    else f"Код неверный, осталось попыток: {left}")
-            self.root.after(0, lambda: self.log(text, "ok" if ev == "ok" else "err"))
+            text = mwlink.code_event_text(ev, left, "ru")
+            self.root.after(0, lambda: self.log(text, "ok" if ev.startswith("ok") else "err"))
 
         def on_status(text):
             self.root.after(0, lambda: self.log(f"звук: {text}"))
@@ -1393,8 +1395,9 @@ class App:
 
     def _connect_ble(self):
         """0.3.39: обмен по Bluetooth (CPB1, без сопряжения). Код с экрана
-        устройства вводится здесь (3 попытки), потом пользователь нажимает
-        «Совпадает» на устройстве; ждём в отдельном потоке."""
+        устройства вводится здесь (3 попытки). 0.3.40: устройство проверяет его
+        само (после ошибки — новое подключение и новый код); у старой прошивки
+        пользователь нажимает «Совпадает»; ждём в отдельном потоке."""
         import threading
         from ble_dialogs import UiAsk
         self.log("Bluetooth: на устройстве должен быть открыт «Обмен по Bluetooth»; ищу...", "ok")
@@ -1403,9 +1406,8 @@ class App:
         self._ble_ask = ask
 
         def on_code(ev, left):
-            text = ("Код верный — нажмите на устройстве «Совпадает»" if ev == "ok"
-                    else f"Код неверный, осталось попыток: {left}")
-            self.root.after(0, lambda: self.log(text, "ok" if ev == "ok" else "err"))
+            text = mwlink.code_event_text(ev, left, "ru")
+            self.root.after(0, lambda: self.log(text, "ok" if ev.startswith("ok") else "err"))
 
         def on_status(text):
             self.root.after(0, lambda: self.log(f"bt: {text}"))

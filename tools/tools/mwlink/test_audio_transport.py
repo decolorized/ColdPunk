@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Tests of the sound transport (audio_transport.py, 0.3.38) without a sound
+"""Tests of the sound transport (audio_transport.py, 0.3.40) without a sound
 card: tests/simaudio.py puts the reference CPA1 device of tools/audio_link
 (protocol 3, toy wallet) behind the channel model, in virtual time.
 
     python test_audio_transport.py          (about a minute of CPU)
 
 Needs numpy scipy cryptography reedsolo (the reference of tools/audio_link).
-Checks: quiet start, the code TYPED from the device screen (a typo, then
-right; never shown by the PC), INFO / PING / STATUS, a request of the
+Checks (handshake v2, the device checks the code): the code TYPED before
+the call (a typo -> ABORT 9, a NEW code on the device, then right; never
+sent over the sound), quiet start, INFO / PING / STATUS, a request of the
 public keys saved by Exchange, a file sent with Exchange and its result
-saved, progress lines, CLOSE at the end; the user pressing "Не совпадает";
-a device that never answers; 3 wrong codes, cancel, wrong codes after the
-device already confirmed (sealed CLOSE); the CLI options.
+saved, progress lines, CLOSE at the end; 3 wrong codes (device locked),
+cancel (no try spent), a device that never answers. Old firmware (v1):
+fallback after ABORT 3, "Не совпадает", 3 wrong codes, cancel, wrong codes
+after the device already confirmed (sealed CLOSE); the CLI options.
 """
 import os
 import shutil
@@ -49,7 +51,16 @@ def typer(io, typed, asked=None, after_confirm=False):
     def ask(i, tries, name):
         if asked is not None:
             asked.append((i, tries))
-        end = time.time() + 30           # the user reads the code once the device shows it
+        if io.dev.hs == 2:               # v2: the code is on the screen from the start
+            w = typed[min(i, len(typed) - 1)]
+            if w == "cancel":
+                return None
+            if w == "short":
+                typed.pop(0) if isinstance(typed, list) else None
+                return "12 34"
+            c = io.code
+            return c[:3] + " " + c[3:] if w == "right" else "%06d" % ((int(c) + 1) % 1000000)
+        end = time.time() + 30           # v1: the user reads the code once the device shows it
         while time.time() < end and not (io.dev.session and io.dev.session.sas):
             time.sleep(0.01)
         if after_confirm:
@@ -73,11 +84,12 @@ def test_session_and_exchange():
                                on_code=lambda e, n: codes.append((e, n)), on_status=status.append)
     check(asked == [(0, 3), (1, 3)], "asked twice, 3 tries: %r" % asked)
     check(codes == [("wrong", 2), ("ok", 2)], "code events %r" % codes)
-    check(tr.ep.session.state == "confirmed", "confirmed after open")
+    check(tr.ep.session.state == "confirmed" and tr.hs == 2, "confirmed after open (v2)")
+    check(len(io.codes) == 2 and io.dev.fails == 1, "a new code on the device after the wrong one %r"
+          % io.codes)
     check(tr.timeout >= 120, "long timeout over sound")
     check(any("-36 dBFS" in s for s in status), "quiet start at -36 dBFS")
-    check(io.dev.session.sas not in tr.describe() and
-          not any(io.dev.session.sas in s for s in status), "the PC never shows its code")
+    check(not any(c in s for s in status for c in io.codes), "the PC never shows a code")
     w = mwlink.Wallet(tr)
     tmp = tempfile.mkdtemp(prefix="mwaudio-")
     try:
@@ -106,9 +118,22 @@ def test_session_and_exchange():
     print("    virtual time %.0f s, %d PC bursts" % (io.t, io.played))
 
 
+def test_old_firmware():
+    print("firmware 0.3.38/0.3.39: ABORT 3 -> handshake v1, code compared here")
+    io = SimAudioIO(hs=1)
+    codes = []
+    tr = mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("right",)),
+                               on_code=lambda e, n: codes.append((e, n)))
+    check(tr.hs == 1 and tr.ep.session.state == "confirmed", "v1 session")
+    check(codes == [("ok_press", 3)], "code events %r" % codes)
+    w = mwlink.Wallet(tr)
+    check(w.info()["wallet"] == "borya", "INFO over v1")
+    w.close()
+
+
 def test_user_says_no():
-    print("the user presses 'Не совпадает'")
-    io = SimAudioIO(user="no")
+    print("old firmware: the user presses 'Не совпадает'")
+    io = SimAudioIO(user="no", hs=1)
     try:
         mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("right",)))
         check(False, "open must fail")
@@ -122,7 +147,7 @@ def test_no_device():
     io = SimAudioIO(chan="silent")
     t0 = time.time()
     try:
-        audio_transport.AudioTransport(io=io, ask_code=lambda *a: None, handshake_s=60)
+        audio_transport.AudioTransport(io=io, ask_code=lambda *a: "123456", handshake_s=60)
         check(False, "open must fail")
     except mwlink.LinkError as e:
         check("no answer" in str(e), "reason: %s" % e)
@@ -138,13 +163,40 @@ def test_max_volume():
     tr.close()
 
 
+def test_code_refusals_v2():
+    print("v2: code typed wrong 3 times / cancelled / not 6 digits")
+    io = SimAudioIO(chan="near")
+    try:
+        mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("wrong",)))
+        check(False, "3 wrong: open must fail")
+    except mwlink.LinkError as e:
+        check("typed wrong 3 times" in str(e), "3 wrong: reason %s" % e)
+    check(io.dev.fails == 3 and io.dev.locked and len(io.codes) == 4, "device locked after 3 (%d)"
+          % io.dev.fails)
+    check(io.closed, "3 wrong: sound card closed")
+    io = SimAudioIO(chan="near")
+    try:
+        mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("cancel",)))
+        check(False, "cancel: open must fail")
+    except mwlink.LinkError as e:
+        check("cancelled" in str(e), "cancel: reason %s" % e)
+    check(io.dev.fails == 0 and io.closed and not (io.dev.session and io.dev.session.state == "confirmed"),
+          "cancel: no try spent on the device, no session")
+    io = SimAudioIO(chan="near")
+    ev = []
+    tr = mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ["short", "right"]),
+                               on_code=lambda e, n: ev.append(e))
+    check(ev == ["format", "ok"] and io.dev.fails == 0, "4 digits asked again, no try spent %r" % ev)
+    tr.close()
+
+
 def test_code_refusals():
-    print("code typed wrong / cancelled")
+    print("old firmware: code typed wrong / cancelled")
     for label, typed, after, want, dev_state in (
             ("3 wrong codes", ("wrong",), False, "typed wrong 3 times", "aborted"),
             ("cancel", ("cancel",), False, "cancelled", "aborted"),
             ("3 wrong after the device confirmed", ("wrong",), True, "typed wrong 3 times", "closed")):
-        io = SimAudioIO(chan="near")
+        io = SimAudioIO(chan="near", hs=1)
         try:
             mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, typed, None, after))
             check(False, "%s: open must fail" % label)
@@ -171,8 +223,10 @@ def test_cli():
 def main():
     test_cli()
     test_max_volume()
+    test_old_firmware()
     test_user_says_no()
     test_no_device()
+    test_code_refusals_v2()
     test_code_refusals()
     test_session_and_exchange()
     print("%d failures" % len(FAILS))

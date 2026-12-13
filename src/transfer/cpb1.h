@@ -1,7 +1,7 @@
 // ============================================================================
 // CPB1 - the Bluetooth LE link, device side (0.3.39).
 //
-// Normative description: tools/docs/ble_link.md (v1.2). Python reference and
+// Normative description: tools/docs/ble_link.md (v2.0). Python reference and
 // tests: tools/ble_link/. This part has no platform code and is compiled
 // into the host tests (tools/test/test_ble.c):
 //
@@ -9,11 +9,14 @@
 //            frame (§6.3), W0 before the first CREDIT
 //   records  type u8 | len u32 | body (§7.1), type and length checked from
 //            the header before a byte of the body is stored (§12.3)
-//   session  HELLO / HELLO_R / REVEAL, X25519 with commit, 6-digit code,
-//            HKDF-SHA256, ChaCha20-Poly1305 with strict counters (§8)
+//   session  0.3.40, handshake v2: the device shows a random 6-digit code,
+//            the user types it on the PC, HELLO / HELLO_R / CONFIRM run a
+//            PAKE with it (crypto/pake.h) and the DEVICE checks the PC's
+//            confirmation - no button on the device; HKDF-SHA256,
+//            ChaCha20-Poly1305 with strict counters (§8)
 //   protocol 3 inside SEALED{LINK}, LOG events levels 0/1 (§9.6)
-//   progress "X KB of Y KB" (§7.2), timeouts T_HELLO / T_REVEAL / T_SAS /
-//            T_IDLE (§11.3)
+//   progress "X KB of Y KB" (§7.2), timeouts T_CODE / T_CONFIRM / T_IDLE
+//            (§11.3)
 //
 // The radio (NimBLE: advertising, GATT, address, power) lives in
 // hal/ble_nimble.cpp and calls this endpoint from its own task.
@@ -36,9 +39,9 @@ extern "C" {
 #define CPB1_MAX_BODY        300000u
 #define CPB1_MTU_PREF        247u
 #define CPB1_RX_WINDOW       32768u       // what the device grants the PC (PSRAM)
-#define CPB1_T_HELLO_MS      10000u
-#define CPB1_T_REVEAL_MS     10000u
-#define CPB1_T_SAS_MS        120000u
+#define CPB1_HS_VERSION      2            // handshake version (INFO, HELLO, HELLO_R)
+#define CPB1_T_CODE_MS       120000u      // connected, code on screen, waiting for HELLO
+#define CPB1_T_CONFIRM_MS    10000u       // HELLO_R sent, waiting for CONFIRM
 #define CPB1_T_IDLE_MS       600000u
 #define CPB1_PROGRESS_MIN    1024u
 #define CPB1_NAME_MAX        24           // device name in HELLO_R / ADV
@@ -63,12 +66,12 @@ extern const uint8_t cpb1_uuid_info[16];
 // record types
 #define CPB1_R_HELLO   0x01
 #define CPB1_R_HELLO_R 0x02
-#define CPB1_R_REVEAL  0x03
+#define CPB1_R_CONFIRM 0x03           // v2 (was REVEAL in v1)
 #define CPB1_R_ABORT   0x04
 #define CPB1_R_SEALED  0x10
 
 // ABORT / CLOSE reasons (§8.2)
-#define CPB1_E_COMMIT   1
+#define CPB1_E_COMMIT   1            // v1 only
 #define CPB1_E_USER     2
 #define CPB1_E_VERSION  3
 #define CPB1_E_SCREEN   4
@@ -76,6 +79,7 @@ extern const uint8_t cpb1_uuid_info[16];
 #define CPB1_E_CRYPTO   6
 #define CPB1_E_FORMAT   7
 #define CPB1_E_NAME     8
+#define CPB1_E_CODE     9            // v2: the PC's confirmation does not match the code
 
 // ---------------------------------------------------------------- helpers
 // "ColdPunk XXXX-XXXX" / "ColdPunk XXXX" / "ColdPunk ?XXXX" (§4.2).
@@ -97,7 +101,7 @@ typedef struct {
     size_t (*handle)(const uint8_t* msg, size_t len, uint8_t* out, size_t cap);
     // Next log line for the PC (levels 0/1 only go out, §9.6).
     bool   (*log_pop)(uint8_t* level, char* line, size_t cap);
-    // Random bytes for sk_dev / nonce_dev (NULL: mw_random_bytes).
+    // Random bytes for the code, y_dev, nonce_dev (NULL: mw_random_bytes).
     void   (*random)(void* out, size_t n);
     void*  (*alloc)(size_t n);            // NULL: malloc
     void   (*free)(void* p);
@@ -105,10 +109,9 @@ typedef struct {
 
 typedef enum {
     CPB1_S_IDLE = 0,      // no connection
-    CPB1_S_CONNECTED,     // waiting for HELLO (T_HELLO)
-    CPB1_S_HELLO,         // HELLO_R queued, waiting for REVEAL (T_REVEAL)
-    CPB1_S_SAS,           // keys derived: show the code, wait for the user (T_SAS)
-    CPB1_S_READY,         // code confirmed, protocol 3 runs
+    CPB1_S_CONNECTED,     // the code is on screen, waiting for HELLO (T_CODE)
+    CPB1_S_HELLO,         // HELLO_R queued, waiting for CONFIRM (T_CONFIRM)
+    CPB1_S_READY,         // the PC proved the code, protocol 3 runs
     CPB1_S_ENDED          // session over: the link must be dropped
 } cpb1_state_t;
 
@@ -118,7 +121,7 @@ typedef struct {
     bool     confirmed;          // this connection reached READY
     uint8_t  end_reason;         // CPB1_E_* (0 = closed normally)
     bool     end_by_peer;        // the PC sent ABORT / CLOSE
-    char     sas[8];             // "123456" while CPB1_S_SAS
+    char     code[8];            // "123456" while CONNECTED / HELLO (to show)
     char     peer_name[CPB1_PEER_SHOWN];
     bool     rx_prog;  uint32_t rx_done, rx_total;    // §7.2, bytes
     bool     tx_prog;  uint32_t tx_done, tx_total;
@@ -148,8 +151,6 @@ size_t      cpb1_dev_next_frame(cpb1_dev_t* d, uint8_t* out, size_t cap);
 // terminate the connection now.
 bool        cpb1_dev_drop_wanted(const cpb1_dev_t* d);
 void        cpb1_dev_tick(cpb1_dev_t* d, uint32_t now_ms);
-// The user's answer on the code screen.
-void        cpb1_dev_user_answer(cpb1_dev_t* d, bool match);
 // "Отключить" / the screen closes / lock: SEALED{CLOSE(reason)} when
 // confirmed, ABORT(reason) before, then drop.
 void        cpb1_dev_close(cpb1_dev_t* d, uint8_t reason);

@@ -32,9 +32,10 @@ def split_stream(data, mtu, seq0=0):
         out.append(frame_data(seq, data[i:i + room])); seq += 1
     return out
 
-def info_value(name, busy=False):
+HS_VERSION = 2               # 0.3.40: device-checked code (PAKE); 1 = old SAS handshake
+def info_value(name, busy=False, hs=HS_VERSION):
     n = name.encode()
-    return b"CPB1" + bytes([1, 1 if busy else 0, 3]) + struct.pack("<HH", W0, 247) + bytes([len(n)]) + n
+    return b"CPB1" + bytes([hs, 1 if busy else 0, 3]) + struct.pack("<HH", W0, 247) + bytes([len(n)]) + n
 
 # ----------------------------------------------------------------- protocol 3 message
 P3_MAGIC = bytes([0x4D, 0x57, 0x50, 0x4B, 0xC7, 0x3A, 0x5E, 0x91])
@@ -52,6 +53,36 @@ def hello_body(link_id, cmt, prog):
 def hello_r_body(pk_dev, nonce_dev, dev_name):
     n = dev_name.encode(); return bytes([1, 0]) + pk_dev + nonce_dev + bytes([3, len(n)]) + n
 def reveal_body(pk_pc, nonce_pc): return pk_pc + nonce_pc
+
+# --- handshake v2 (0.3.40, ble_link.md §8): HELLO / HELLO_R / CONFIRM
+R_HELLO, R_HELLO_R, R_CONFIRM, R_ABORT, R_SEALED = 0x01, 0x02, 0x03, 0x04, 0x10
+ABORT_CODE = 9                # ABORT reason: the code typed on the PC is wrong
+def hello2_body(link_id, nonce_pc, y_pc_share, prog):
+    p = prog.encode()
+    return bytes([2, 0]) + struct.pack("<I", link_id) + nonce_pc + y_pc_share + bytes([len(p)]) + p
+def hello2_sid(hello_b): return bytes(hello_b[2:22])           # link_id | nonce_pc
+def hello2_parse(b):
+    if len(b) < 55 or b[0] != 2 or b[1] != 0 or len(b) != 55 + b[54]: raise ValueError("HELLO v2")
+    return struct.unpack("<I", b[2:6])[0], bytes(b[6:22]), bytes(b[22:54]), b[55:].decode()
+def hello2_r_body(y_dev_share, nonce_dev, tag_dev, dev_name):
+    n = dev_name.encode()
+    return bytes([2, 0]) + y_dev_share + nonce_dev + tag_dev + bytes([3, len(n)]) + n
+def hello2_r_parse(b):
+    if len(b) < 68 or b[0] != 2 or b[1] != 0 or len(b) != 68 + b[67]: raise ValueError("HELLO_R v2")
+    return bytes(b[2:34]), bytes(b[34:50]), bytes(b[50:66]), b[66], b[68:].decode()
+def transcript2(hello_b, hello_r_b):
+    """th = SHA-256("ColdPunk-ble-v2" | u32 len | HELLO | u32 len | HELLO_R without tag_dev)."""
+    r = bytes(hello_r_b[:50]) + bytes(hello_r_b[66:])
+    h = hashlib.sha256(b"ColdPunk-ble-v2")
+    h.update(struct.pack("<I", len(hello_b))); h.update(hello_b)
+    h.update(struct.pack("<I", len(r))); h.update(r)
+    return h.digest()
+def ci2(dev_name): return b"cpb2 " + dev_name.encode()
+def session_keys2(isk, th):
+    """-> k_pd, k_dp, tag_dev (in HELLO_R), tag_pc (CONFIRM body)."""
+    prk = hkdf_extract(th, isk)
+    return (hkdf_expand(prk, b"cpb2 key pc->dev", 32), hkdf_expand(prk, b"cpb2 key dev->pc", 32),
+            hkdf_expand(prk, b"cpb2 confirm dev", 16), hkdf_expand(prk, b"cpb2 confirm pc", 16))
 
 # ----------------------------------------------------------------- crypto
 def hkdf_extract(salt, ikm): return hmac.new(salt, ikm, hashlib.sha256).digest()

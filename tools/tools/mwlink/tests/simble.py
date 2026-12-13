@@ -4,9 +4,10 @@ tools/ble_link/test_client.py), with a toy protocol-3 wallet behind it
 ("borya": INFO, PING, STATUS, PUT -> result in the outbox, GET, CLEAR, REQ).
 No radio: SimLink passes the GATT frames in memory.
 
-    dev = SimBleDevice(answer=True)
+    dev = SimBleDevice()                 handshake v2 (0.3.40): the device checks the code
+    dev = SimBleDevice(hs=1, answer=True) old firmware 0.3.39: SAS + "Совпадает"
     tr = BleTransport(scan_fn=dev.scan_fn(), link_factory=dev.link, ask_code=...)
-    dev.sas      the code shown on the device screen
+    dev.shown    the code on the device screen (v2: new for every connection)
 """
 import asyncio
 import hashlib
@@ -21,7 +22,9 @@ if REF not in sys.path:
 
 from cpb1_ref import (W0, F_DATA, F_CREDIT, F_CLOSE, frame_data, frame_credit,  # noqa: E402
                       record, hello_r_body, x25519_pub, x25519, commit, session_keys,
-                      transcript, confirmed_inner, seal, open_sealed, p3_message)
+                      transcript, confirmed_inner, seal, open_sealed, p3_message,
+                      hello2_parse, hello2_sid, hello2_r_body, transcript2, ci2, session_keys2)
+import pake                                                                      # noqa: E402
 
 def p3_parse(m):
     n = struct.unpack("<I", m[12:16])[0]
@@ -75,7 +78,8 @@ class SimLink:
 
     async def open(self):
         self.dev.attach(self)
-        return b"CPB1\x01"
+        self.hs = self.dev.hs
+        return b"CPB1" + bytes([self.dev.hs])
 
     async def write(self, f):
         if self.closed:
@@ -89,14 +93,25 @@ class SimLink:
 
 class SimBleDevice:
     def __init__(self, name="ColdPunk 1A2B-3C4D", dev_id="1A2B-3C4D", answer=True, mtu=247,
-                 window=32768, others=()):
+                 window=32768, others=(), hs=2):
         self.name, self.id, self.answer, self.mtu, self.window = name, dev_id, answer, mtu, window
+        self.hs = hs
         self.others = list(others)
         self.wallet = ToyWallet()
+        self.lk = None; self.close_seen = False
+        self.got = []; self.aborts = []; self.connections = 0; self.fails = 0; self.codes = []
+        self._reset()
+
+    def _reset(self):
+        """A new connection: fresh link state and (v2) a new code on the screen."""
         self.buf = b""; self.seq_in = self.seq_out = 0; self.consumed = 0; self.limit = W0
         self.granted_at = 0; self.ctr_in = self.ctr_out = 0
-        self.sas = None; self.closed = False; self.close_seen = False; self.lk = None
-        self.got = []; self.aborts = []
+        self.sas = None; self.closed = False
+        self.code = pake.random_code() if self.hs == 2 else None
+
+    @property
+    def shown(self):
+        return self.code if self.hs == 2 else self.sas
 
     def scan_fn(self):
         async def scan(seconds):
@@ -111,6 +126,11 @@ class SimBleDevice:
         return SimLink(self)
 
     def attach(self, lk):
+        if self.fails >= 3:
+            raise ConnectionError("device stopped advertising after 3 failed attempts")
+        self.connections += 1
+        self._reset()
+        self.codes.append(self.code)
         self.lk = lk
         self.loop = asyncio.get_event_loop()
 
@@ -146,6 +166,8 @@ class SimBleDevice:
             self.on_record(t, body)
 
     def on_record(self, t, b):
+        if self.hs == 2:
+            return self.on_record2(t, b)
         if t == 0x01:
             self.hb = b; self.sk = os.urandom(32); self.nonce = os.urandom(16)
             self.hrb = hello_r_body(x25519_pub(self.sk), self.nonce, self.name)
@@ -161,6 +183,33 @@ class SimBleDevice:
         elif t == 0x04:
             self.aborts.append(b[0]); self.closed = True
         elif t == 0x10:
+            self.on_sealed(b)
+
+    def on_record2(self, t, b):
+        if t == 0x01:
+            if b[0] != 2:
+                self.send(record(0x04, b"\x03")); self.closed = True; return
+            self.link_id, _n, y_pc, _p = hello2_parse(b); sid = hello2_sid(b)
+            g = pake.generator(self.code, ci2(self.name), sid); y = os.urandom(32)
+            y_dev = pake.share(y, g); isk = pake.isk(y, y_pc, y_pc, y_dev, sid)
+            r0 = hello2_r_body(y_dev, os.urandom(16), bytes(16), self.name)
+            self.kpd, self.kdp, tdev, self.tpc = session_keys2(isk, transcript2(b, r0))
+            self.send(record(0x02, hello2_r_body(y_dev, r0[34:50], tdev, self.name)))
+        elif t == 0x03:
+            if b != self.tpc:
+                self.fails += 1; self.aborts.append(9)
+                self.send(record(0x04, b"\x09")); self.closed = True; return
+            self.fails = 0
+            self.send(seal(self.kdp, self.link_id, 0, confirmed_inner(self.id))); self.ctr_out = 1
+        elif t == 0x04:
+            self.aborts.append(b[0]); self.closed = True
+            if b[0] == 9:
+                self.fails += 1
+        elif t == 0x10:
+            self.on_sealed(b)
+
+    def on_sealed(self, b):
+        if True:
             inner = open_sealed(self.kpd, self.link_id, self.ctr_in, b); self.ctr_in += 1
             if inner[0] == 0x03:
                 self.close_seen = True; self.closed = True; return

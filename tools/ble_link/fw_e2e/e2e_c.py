@@ -17,14 +17,13 @@ class CLink:
     async def write(l, f):
         await asyncio.sleep(0); L.shim_frame(f, len(f)); l.pump()
     async def disconnect(l): l.closed = True
-async def sess(mtu, get_len, name, did, chosen, ok=True, typed=None):
+async def sess(mtu, get_len, name, did, chosen, typed=None):
     assert L.shim_open(name.encode(), did.encode(), mtu, get_len) == 0
     link = CLink(mtu); prog = []; logs = []
     async def ask(i):
         await asyncio.sleep(0.01)
-        sas = ctypes.create_string_buffer(8); L.shim_sas(sas)
-        L.shim_answer(1 if ok else 0); link.pump()
-        return typed or sas.value.decode()
+        code = ctypes.create_string_buffer(8); L.shim_code(code)   # read from the device screen
+        return typed or code.value.decode()
     c = Cpb1Client(link, chosen, ask_code=ask, on_progress=lambda *a: prog.append(a))
     c.on_log = lambda lv, t: logs.append(t)
     try:
@@ -45,9 +44,12 @@ check(run(23, 3000, "ColdPunk 1A2B-3C4D", "1A2B-3C4D", "ColdPunk 1A2B-3C4D"))
 check(run(247, 250000, "ColdPunk 1A2B-3C4D", "1A2B-3C4D", "ColdPunk 1A2B-3C4D"))
 check(run(247, 100, "ColdPunk 7F3A", "1A2B-3C4D", "ColdPunk 7F3A"))
 check(run(247, 100, "ColdPunk 1A2B-3C4D", "1A2B-3C4D", "ColdPunk 0000-0000"))
-check(run(247, 100, "ColdPunk 1A2B-3C4D", "1A2B-3C4D", "ColdPunk 1A2B-3C4D", ok=False))
 check(run(247, 100, "ColdPunk 1A2B-3C4D", "1A2B-3C4D", "ColdPunk 1A2B-3C4D", typed="000001"))
+assert L.shim_end_reason() == 9 and not L.shim_confirmed()     # the device saw ABORT 9, no session
+check(run(247, 100, "ColdPunk 1A2B-3C4D", "1A2B-3C4D", "ColdPunk 1A2B-3C4D", typed="12 34 56"))
 
-want = ['ok','ok','ok',3,4,8]
-assert [r[0] for r in RES] == want, [r[0] for r in RES]
+want = ['ok','ok','ok',3,8,None]
+got = [r[0] for r in RES]
+# the last one: "123456" is right only by chance (1 in 10^6)
+assert got[:5] == want[:5] and got[5] in ('ok', 8), got
 print('all CPB1 C-device e2e scenarios ok')

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-# CPA1 protocol / security tests (no audio): session, MITM, replay, tamper,
-# ACK forgery, streams with loss and index wrap-around, record limits.
+# CPA1 protocol / security tests (no audio): session (handshake v2: the
+# device checks the code, PAKE; v1: commit + SAS, firmware 0.3.38/0.3.39),
+# MITM, wrong code, replay, tamper, ACK forgery, streams with loss and index
+# wrap-around, record limits.
 import sys, struct, unittest, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 from cpa1_ref import record, p3_message, commit, burst_header, data_block, ctrl_block, make_burst
 from cpa1_proto import (Session, Endpoint, TxStream, RxStream, parse_records, p3_parse,
-                        REC_SEALED, REC_ABORT, REC_REVEAL, IN_LINK)
+                        REC_SEALED, REC_ABORT, REC_REVEAL, REC_CONFIRM, REC_HELLO, IN_LINK)
+import pake
 from cpa1_rx import find_bursts, receive
 
 def det_rng(*chunks):
@@ -23,17 +26,127 @@ def pump(a, b):
                 for t, body in parse_records(bytearray(rec)): d.feed(t, body)
         if not moved: return
 
-def pair(link=0x11223344):
-    pc = Session("pc", link); dev = Session("dev", link)
+def move(a, b):
+    """Deliver what a has queued to b (one direction, once)."""
+    while a.out:
+        for t, body in parse_records(bytearray(a.out.pop(0))): b.feed(t, body)
+
+CODE = "482913"
+# audio_link.md appendix B (vectors.py, "P ..." lines): code 181136, link 0x11223344
+VEC2 = {
+    "HELLO": "013c000000020044332211a0a1a2a3a4a5a6a7a8a9aaabacadaeaffb0f6053f1911bcefa04e3ab62978082eacf2b74fcabe4898961dbf9f4c5cc76056d77706331",
+    "HELLO_R": "024400000002000c951475e10b90d370df7a8ac4826931b3a25bed7f5a49560fefee5d5936e670b0b1b2b3b4b5b6b7b8b9babbbcbdbebf090330060ceac9e3a25662b43625ad66d371",
+    "CONFIRM": "03100000009a9741f8acd36771c1d59f7d9b2e8766",
+    "CONFIRMED": "1019000000000000000000000071f4e5663595584b9693872ffd9d95621f",
+}
+def pair(link=0x11223344, code=CODE, pc_code=None):
+    """v2 up to the PC's CONFIRM: pc 'wait_confirm' (CONFIRM queued), dev 'wait_pc_confirm'."""
+    pc = Session("pc", link, code=pc_code or code); dev = Session("dev", link, code=code)
+    move(pc, dev); move(dev, pc)
+    return pc, dev
+
+def confirm_dev(pc, dev):
+    """The device gets CONFIRM: confirmed, sealed CONFIRMED queued (PC not yet)."""
+    move(pc, dev)
+
+def pair1(link=0x11223344):
+    pc = Session("pc", link, hs=1); dev = Session("dev", link, hs=1)
     pump(pc, dev)
     return pc, dev
 
-class TestSession(unittest.TestCase):
+class TestSessionV2(unittest.TestCase):
+    def test_vectors_match_spec(self):
+        # audio_link.md appendix B (vectors.py prints them)
+        y_pc = bytes(range(1, 33)); y_dev = bytes(range(0x21, 0x41))
+        n_pc = bytes(0xA0 + i for i in range(16)); n_dev = bytes(0xB0 + i for i in range(16))
+        pc = Session("pc", 0x11223344, rng=det_rng(n_pc, y_pc), name=b"mwpc1", code="181136")
+        dev = Session("dev", 0x11223344, rng=det_rng(y_dev, n_dev), code="181136")
+        self.assertEqual(pc.out[0].hex(), VEC2["HELLO"])
+        move(pc, dev); self.assertEqual(dev.out[0].hex(), VEC2["HELLO_R"])
+        move(dev, pc); self.assertEqual(pc.out[0].hex(), VEC2["CONFIRM"])
+        move(pc, dev); self.assertEqual(dev.out[0].hex(), VEC2["CONFIRMED"])
+        move(dev, pc)
+        self.assertEqual(pc.state, "confirmed"); self.assertEqual(dev.state, "confirmed")
+
+    def test_right_code(self):
+        pc, dev = pair(); confirm_dev(pc, dev); move(dev, pc)
+        self.assertEqual((pc.state, dev.state), ("confirmed", "confirmed"))
+        pc.send_link(p3_message(1, 7, b"hi")); pump(pc, dev)
+        self.assertEqual(p3_parse(dev.links_in[0]), (1, 7, b"hi"))
+
+    def test_wrong_code(self):
+        pc, dev = pair(pc_code="482914")
+        self.assertEqual(pc.state, "aborted"); self.assertEqual(pc.abort_reason, 9); self.assertTrue(pc.wrong_code)
+        move(pc, dev)                                       # ABORT 9 to the device
+        self.assertEqual(dev.state, "aborted"); self.assertTrue(dev.attempt)
+
+    def test_device_refuses_wrong_confirm(self):
+        """A PC that skips its own check (or a MITM) sends a CONFIRM it cannot know."""
+        pc, dev = pair(pc_code="000000")
+        dev.feed(REC_CONFIRM, os.urandom(16))
+        self.assertEqual(dev.state, "aborted"); self.assertEqual(dev.abort_reason, 9)
+
+    def test_code_never_on_the_wire(self):
+        pc, dev = pair(); confirm_dev(pc, dev)
+        wire = b"".join(pc.out + dev.out) + pc.hello
+        self.assertNotIn(CODE.encode(), wire)
+
+    def test_mitm_one_guess_per_session(self):
+        """A MITM without the code: each session with the device is one guess
+        (1 in 10^6); the device ends it with ABORT 9 on the PC side's tag."""
+        wins = 0
+        for i in range(300):
+            guess = "%06d" % i
+            m_pc = Session("pc", 7, code=guess); dev = Session("dev", 7, code=CODE)
+            move(m_pc, dev); move(dev, m_pc)
+            if m_pc.state == "wait_confirm": move(m_pc, dev); wins += dev.state == "confirmed"
+        self.assertEqual(wins, 0)
+
+    def test_relay_other_session(self):
+        """CONFIRM from another session (other link_id / nonce) does not fit."""
+        pc1, dev1 = pair(5); pc2, dev2 = pair(5)
+        for t, b in parse_records(bytearray(pc1.out[0])): dev2.feed(t, b)
+        self.assertEqual(dev2.state, "aborted"); self.assertEqual(dev2.abort_reason, 9)
+
+    def test_low_order_share_rejected(self):
+        for bad in (bytes(32), b"\x01" + bytes(31)):
+            dev = Session("dev", 9, code=CODE)
+            from cpa1_ref import hello2_body, record as rec
+            dev.feed(REC_HELLO, hello2_body(9, bytes(16), bad, b"x"))
+            self.assertEqual(dev.state, "aborted"); self.assertEqual(dev.abort_reason, 6)
+
+    def test_old_pc_hello_refused(self):
+        pc1 = Session("pc", 9, hs=1); dev = Session("dev", 9, code=CODE)
+        move(pc1, dev)
+        self.assertEqual(dev.state, "idle")                     # silent: the PC's version probe
+        move(dev, pc1)
+        self.assertEqual((pc1.state, pc1.abort_reason), ("aborted", 3))
+
+    def test_old_device_refuses_v2(self):
+        pc = Session("pc", 9, code=CODE); dev1 = Session("dev", 9, hs=1)
+        move(pc, dev1); move(dev1, pc)
+        self.assertEqual(pc.state, "aborted"); self.assertEqual(pc.abort_reason, 3)
+
+    def test_endpoint_new_code_after_failed_attempt(self):
+        """Every session that got HELLO_R but no right CONFIRM costs a try and
+        changes the code; after 3 the device stops answering (audio_link.md §10.2)."""
+        dev = Endpoint("dev", link_id=0, rng=np.random.default_rng(2))
+        seen = [dev.code]
+        for k in range(3):
+            dev.session = Session("dev", 100 + k, code=dev.code)
+            pc = Session("pc", 100 + k, code="%06d" % ((int(dev.code) + 1) % 1000000))
+            move(pc, dev.session); move(dev.session, pc); move(pc, dev.session)
+            self.assertEqual(dev.session.state, "aborted")
+            dev._attempt_end(); seen.append(dev.code)
+        self.assertEqual(dev.fails, 3); self.assertTrue(dev.locked)
+        self.assertEqual(len(seen), 4)
+
+class TestSessionV1(unittest.TestCase):
     def test_vectors_match_spec(self):
         sk_pc = bytes(range(1, 33)); sk_dev = bytes(range(0x21, 0x41))
         n_pc = bytes(0xA0 + i for i in range(16)); n_dev = bytes(0xB0 + i for i in range(16))
-        pc = Session("pc", 0x11223344, rng=det_rng(sk_pc, n_pc), name=b"mwpc1")
-        dev = Session("dev", 0x11223344, rng=det_rng(sk_dev, n_dev))
+        pc = Session("pc", 0x11223344, rng=det_rng(sk_pc, n_pc), name=b"mwpc1", hs=1)
+        dev = Session("dev", 0x11223344, rng=det_rng(sk_dev, n_dev), hs=1)
         self.assertEqual(pc.out[0].hex(), "012c000000010044332211bef15d06c9bf387202aa8645ea9db196b1cb188e38e7b6f8978ba7868f1f8e7d056d77706331")
         pump(pc, dev)
         self.assertEqual(pc.sas, "891803"); self.assertEqual(dev.sas, "891803")
@@ -43,20 +156,20 @@ class TestSession(unittest.TestCase):
         self.assertEqual(pc.state, "confirmed")
 
     def test_link_after_confirm(self):
-        pc, dev = pair(); self.assertEqual(dev.state, "wait_user"); self.assertEqual(pc.state, "wait_confirm")
+        pc, dev = pair1(); self.assertEqual(dev.state, "wait_user"); self.assertEqual(pc.state, "wait_confirm")
         dev.user_answer(True); pump(pc, dev)
         pc.send_link(p3_message(1, 7, b"hi")); pump(pc, dev)
         self.assertEqual(p3_parse(dev.links_in[0]), (1, 7, b"hi"))
 
     def test_user_rejects(self):
-        pc, dev = pair(); dev.user_answer(False); pump(pc, dev)
+        pc, dev = pair1(); dev.user_answer(False); pump(pc, dev)
         self.assertEqual(dev.state, "aborted"); self.assertEqual(pc.state, "aborted"); self.assertEqual(pc.abort_reason, 2)
 
     def test_mitm_codes_differ(self):
         """Attacker runs one session with the PC and one with the device."""
         matches = 0
         for i in range(3000):
-            pc = Session("pc", 7); m_dev = Session("dev", 7); m_pc = Session("pc", 7); dev = Session("dev", 7)
+            pc = Session("pc", 7, hs=1); m_dev = Session("dev", 7, hs=1); m_pc = Session("pc", 7, hs=1); dev = Session("dev", 7, hs=1)
             pump(pc, m_dev); pump(m_pc, dev)
             self.assertEqual(pc.sas, m_dev.sas); self.assertEqual(dev.sas, m_pc.sas)
             matches += pc.sas == dev.sas
@@ -64,16 +177,16 @@ class TestSession(unittest.TestCase):
 
     def test_commit_binds_pc_key(self):
         """Attacker swaps the PC's REVEAL for its own key: commit check fails."""
-        pc = Session("pc", 9); dev = Session("dev", 9)
+        pc = Session("pc", 9, hs=1); dev = Session("dev", 9, hs=1)
         dev.feed(*parse_records(bytearray(pc.out.pop(0)))[0])        # HELLO
         hello_r = dev.out.pop(0); pc.feed(*parse_records(bytearray(hello_r))[0])
         pc.out.pop(0)                                                 # drop real REVEAL
-        fake = Session("pc", 9)
+        fake = Session("pc", 9, hs=1)
         dev.feed(REC_REVEAL, fake.pk + fake.nonce)
         self.assertEqual(dev.state, "aborted"); self.assertEqual(dev.abort_reason, 1)
 
     def test_low_order_key_rejected(self):
-        pc = Session("pc", 9); dev = Session("dev", 9)
+        pc = Session("pc", 9, hs=1); dev = Session("dev", 9, hs=1)
         dev.feed(*parse_records(bytearray(pc.out.pop(0)))[0])
         zero = bytes(32); n = bytes(16)
         dev.cmt = commit(zero, n)                                     # attacker-made HELLO
@@ -81,7 +194,7 @@ class TestSession(unittest.TestCase):
         self.assertEqual(dev.state, "aborted"); self.assertEqual(dev.abort_reason, 6)
 
     def _confirmed(self):
-        pc, dev = pair(); dev.user_answer(True); pump(pc, dev); return pc, dev
+        pc, dev = pair1(); dev.user_answer(True); pump(pc, dev); return pc, dev
 
     def test_replay_from_old_session(self):
         pc1, dev1 = self._confirmed(); pc1.send_link(p3_message(5, 0)); old = pc1.out[0]
@@ -110,7 +223,7 @@ class TestSession(unittest.TestCase):
         self.assertEqual(dev.state, "confirmed"); self.assertEqual(pc.state, "confirmed")
 
     def test_sealed_before_confirm(self):
-        pc, dev = pair()
+        pc, dev = pair1()
         dev.feed(REC_SEALED, bytes(40))
         self.assertEqual(dev.state, "aborted"); self.assertEqual(dev.abort_reason, 7)
 
@@ -149,7 +262,7 @@ class TestAck(unittest.TestCase):
         self.pc = Endpoint("pc", link_id=5, rng=np.random.default_rng(1))
         self.dev = Endpoint("dev", link_id=5, rng=np.random.default_rng(2))
         self.pc.session, self.dev.session = pair(5)
-        self.dev.session.user_answer(True); pump(self.pc.session, self.dev.session)
+        confirm_dev(self.pc.session, self.dev.session); pump(self.pc.session, self.dev.session)
 
     def _ack(self, rec=7, vol=12, tag=None, ep=None):
         hdr = burst_header(1, 0, 2, 0, 1, 5, 0, 0)
@@ -192,14 +305,14 @@ class TestAck(unittest.TestCase):
         self.assertEqual(e.stats["acks_bad_tag"], 20)
 
     def test_forged_tag_during_handshake_no_lift(self):
-        # PC has the keys (HELLO_R + REVEAL done) but the code is not confirmed yet.
+        # PC has the keys (HELLO_R checked, CONFIRM sent) but CONFIRMED not opened yet.
         pc_s, dev_s = pair(5)
         self.assertEqual(pc_s.state, "wait_confirm")
         e = Endpoint("pc", link_id=5, rng=np.random.default_rng(3)); e.session = pc_s
         before = (e.data_prof, e.level)
         self.assertEqual(self._hammer(e, lambda a, h: os.urandom(8)), before)
         e2 = Endpoint("dev", link_id=5, rng=np.random.default_rng(4)); e2.session = dev_s
-        self.assertEqual(dev_s.state, "wait_user")
+        self.assertEqual(dev_s.state, "wait_pc_confirm")
         before = (e2.data_prof, e2.level)
         self.assertEqual(self._hammer(e2, lambda a, h: os.urandom(8)), before)
 
@@ -211,9 +324,9 @@ class TestAck(unittest.TestCase):
 
     def test_confirmed_burst_tag_lifts_limits(self):
         # The device tags from the burst that carries CONFIRMED; the PC checks
-        # it with the keys it has since REVEAL, before CONFIRMED is opened.
+        # it with the keys it has since HELLO_R, before CONFIRMED is opened.
         from cpa1_ref import ack_tag
-        pc_s, dev_s = pair(5); dev_s.user_answer(True)
+        pc_s, dev_s = pair(5); confirm_dev(pc_s, dev_s)
         e = Endpoint("pc", link_id=5, rng=np.random.default_rng(3)); e.session = pc_s
         self.assertEqual(pc_s.state, "wait_confirm")
         a, h = self._ack(rec=7)
@@ -221,11 +334,11 @@ class TestAck(unittest.TestCase):
         self.assertEqual(e.data_prof, 7)
 
     def test_device_rejects_valid_tag_before_user(self):
-        # Review 2026-12-12 #2: before "Совпадает" the real PC never tags, so a
-        # tag that verifies can only come from a MITM: the device drops it.
+        # Review 2026-12-12 #2: before the device accepted the code (v1: "Совпадает")
+        # the real PC never tags, so a tag that verifies is dropped.
         from cpa1_ref import ack_tag
         pc_s, dev_s = pair(5)
-        self.assertEqual(dev_s.state, "wait_user")
+        self.assertEqual(dev_s.state, "wait_pc_confirm")
         d = Endpoint("dev", link_id=5, rng=np.random.default_rng(4)); d.session = dev_s
         before = (d.data_prof, d.level)
         a, h = self._ack(rec=9, vol=12)
@@ -249,7 +362,7 @@ class TestAck(unittest.TestCase):
 class TestPhyLink(unittest.TestCase):
     def test_foreign_link_ignored_when_confirmed(self):
         dev = Endpoint("dev", link_id=5, rng=np.random.default_rng(2))
-        pc_s, dev.session = pair(5); dev.session.user_answer(True)
+        pc_s, dev.session = pair(5); confirm_dev(pc_s, dev.session)
         hdr = burst_header(0, 2, 1, 0, 0, 0xDEAD, 0, 0)
         x = make_burst(hdr, ctrl_block(bytes(52)), [], 2, 1).astype(float) / 32768
         x = np.concatenate([np.zeros(3000), x, np.zeros(3000)])

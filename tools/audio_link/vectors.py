@@ -1,4 +1,4 @@
-import sys, struct; sys.path.insert(0, '/home/user/ref')
+import sys, os, struct; sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__)))
 from cpa1_ref import *
 import reedsolo
 H=lambda b: b.hex()
@@ -76,3 +76,23 @@ x=make_burst(hdr, ctrl_block(ack+tag), [blk], 6, 2)
 print("B burst samples", len(x), "sha256", hashlib.sha256(x.astype('<i2').tobytes()).hexdigest())
 x0=make_burst(hdr_d, ctrl_block(ack+tag), [], 6, 2)
 print("B ack-only burst samples", len(x0), "sec %.3f"%(len(x0)/FS))
+# --- handshake v2 (0.3.40, appendix B): the device checks the code (PAKE)
+import pake
+code = "181136"
+y_pc = bytes(range(1, 33)); y_dev = bytes(range(0x21, 0x41))
+sid = struct.pack("<I", link) + n_pc
+g = pake.generator(code, CI2, sid)
+Y_pc, Y_dev = pake.share(y_pc, g), pake.share(y_dev, g)
+isk = pake.isk(y_pc, Y_dev, Y_pc, Y_dev, sid); assert isk == pake.isk(y_dev, Y_pc, Y_pc, Y_dev, sid)
+hb = hello2_body(link, n_pc, Y_pc, b"mwpc1")
+r0 = hello2_r_body(Y_dev, n_dev, 9, bytes(16))
+th2 = transcript2(link, hb, r0)
+k2, tdev, tpc = session_keys2(isk, th2)
+print("P code", code); print("P g", H(g)); print("P Y_pc", H(Y_pc)); print("P Y_dev", H(Y_dev))
+print("P isk", H(isk)); print("P th", H(th2))
+for n, v in k2.items(): print("P", n, H(v))
+print("P tag_dev", H(tdev)); print("P tag_pc", H(tpc))
+print("P HELLO", H(record(0x01, hb)))
+print("P HELLO_R", H(record(0x02, r0[:52] + tdev)))
+print("P CONFIRM", H(record(0x03, tpc)))
+print("P CONFIRMED", H(seal(k2["key dev->pc"], link, 0, b"\x01")))

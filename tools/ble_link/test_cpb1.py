@@ -91,4 +91,27 @@ except ValueError: pass
 # zero shared secret refused
 try: x25519(os.urandom(32), bytes(32)); raise SystemExit("zero not refused")
 except ValueError: pass
+# handshake v2 (PAKE): same code -> same keys and tags; wrong code, other
+# device name (relay) or other session -> the tags differ; low-order shares refused
+import pake
+def hs2(code_pc, code_dev, name_pc="ColdPunk 1A2B-3C4D", name_dev="ColdPunk 1A2B-3C4D"):
+    link = 7; n_pc = os.urandom(16); sid = struct.pack("<I", link) + n_pc
+    y1, y2 = os.urandom(32), os.urandom(32)
+    Ypc = pake.share(y1, pake.generator(code_pc, ci2(name_pc), sid))
+    Ydev = pake.share(y2, pake.generator(code_dev, ci2(name_dev), sid))
+    hb = hello2_body(link, n_pc, Ypc, "mwpc1")
+    hr = hello2_r_body(Ydev, os.urandom(16), bytes(16), name_dev)
+    kp = session_keys2(pake.isk(y1, Ydev, Ypc, Ydev, sid), transcript2(hb, hr))
+    kd = session_keys2(pake.isk(y2, Ypc, Ypc, Ydev, sid), transcript2(hb, hr))
+    return kp == kd
+for _ in range(20):
+    c = pake.random_code(); assert len(c) == 6 and c.isdigit()
+    assert hs2(c, c)
+    assert not hs2(c, "%06d" % ((int(c) + 1) % 1000000))
+    assert not hs2(c, c, name_pc="ColdPunk 9999-9999")
+for bad in (bytes(32), b"\x01" + bytes(31)):
+    try: pake.isk(os.urandom(32), bad, bad, bad, b"s"); raise SystemExit("low order not refused")
+    except ValueError: pass
+r = iter([b"\xff\xff\xff\xff", bytes([0x10, 0x32, 0x54, 0x06])])
+assert pake.code_from_random(lambda n: next(r)) == "181136"     # 0xffffffff is rejected, like pake.c
 print("all CPB1 reference tests passed")

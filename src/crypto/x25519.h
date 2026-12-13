@@ -19,6 +19,10 @@ void mw_x25519(uint8_t out[MW_X25519_LEN], const uint8_t scalar[MW_X25519_LEN],
                const uint8_t point[MW_X25519_LEN]);
 // out = X25519(scalar, 9): the public key of `scalar`.
 void mw_x25519_base(uint8_t out[MW_X25519_LEN], const uint8_t scalar[MW_X25519_LEN]);
+// 0.3.40: Elligator 2 map (RFC 9380 6.7.1), u-coordinate only: 32 bytes of
+// hash (bit 255 ignored) -> a point of the curve. Constant time. For the
+// PAKE generator (pake.h).
+void mw_x25519_map(uint8_t out[MW_X25519_LEN], const uint8_t r[MW_X25519_LEN]);
 
 #ifdef __cplusplus
 }

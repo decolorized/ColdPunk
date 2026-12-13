@@ -47,8 +47,9 @@ Dependencies: pyserial for serial, hidapi ("pip install hidapi") for HID.
 tools/docs/audio_link.md): open the wallet on the device, choose "Обмен
 звуком", put the device next to the PC speaker and microphone, then run
 `mwlink.py --audio info` (or any command). 2026-12-13: as over Bluetooth, TYPE
-the 6-digit code shown on the device (3 tries; the PC never shows its own
-code), then press "Совпадает" on the device. `--audio-in` /
+the 6-digit code shown on the device (3 tries). 0.3.40: the device checks the
+code itself (nothing to press there; a wrong code -> a new code on the device);
+older firmware: then press "Совпадает" on the device. `--audio-in` /
 `--audio-out` pick the sound devices (`mwlink.py --audio-list`), `--max-volume`
 the speaker limit in percent (default 70). Needs numpy scipy cryptography
 reedsolo sounddevice. Much slower than USB: a 20 KB file takes 15..60 s.
@@ -57,8 +58,10 @@ reedsolo sounddevice. Much slower than USB: a 20 KB file takes 15..60 s.
 tools/docs/ble_link.md, ble_client.md): open the wallet on the device, choose
 "Обмен по Bluetooth", then run `mwlink.py --ble info` (or any command). No
 pairing in Windows settings is needed or used. The program asks you to TYPE
-the 6-digit code shown on the device (3 tries); then press "Совпадает" on the
-device. `--ble NAME` picks the device by its name ("ColdPunk 1A2B-3C4D") or
+the 6-digit code shown on the device (3 tries). 0.3.40: the device checks it
+itself, the code never goes over the radio; after a wrong code the program
+reconnects and the device shows a NEW code. Firmware 0.3.39: then press
+"Совпадает" on the device. `--ble NAME` picks the device by its name ("ColdPunk 1A2B-3C4D") or
 ID when several are near; `--ble-list` lists them. Needs bleak cryptography.
 
 If the device resets in the middle of a command (it says "read error" or the
@@ -532,6 +535,23 @@ def find_hid_path():
         if d["product_id"] in USB_PIDS and d.get("usage_page", 0xFF00) == 0xFF00:
             return d["path"]
     return None
+
+
+def code_event_text(ev, left, lang="ru"):
+    """What the UIs say after the user typed the code (ble / audio transports).
+    ok: firmware 0.3.40+, the DEVICE checked the code itself (nothing to press);
+    ok_press: older firmware, the PC compared it, "Совпадает" is pressed on the device;
+    wrong: wrong code (0.3.40+: the device shows a NEW code); format: not 6 digits."""
+    ru = lang == "ru"
+    if ev == "ok":
+        return "Код верный, устройство его проверило" if ru else "code is right, the device checked it"
+    if ev == "ok_press":
+        return ("Код верный — нажмите на устройстве «Совпадает»" if ru else
+                "code is right - press 'Совпадает' on the device if you have not yet")
+    if ev == "format":
+        return "В коде 6 цифр, введите ещё раз" if ru else "the code has 6 digits, type it again"
+    return (("Код неверный, осталось попыток: %d. На устройстве будет новый код" if ru else
+             "wrong code (%d tries left); the device will show a new code") % left)
 
 
 def open_transport(kind="auto", port=None, timeout=10.0, **audio):
@@ -1186,8 +1206,7 @@ def main(argv=None):
     extra = {}
 
     def on_code(ev, left):
-        print("code is right - press 'Совпадает' on the device if you have not yet"
-              if ev == "ok" else "wrong code (%d tries left)" % left, file=sys.stderr)
+        print(code_event_text(ev, left, "en"), file=sys.stderr)
     if ble:
         extra = dict(on_code=on_code,
                      on_status=None if args.quiet else (lambda s: print("  " + s, file=sys.stderr)))
