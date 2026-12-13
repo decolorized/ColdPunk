@@ -23,6 +23,7 @@
 #include "../crypto/hash.h"
 #include "../crypto/memzero.h"
 #include "../crypto/random.h"
+#include "../hal/psram_static.h"
 
 // ---------------------------------------------------------------- magics
 static const uint8_t MAGIC_OUTPUTS[]   = MW_MAGIC_OUTPUTS;
@@ -792,7 +793,10 @@ static mw_err_t read_source(mw_reader_t* r, source_rec_t* s, uint32_t index,
 static mw_err_t walk_cd(mw_reader_t* r, mw_utx_entry_t* e, uint32_t txi,
                         mw_ff_diag_t* diag)
 {
-    static source_rec_t s;                       // ~3 KiB, keep off the stack
+    // 0.3.39: ~2.4 KB in PSRAM instead of internal .bss (Bluetooth needs it).
+    static source_rec_t* s_p;
+    if (!s_p) s_p = (source_rec_t*)mw_psram_static(sizeof *s_p);
+#define s (*s_p)
     uint64_t n = 0;
     mw_err_t err;
 
@@ -968,6 +972,7 @@ static mw_err_t walk_cd(mw_reader_t* r, mw_utx_entry_t* e, uint32_t txi,
     e->cd.len = (uint32_t)(r->pos - e->cd.off);
     return MW_OK;
 }
+#undef s
 
 mw_err_t mw_unsigned_set_parse(const uint8_t* plaintext, size_t len,
                                mw_unsigned_set_t* out, mw_ff_diag_t* diag)
@@ -1098,7 +1103,10 @@ static void dest_to_model(const dest_rec_t* d, mw_tx_destination_t* out)
 mw_err_t mw_unsigned_set_load_tx(const mw_unsigned_set_t* set, uint32_t index,
                                  mw_transaction_t* tx, mw_ff_diag_t* diag)
 {
-    static source_rec_t s;
+    // 0.3.39: ~2.4 KB in PSRAM instead of internal .bss (Bluetooth needs it).
+    static source_rec_t* s_p;
+    if (!s_p) s_p = (source_rec_t*)mw_psram_static(sizeof *s_p);
+#define s (*s_p)
     if (set == NULL || tx == NULL || set->data == NULL) {
         return MW_ERR_INVALID_ARG;
     }
@@ -1225,6 +1233,7 @@ mw_err_t mw_unsigned_set_load_tx(const mw_unsigned_set_t* set, uint32_t index,
     tx->fee = e->amount_in - e->amount_out;
     return MW_OK;
 }
+#undef s
 
 // -------------------------------------------------------- signed tx set
 static void write_span(mw_writer_t* w, const mw_unsigned_set_t* set, mw_span_t sp)

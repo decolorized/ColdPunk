@@ -3,6 +3,7 @@
 //
 // SPDX-License-Identifier: MIT
 #include "log.h"
+#include "psram_static.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -18,7 +19,7 @@ static struct {
     mw_log_lock_fn  unlock;
     void*           lock_ctx;
 
-    char            ring[MW_LOG_RING][MW_LOG_LINE_MAX];
+    char          (*ring)[MW_LOG_LINE_MAX];   // MW_LOG_RING lines, PSRAM (0.3.39)
     uint8_t         level[MW_LOG_RING];
     uint8_t         head;       // next slot to write
     uint8_t         tail;       // next slot to read
@@ -31,6 +32,11 @@ static void unlock_(void) { if (g.unlock) g.unlock(g.lock_ctx); }
 void mw_log_init(void) {
     if (g.inited) return;
     memset(&g, 0, sizeof(g));
+    // 0.3.39: 7.7 KB off the internal RAM (Bluetooth needs it). Once, for
+    // the life of the program.
+    static char (*s_ring)[MW_LOG_LINE_MAX];
+    if (!s_ring) s_ring = (char (*)[MW_LOG_LINE_MAX])mw_psram_static((size_t)MW_LOG_RING * MW_LOG_LINE_MAX);
+    g.ring = s_ring;
     g.inited = true;
 }
 
@@ -84,6 +90,7 @@ void mw_log_write(mw_log_level_t level, const char* tag, const char* fmt, ...) {
     lock_();
     if (g.sink) g.sink(level, line, g.sink_ctx);
 
+    if (!g.ring) { unlock_(); return; }        // before mw_log_init()
     uint8_t next = (uint8_t)((g.head + 1) % MW_LOG_RING);
     if (next == g.tail) {
         // Full: drop the OLDEST line, so the console shows what is happening
@@ -101,7 +108,7 @@ bool mw_log_pop(mw_log_level_t* level, char* out, size_t cap) {
     if (!out || cap == 0) return false;
     bool got = false;
     lock_();
-    if (g.tail != g.head) {
+    if (g.ring && g.tail != g.head) {
         snprintf(out, cap, "%s", g.ring[g.tail]);
         if (level) *level = (mw_log_level_t)g.level[g.tail];
         g.tail = (uint8_t)((g.tail + 1) % MW_LOG_RING);

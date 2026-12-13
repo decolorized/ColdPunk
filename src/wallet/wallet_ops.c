@@ -1,5 +1,6 @@
 // Wallet operations on exchange files - see wallet_ops.h.
 #include "wallet_ops.h"
+#include "../hal/psram_static.h"
 #include "ki_cache.h"
 
 #include "../monero/address.h"
@@ -618,7 +619,11 @@ mw_err_t mw_ops_unsigned_sign(const mw_account_keys_t* keys, mw_sign_session_t* 
                               uint8_t* out, size_t out_cap, size_t* out_len,
                               const mw_ops_cb_t* cb, mw_ops_error_t* er)
 {
-    static sign_scratch_t sc;          // ~9 KiB of key images: off the stack
+    // 0.3.39: ~4 KB in PSRAM instead of internal .bss (Bluetooth needs it);
+    // key images and pointers only, no secrets.
+    static sign_scratch_t* sc_p;
+    if (!sc_p) sc_p = (sign_scratch_t*)mw_psram_static(sizeof *sc_p);
+#define sc (*sc_p)
     mw_err_t e = MW_OK;
 
     if (!keys || !s || !out || !out_len || !s->set.data) return MW_ERR_INVALID_ARG;
@@ -822,6 +827,7 @@ done:
     scratch_free(&sc);
     return e;
 }
+#undef sc
 
 // ------------------------------------------------------------ export
 static size_t json_escape(const char* in, char* out, size_t cap)

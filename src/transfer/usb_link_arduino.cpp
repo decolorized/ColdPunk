@@ -58,6 +58,7 @@
 
 #include <string.h>
 #include <stdlib.h>
+#include "../hal/psram_static.h"
 
 extern "C" {
 mw_err_t mw_usb_link_init(void);
@@ -144,7 +145,7 @@ const uint8_t HID_REPORT_DESC[] = {
     0xC0                            // End Collection
 };
 
-// 128 x 63 B = ~8 KB of internal RAM: room for a burst of a large PUT while
+// 128 x 63 B = ~8 KB (PSRAM since 0.3.39): room for a burst of a large PUT while
 // the link task is busy sending a response or a log line.
 constexpr size_t HID_RING_SLOTS = 128;
 struct HidRing {
@@ -153,7 +154,9 @@ struct HidRing {
     volatile uint32_t tail;
     uint32_t overruns;
 };
-HidRing      g_ring;
+// 0.3.39: in PSRAM (8 KB less internal RAM, which Bluetooth needs); only
+// tasks touch it, never an ISR or code that runs with the cache off.
+HidRing&     g_ring = *static_cast<HidRing*>(mw_psram_static(sizeof(HidRing)));
 portMUX_TYPE g_ring_mux = portMUX_INITIALIZER_UNLOCKED;
 
 bool ring_push(const uint8_t* data, size_t n) {

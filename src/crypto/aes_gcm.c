@@ -23,6 +23,20 @@
 #endif
 #if defined(MW_AES_GCM_USE_MBEDTLS)
 #include "mbedtls/gcm.h"
+#include "esp_heap_caps.h"
+// 0.3.39: the AES peripheral moves the data by DMA through internal RAM. With
+// Bluetooth on, internal RAM ran down to 16 KB free (8 KB largest block) and
+// the hardware GCM failed while sealing the key image cache ("flash error",
+// emergency mode). Below this much DMA-capable internal RAM the portable
+// code is used; it gives the same bytes (checked at the first use).
+#  ifndef MW_AES_HW_MIN_BLOCK
+#    define MW_AES_HW_MIN_BLOCK (16u * 1024u)
+#  endif
+static int hw_room(void)
+{
+    return heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) >=
+           MW_AES_HW_MIN_BLOCK;
+}
 #endif
 
 // ---------------------------------------------------------------------------
@@ -380,7 +394,9 @@ static int hw_encrypt(const uint8_t key[32], const uint8_t* iv, size_t iv_len,
         rc = mbedtls_gcm_crypt_and_tag(&c, MBEDTLS_GCM_ENCRYPT, pt_len, iv, iv_len,
                                        aad, aad_len, pt, ct, MW_GCM_TAG_BYTES, tag);
     mbedtls_gcm_free(&c);
-    return (rc == 0) ? MW_AES_GCM_OK : MW_AES_GCM_BAD_ARG;
+    if (rc != 0)                                  // the peripheral failed: same result in software
+        return portable_encrypt(key, iv, iv_len, aad, aad_len, pt, pt_len, ct, tag);
+    return MW_AES_GCM_OK;
 }
 
 static int hw_decrypt(const uint8_t key[32], const uint8_t* iv, size_t iv_len,
@@ -396,9 +412,13 @@ static int hw_decrypt(const uint8_t key[32], const uint8_t* iv, size_t iv_len,
         rc = mbedtls_gcm_auth_decrypt(&c, ct_len, iv, iv_len, aad, aad_len,
                                       tag, MW_GCM_TAG_BYTES, ct, pt);
     mbedtls_gcm_free(&c);
-    if (rc != 0) {
+    if (rc == MBEDTLS_ERR_GCM_AUTH_FAILED) {
         if (ct_len) mw_memzero(pt, ct_len);
         return MW_AES_GCM_BAD_TAG;
+    }
+    if (rc != 0) {                                // the peripheral failed, not the tag
+        if (ct_len) mw_memzero(pt, ct_len);
+        return portable_decrypt(key, iv, iv_len, aad, aad_len, ct, ct_len, tag, pt);
     }
     return MW_AES_GCM_OK;
 }
@@ -442,7 +462,7 @@ int mw_aes256_gcm_encrypt(const uint8_t key[32],
     if (!gcm_args_ok(key, iv, iv_len, aad, aad_len, pt, pt_len, ct))
         return MW_AES_GCM_BAD_ARG;
 #if defined(MW_AES_GCM_USE_MBEDTLS)
-    if (hw_usable()) return hw_encrypt(key, iv, iv_len, aad, aad_len, pt, pt_len, ct, tag);
+    if (hw_room() && hw_usable()) return hw_encrypt(key, iv, iv_len, aad, aad_len, pt, pt_len, ct, tag);
 #endif
     return portable_encrypt(key, iv, iv_len, aad, aad_len, pt, pt_len, ct, tag);
 }
@@ -457,7 +477,7 @@ int mw_aes256_gcm_decrypt(const uint8_t key[32],
     if (!gcm_args_ok(key, iv, iv_len, aad, aad_len, ct, ct_len, pt))
         return MW_AES_GCM_BAD_ARG;
 #if defined(MW_AES_GCM_USE_MBEDTLS)
-    if (hw_usable()) return hw_decrypt(key, iv, iv_len, aad, aad_len, ct, ct_len, tag, pt);
+    if (hw_room() && hw_usable()) return hw_decrypt(key, iv, iv_len, aad, aad_len, ct, ct_len, tag, pt);
 #endif
     return portable_decrypt(key, iv, iv_len, aad, aad_len, ct, ct_len, tag, pt);
 }
@@ -611,7 +631,7 @@ mw_gcm_stream_t* mw_gcm_stream_new(const uint8_t key[32], const uint8_t* iv, siz
 {
     int hw = 0;
 #if defined(MW_AES_GCM_USE_MBEDTLS)
-    hw = hw_stream_usable();
+    hw = hw_room() && hw_stream_usable();
 #endif
     return stream_new(key, iv, iv_len, decrypting, hw);
 }

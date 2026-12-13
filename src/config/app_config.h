@@ -192,13 +192,16 @@
 // controller dynamic part ~25-30 KB = ~60 KB, plus room for the UI after
 // it. Was 96 KB (too cautious: refused on a real board), then 80 KB. The
 // worker stack must stay internal (it touches flash, see ble_nimble.cpp) and
-// is 12 KB now, so 84 KB. UI/IO buffers moved off .bss (hal/psram_static.h)
-// and the LVGL pool in PSRAM (lv_conf.h) give far more free internal RAM.
+// is 12 KB now. 2026-12-13 board: with Bluetooth on only 16 KB of internal
+// RAM (8 KB block) was left and sealing the key image cache failed, so the
+// threshold keeps ~28 KB for the rest (LittleFS, AES DMA, UI): 100 KB.
+// More buffers moved to PSRAM for it (HID ring, log ring, sign scratch,
+// unsigned-tx parse records: ~25 KB).
 #ifndef MW_BLE_WORKER_STACK
 #define MW_BLE_WORKER_STACK 12288
 #endif
 #ifndef MW_BLE_MIN_FREE_INTERNAL
-#define MW_BLE_MIN_FREE_INTERNAL (84u * 1024u)
+#define MW_BLE_MIN_FREE_INTERNAL (100u * 1024u)
 #endif
 // §8.3: upper limit of the device speaker, % of full scale (70 % = -9 dBFS RMS).
 #ifndef MW_AUDIO_MAX_VOL_PCT
