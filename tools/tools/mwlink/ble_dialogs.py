@@ -1,4 +1,4 @@
-"""Tk dialogs for the Bluetooth link (0.3.39), shared by mwlink_gui.py and
+"""Tk dialogs for the Bluetooth link (0.3.39) and the sound link, shared by mwlink_gui.py and
 monero-gui.py: type the code from the device screen, pick one of several
 devices. Both are non-blocking: they call done(value) once (None = cancel),
 so a worker thread can wait on a threading.Event meanwhile.
@@ -21,12 +21,13 @@ def code_dialog(root, name, try_no, tries, done, lang="ru"):
         win.resizable(False, False)
     except Exception:
         pass
-    text = (("Введите 6 цифр кода с экрана устройства %s.\n"
+    who = (" " + name) if name else ""
+    text = (("Введите 6 цифр кода с экрана устройства%s.\n"
              "Потом нажмите на устройстве «Совпадает».\n"
              "Попытка %d из %d.") if ru else
-            ("Type the 6-digit code shown on %s.\n"
+            ("Type the 6-digit code shown on the device%s.\n"
              "Then press 'Совпадает' on the device.\n"
-             "Try %d of %d.")) % (name, try_no + 1, tries)
+             "Try %d of %d.")) % (who, try_no + 1, tries)
     ttk.Label(win, text=text, justify="left").pack(fill="x", padx=12, pady=(12, 6))
     var = tk.StringVar(value="")
     entry = ttk.Entry(win, textvariable=var, width=12, font=("Consolas", 16), justify="center")

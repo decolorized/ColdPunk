@@ -1326,23 +1326,30 @@ class App:
 
     def _connect_audio(self):
         """0.3.38: обмен звуком (CPA1). Соединение открывается только после
-        того, как пользователь сравнил код и нажал «Совпадает» на устройстве,
+        того, как пользователь ввёл код с экрана устройства и нажал «Совпадает»,
         поэтому ждём в отдельном потоке."""
         import threading
         self.log("Звук: на устройстве должен быть открыт «Обмен звуком»; слушаю...", "ok")
         self.connect_btn.set_enabled(False)
 
-        def on_sas(code):
-            self.root.after(0, lambda: self.log(
-                f"КОД: {code[:3]} {code[3:]} — сравните с экраном устройства и нажмите там «Совпадает»", "ok"))
+        # 2026-12-13: код с экрана устройства вводится здесь, как для Bluetooth.
+        from ble_dialogs import UiAsk
+        ask = UiAsk(self.root, lambda fn: self.root.after(0, fn), lang="ru")
+
+        def on_code(ev, left):
+            text = ("Код верный — нажмите на устройстве «Совпадает»" if ev == "ok"
+                    else f"Код неверный, осталось попыток: {left}")
+            self.root.after(0, lambda: self.log(text, "ok" if ev == "ok" else "err"))
 
         def on_status(text):
             self.root.after(0, lambda: self.log(f"звук: {text}"))
 
         def job():
             try:
-                t = mwlink.open_transport("audio", None, timeout=10.0, on_sas=on_sas, on_status=on_status)
+                t = mwlink.open_transport("audio", None, timeout=10.0, ask_code=ask.ask_code,
+                                          on_code=on_code, on_status=on_status)
             except Exception as e:   # LinkError, ImportError (sounddevice / numpy ...)
+                ask.cancel()
                 err = e
                 def fail():
                     self.connect_btn.set_enabled(True)

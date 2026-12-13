@@ -4,9 +4,12 @@ sound link, tools/docs/audio_link.md.
 The PC is the initiator (§7.1): open the wallet on the device, choose
 "Обмен звуком" there (the device only listens), then connect here. The PC
 sends its first bursts quietly and raises the volume until the device
-answers (§8.4), both sides derive the session keys and show a 6-digit code;
-the user compares it with the code printed here and presses "Совпадает" on
-the device. From then on every protocol-3 message (PING, INFO, PUT, GET,
+answers (§8.4), both sides derive the session keys. 2026-12-13 (audio_link
+v4.4 §10.1, §10.4, same as Bluetooth): the device shows a 6-digit code and the
+user TYPES it here (3 tries; this program never shows its own code), then
+presses "Совпадает" on the device. Nothing is sealed before BOTH the device's
+CONFIRMED and the right code; a wrong code 3 times or "cancel" ends the
+session (ABORT 2, or a sealed CLOSE if the device had already confirmed). From then on every protocol-3 message (PING, INFO, PUT, GET,
 REQ, LOG ...) travels sealed (ChaCha20-Poly1305) inside CPA1 bursts, so
 Wallet / Exchange of mwlink.py work as over USB, only slower.
 
@@ -21,6 +24,7 @@ Half duplex, PC master: each turn the PC sends one burst and listens for the
 device's answer. While nothing moves the PC polls every IDLE_POLL_S seconds
 (the device sends only in answer to a PC burst).
 """
+import hmac
 import os
 import sys
 import threading
@@ -34,15 +38,17 @@ _REF = os.path.normpath(os.path.join(_HERE, "..", "..", "audio_link"))
 if _REF not in sys.path:
     sys.path.insert(0, _REF)
 
-from cpa1_ref import FS, CHIRP_UP_LEN                  # noqa: E402
+from cpa1_ref import FS, CHIRP_UP_LEN, record          # noqa: E402
 from cpa1_rx import find_bursts, receive               # noqa: E402
 from cpa1_proto import (Endpoint, Session, max_level_dbfs,  # noqa: E402
-                        IN_CLOSE, MAX_VOL_DEFAULT_PCT)
+                        IN_CLOSE, REC_ABORT, MAX_VOL_DEFAULT_PCT)
 
 REPLY_WAIT_S = 2.0      # §7.3 T_REPLY 1.5 s + sound card latency
 MAX_BURST_S = 11.0      # 8 s of data + header, chirps, ctrl
 IDLE_POLL_S = 2.0       # nothing to move: one empty burst every 2 s
 HANDSHAKE_S = 180.0     # quiet start + T_SAS (120 s) for the user
+CODE_TRIES = 3          # §10.4: typos allowed when the code is typed on the PC
+CLOSE_TURNS = 4         # turns spent delivering our ABORT / CLOSE before giving up
 ABORT_NAMES = {1: "commitment mismatch", 2: "the user said the code does not match",
                3: "protocol version", 4: "the screen was closed on the device",
                5: "timeout", 6: "crypto / counter error", 7: "bad record or order"}
@@ -132,21 +138,23 @@ def list_sound_devices():
 class AudioTransport:
     """mwlink transport: send(msg) / recv(timeout) of protocol-3 messages.
 
-    on_sas(code)     the 6-digit code to compare with the device (once per session)
+    ask_code(try_no, tries, name) -> str typed from the DEVICE screen, or None =
+                     cancel (worker thread; may block). Default: console input.
+    on_code(event, tries_left)  "ok" after a right code, "wrong" after a wrong one
     on_status(text)  short state lines (volume, profile, progress), optional
     max_volume_pct   upper limit of the PC speaker (§8.3), default 70 %
     io               SoundDeviceIO or a test stand-in (tests: SimAudioIO)
     """
     name = "audio"
 
-    def __init__(self, timeout=120.0, on_sas=None, on_status=None, max_volume_pct=None,
-                 io=None, input=None, output=None, handshake_s=HANDSHAKE_S):
+    def __init__(self, timeout=120.0, ask_code=None, on_code=None, on_status=None,
+                 max_volume_pct=None, io=None, input=None, output=None, handshake_s=HANDSHAKE_S):
         LinkError, _, _ = _link_errors()
         self.timeout = max(float(timeout), 120.0)   # a PUT of 20 KB takes 15..60 s
         self.port = "audio"
-        self.on_sas = on_sas or (lambda code: print(
-            "CODE: %s %s - compare it with the device screen and press the button there"
-            % (code[:3], code[3:]), file=sys.stderr))
+        self._ask = ask_code or _ask_console
+        self._on_code = on_code
+        self._code = None            # None: not asked yet; "asking"; "ok"; or the failure text
         self.on_status = on_status
         self.io = io if io is not None else SoundDeviceIO(input, output)
         self.ep = Endpoint("pc")
@@ -158,7 +166,6 @@ class AudioTransport:
         self._cv = threading.Condition()
         self._stop = False
         self._awaiting = 0           # messages sent, answers not yet back
-        self._sas_shown = False
         self._error = None
         self._last_prog = None
         self.turns = 0
@@ -169,8 +176,12 @@ class AudioTransport:
         with self._cv:
             while True:
                 st = self.ep.session.state
-                if st == "confirmed":
+                if st == "confirmed" and self._code == "ok":
                     break
+                if self._code not in (None, "asking", "ok"):
+                    why = self._code
+                    self._end_handshake()
+                    raise LinkError("sound link: %s" % why)
                 if self._error or st in ("aborted", "closed"):
                     why = self._error or ABORT_NAMES.get(self.ep.session.abort_reason,
                                                          "session %s" % st)
@@ -182,10 +193,79 @@ class AudioTransport:
                                     "open on it, the volume up, the device next to the PC?)")
                 self._cv.wait(0.2)
 
+    # ---- code typed on the PC (§10.4)
+    def _start_code_entry(self):
+        """Called under _cv once the session keys exist (after REVEAL)."""
+        self._code = "asking"
+        threading.Thread(target=self._code_worker, name="cpa1-code", daemon=True).start()
+
+    def _code_worker(self):
+        sas = self.ep.session.sas.encode()
+        wrong = 0
+        result = None
+        for i in range(CODE_TRIES):
+            try:
+                got = self._ask(i, CODE_TRIES, "")
+            except Exception:
+                got = None
+            with self._cv:
+                if self._code != "asking":       # the session already ended
+                    return
+            if got is None:
+                result = "cancelled"
+                break
+            digits = "".join(ch for ch in got if ch.isdigit()).encode()
+            if hmac.compare_digest(digits, sas):
+                result = "ok"
+                self._notify_code("ok", CODE_TRIES - wrong)
+                break
+            wrong += 1
+            self._notify_code("wrong", CODE_TRIES - wrong)
+        if result is None:
+            result = ("the code was typed wrong %d times - this may be a different device"
+                      % CODE_TRIES)
+        with self._cv:
+            if self._code == "asking":
+                self._code = result
+            self._cv.notify_all()
+
+    def _notify_code(self, ev, left):
+        if self._on_code:
+            try:
+                self._on_code(ev, left)
+            except Exception:
+                pass
+
+    def _end_handshake(self):
+        """Wrong code / cancel: ABORT(2); and a sealed CLOSE once the device's
+        CONFIRMED is (or turns out to be) open here, because after CONFIRMED the
+        device ignores plain records (§10.4). The session state is kept so a
+        CONFIRMED already on its way is still opened. Called under _cv."""
+        s = self.ep.session
+        if s.state not in ("aborted", "closed", "confirmed"):
+            s.out.append(record(REC_ABORT, bytes([2])))
+        self._closing = True
+        self._seal_close_if_confirmed()
+        self.ep._flush_session()
+        self._cv.notify_all()
+        t_end = time.monotonic() + 30.0
+        while self._thread.is_alive() and time.monotonic() < t_end and not self._error:
+            self._cv.wait(0.1)
+        self._cv.release()
+        try:
+            self._shutdown()
+        finally:
+            self._cv.acquire()
+
+    def _seal_close_if_confirmed(self):
+        s = self.ep.session
+        if s.state == "confirmed" and not getattr(self, "_close_sealed", False):
+            s.seal(bytes([IN_CLOSE, 2]))
+            self._close_sealed = True
+
     # ---- mwlink transport interface
     def describe(self):
-        d = self.io.describe() if hasattr(self.io, "describe") else "sound"
-        return "%s, code %s" % (d, self.ep.session.sas or "?")
+        return self.io.describe() if hasattr(self.io, "describe") else "sound"
 
     def send(self, msg):
         _, _, LinkDisconnected = _link_errors()
@@ -251,11 +331,25 @@ class AudioTransport:
                         self._cv.wait(IDLE_POLL_S)
                         if self._stop:
                             return
-                    if self.ep.session.state == "confirmed":
+                    if self.ep.session.state == "confirmed" and self._code == "ok":
                         while self._outq:
                             self.ep.session.send_link(self._outq.popleft())
                         self.ep._flush_session()
+                    closing = getattr(self, "_closing", False) and self._code != "ok"
+                    if closing:
+                        self._seal_close_if_confirmed()
+                        self.ep._flush_session()
                 self._turn()
+                if closing:
+                    # a refused code: a few turns deliver ABORT / CLOSE, then stop
+                    self._close_turns = getattr(self, "_close_turns", 0) + 1
+                    done = not self.ep.tx.has_data() and self._close_turns >= 2
+                    if done or self._close_turns >= CLOSE_TURNS or \
+                            self.ep.session.state in ("aborted", "closed"):
+                        with self._cv:
+                            self._error = "closed"
+                            self._cv.notify_all()
+                        return
                 st = self.ep.session.state
                 if st in ("aborted", "closed"):
                     with self._cv:
@@ -284,12 +378,8 @@ class AudioTransport:
         self.turns += 1
         with self._cv:
             s = ep.session
-            if s.sas and not self._sas_shown and s.state in ("wait_confirm", "confirmed"):
-                self._sas_shown = True
-                try:
-                    self.on_sas(s.sas)
-                except Exception:
-                    pass
+            if s.sas and self._code is None and s.state in ("wait_confirm", "confirmed"):
+                self._start_code_entry()
             if s.links_in:
                 self._inq.extend(s.links_in)
                 self._awaiting = max(0, self._awaiting - sum(
@@ -345,3 +435,12 @@ class AudioTransport:
             self.on_status("sound: %s, A%d/C%d, %.0f dBFS%s" % (
                 "answer" if ok else "no answer", meta["prof"], meta["ctrl"], meta["level"],
                 (", SNR %.0f dB" % snr) if snr is not None else ""))
+
+
+def _ask_console(try_no, tries, name):
+    """CLI: the code is typed from the device screen (it is never printed here)."""
+    try:
+        return input("Type the 6-digit code shown on the device (try %d of %d, empty = cancel): "
+                     % (try_no + 1, tries)).strip() or None
+    except (EOFError, KeyboardInterrupt):
+        return None

@@ -116,10 +116,14 @@ class Worker(threading.Thread):
             if kind == "audio":
                 # 0.3.38: over sound the link opens only after the user compared
                 # the code; until then this job waits (up to a few minutes).
+                # 2026-12-13: the code is TYPED here from the device screen, as for ble.
                 self.log("sound: 'Обмен звуком' must be open on the device; listening...")
-                extra = dict(on_sas=lambda c: self.emit("error", "CODE %s %s - compare it with the "
-                                                        "device and press 'Совпадает' there"
-                                                        % (c[:3], c[3:])),
+                ask = self.ble_ask
+
+                def on_code_a(ev, left):
+                    self.log("code is right - press 'Совпадает' on the device" if ev == "ok"
+                             else "wrong code, %d tries left" % left)
+                extra = dict(ask_code=ask.ask_code if ask else None, on_code=on_code_a,
                              on_status=lambda s: self.log(s))
             if kind == "ble":
                 # 0.3.39: the user types the code from the device screen here
@@ -136,7 +140,7 @@ class Worker(threading.Thread):
             try:
                 t = open_transport(kind, port or None, timeout=10.0, **extra)
             finally:
-                if kind == "ble" and self.ble_ask:
+                if kind in ("ble", "audio") and self.ble_ask:
                     self.ble_ask.cancel()        # a code dialog left open by a refused handshake
             w = Wallet(t, self.on_device_log)
             info = w.info()

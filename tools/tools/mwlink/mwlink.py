@@ -46,8 +46,9 @@ Dependencies: pyserial for serial, hidapi ("pip install hidapi") for HID.
 0.3.38: `--audio` runs the same commands over SOUND (CPA1, audio_transport.py,
 tools/docs/audio_link.md): open the wallet on the device, choose "Обмен
 звуком", put the device next to the PC speaker and microphone, then run
-`mwlink.py --audio info` (or any command). The program prints a 6-digit code;
-press "Совпадает" on the device when it shows the same code. `--audio-in` /
+`mwlink.py --audio info` (or any command). 2026-12-13: as over Bluetooth, TYPE
+the 6-digit code shown on the device (3 tries; the PC never shows its own
+code), then press "Совпадает" on the device. `--audio-in` /
 `--audio-out` pick the sound devices (`mwlink.py --audio-list`), `--max-volume`
 the speaker limit in percent (default 70). Needs numpy scipy cryptography
 reedsolo sounddevice. Much slower than USB: a 20 KB file takes 15..60 s.
@@ -542,7 +543,7 @@ def open_transport(kind="auto", port=None, timeout=10.0, **audio):
 
     audio (0.3.38): the CPA1 sound link (audio_transport.py); it returns
     only after the user confirmed the code on the device. Keyword arguments
-    go to AudioTransport (on_sas, on_status, max_volume_pct, input, output).
+    go to AudioTransport (ask_code, on_code, on_status, max_volume_pct, input, output).
 
     auto: the port given is tried first, falling back to HID when it cannot
     be opened (held by another program); without a port the wallet's HID
@@ -1158,7 +1159,9 @@ def main(argv=None):
             print("missing dependency: %s (pip install bleak cryptography)" % e, file=sys.stderr)
             return 2
         except Exception as e:
-            print("error: Bluetooth: %s" % e, file=sys.stderr)
+            from ble_transport import WINRT_HINT
+            print("error: Bluetooth: %s%s" % (e, WINRT_HINT if "winrt" in str(e) else ""),
+                  file=sys.stderr)
             return 2
         for name, rssi in devs:
             print("%-28s %s dBm" % (name, rssi))
@@ -1171,17 +1174,18 @@ def main(argv=None):
     kind = "hid" if args.hid else "audio" if args.audio else "ble" if ble else "auto"
     port = args.ble if ble else args.serial
     extra = {}
+
+    def on_code(ev, left):
+        print("code is right - press 'Совпадает' on the device if you have not yet"
+              if ev == "ok" else "wrong code (%d tries left)" % left, file=sys.stderr)
     if ble:
-        def on_code(ev, left):
-            print("code is right - press 'Совпадает' on the device if you have not yet"
-                  if ev == "ok" else "wrong code (%d tries left)" % left, file=sys.stderr)
         extra = dict(on_code=on_code,
                      on_status=None if args.quiet else (lambda s: print("  " + s, file=sys.stderr)))
     if args.audio:
         def dev(v):
             return int(v) if v is not None and v.isdigit() else v
         extra = dict(input=dev(args.audio_in), output=dev(args.audio_out),
-                     max_volume_pct=max(10, min(100, args.max_volume)),
+                     max_volume_pct=max(10, min(100, args.max_volume)), on_code=on_code,
                      on_status=None if args.quiet else (lambda s: print("  " + s, file=sys.stderr)))
         print("sound: listening for the device; 'Обмен звуком' must be open on it", file=sys.stderr)
     try:

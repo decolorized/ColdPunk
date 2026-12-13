@@ -50,6 +50,17 @@ ERROR_TEXT = {
 }
 
 
+# 'winrt._winrt' has no attribute '_C_API' and the like: the winrt-* packages
+# bleak installs on Windows are of mixed versions.
+WINRT_HINT = ("\nThe Windows Bluetooth packages are of mixed versions; update them together:\n"
+              "py -m pip install -U --force-reinstall bleak winrt-runtime "
+              "winrt-Windows.Devices.Bluetooth winrt-Windows.Devices.Bluetooth.Advertisement "
+              "winrt-Windows.Devices.Bluetooth.GenericAttributeProfile "
+              "winrt-Windows.Devices.Enumeration winrt-Windows.Devices.Radios "
+              "winrt-Windows.Foundation winrt-Windows.Foundation.Collections "
+              "winrt-Windows.Storage.Streams")
+
+
 def _link_errors():
     import mwlink
     return mwlink.LinkError, mwlink.LinkTimeout, mwlink.LinkDisconnected
@@ -157,7 +168,7 @@ class BleTransport:
             self._shutdown()
             if isinstance(e, ImportError):
                 raise
-            raise LinkError("Bluetooth: %s" % (e,))
+            raise LinkError("Bluetooth: %s%s" % (e, WINRT_HINT if "winrt" in str(e) else ""))
 
     # ---- opening
     def _status(self, text):

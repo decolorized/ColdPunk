@@ -143,6 +143,18 @@ def test_choose_device():
         check("no ColdPunk device" in str(e), "reason %s" % e)
 
 
+def test_winrt_hint():
+    print("broken winrt packages give the pip command")
+
+    async def broken(_s):
+        raise AttributeError("module 'winrt._winrt' has no attribute '_C_API'")
+    try:
+        mwlink.open_transport("ble", None, 10.0, scan_fn=broken, scan_s=0)
+        check(False, "must fail")
+    except mwlink.LinkError as e:
+        check("_C_API" in str(e) and "--force-reinstall" in str(e), "hint: %s" % e)
+
+
 def test_link_lost():
     print("the radio link breaks")
     dev = SimBleDevice()
@@ -242,6 +254,7 @@ def main():
     test_session_and_exchange()
     test_refusals()
     test_choose_device()
+    test_winrt_hint()
     test_link_lost()
     test_gui()
     print("%s: %d failure(s)" % ("FAIL" if FAILS else "OK", len(FAILS)))
