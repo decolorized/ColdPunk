@@ -237,20 +237,47 @@ async def scan(seconds=5.0):
 class BleakLink:
     def __init__(s, device):
         from bleak import BleakClient
-        s.on_notify = None; s.on_lost = None; s.mtu = 23; s.closing = False
+        import threading
+        s._cb = None; s._early = []; s._mu = threading.Lock(); s._loop = None
+        s.on_lost = None; s.mtu = 23; s.closing = False
         # No services= filter: it makes Windows 11 use Find By Type Value, and
         # NimBLE answers it with end handle 0xFFFF for the last service (legal
         # per spec), which Windows 11 rejects: "[WinError -2147024874] the
         # device does not recognize the command" (bleak issue #1968).
         s.cl = BleakClient(device, disconnected_callback=s._lost)
+    # The device may notify right after the subscription (CREDIT), before the
+    # Cpb1Client is built and sets on_notify: keep such frames and hand them
+    # over, in order, on the event loop once on_notify is set.
+    @property
+    def on_notify(s): return s._cb
+    @on_notify.setter
+    def on_notify(s, fn):
+        with s._mu:
+            s._cb = fn
+            if not (fn and s._early): return
+        if s._loop: s._loop.call_soon_threadsafe(s._flush)
+        else: s._flush()
+    def _flush(s):                              # on the event loop, like _rx
+        with s._mu:
+            batch, s._early = s._early, []
+            cb = s._cb
+        for f in batch: cb(f)
+    def _rx(s, _c, d):
+        f = bytes(d)
+        with s._mu:
+            cb = s._cb
+            if cb is None or s._early:          # keep the order behind held frames
+                s._early.append(f); return
+        cb(f)
     def _lost(s, _client):
         if s.on_lost and not s.closing: s.on_lost()
     async def open(s):
+        s._loop = asyncio.get_running_loop()
         await s.cl.connect()                    # no pair(): CPB1 never pairs
         s.mtu = max(23, min(getattr(s.cl, "mtu_size", 23), 247))
         info = await s.cl.read_gatt_char(INFO_UUID)
         if info[:4] != b"CPB1" or info[4] != 1: raise Cpb1Error(E_TRANSPORT, "not a CPB1 v1 device")
-        await s.cl.start_notify(TX_UUID, lambda _c, d: s.on_notify(bytes(d)))
+        await s.cl.start_notify(TX_UUID, s._rx)
         return info
     async def write(s, frame):
         await s.cl.write_gatt_char(RX_UUID, frame, response=False)

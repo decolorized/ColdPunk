@@ -403,8 +403,7 @@ void worker(void* param) {
         }
         xSemaphoreGive(g_b.mu);
     }
-    // The stack is in PSRAM (xTaskCreatePinnedToCoreWithCaps): such a task is
-    // deleted by mw_ble_stop() with vTaskDeleteWithCaps, not by itself.
+    // mw_ble_stop() deletes the task once it sees worker_done.
     g_b.worker_done = true;
     for (;;) vTaskSuspend(NULL);
 }
@@ -539,11 +538,15 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
     g_b.running = true;
     g_b.seq++;
     mw_link_set_ble(true, false);
-    // 0.3.39: the worker stack (8 KB) lives in PSRAM - it only runs our code and
-    // NimBLE calls, never with the flash cache off. Internal RAM is for NimBLE.
+    // The worker stack MUST be in internal RAM: the worker runs mw_link_handle(),
+    // which reads and writes LittleFS in the SPI flash, and esp_flash asserts
+    // that the stack of a task touching flash is internal
+    // (esp_task_stack_is_sane_cache_disabled). A PSRAM stack rebooted the
+    // board right after the code was typed. 12 KB: the same handler as the
+    // USB task plus CPB1 crypto on top.
     g_b.worker_done = false;
-    if (xTaskCreatePinnedToCoreWithCaps(worker, "cpb1", 8192, nullptr, 3, &g_b.worker, 1,
-                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    if (xTaskCreatePinnedToCore(worker, "cpb1", MW_BLE_WORKER_STACK, nullptr, 3,
+                                &g_b.worker, 1) != pdPASS) {
         g_b.worker = NULL;
         mw_ble_stop();
         return MW_ERR_MEMORY;
@@ -569,7 +572,7 @@ void mw_ble_stop(void) {
     g_b.stop = true;
     for (int i = 0; i < 100 && g_b.worker && !g_b.worker_done; ++i) delay(10);
     if (g_b.worker) {
-        if (g_b.worker_done) vTaskDeleteWithCaps(g_b.worker);
+        if (g_b.worker_done) vTaskDelete(g_b.worker);
         else MW_LOGE(TAG, "worker did not stop in 1 s");
         g_b.worker = NULL;
     }

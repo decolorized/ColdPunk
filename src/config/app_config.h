@@ -188,13 +188,17 @@
 #endif
 // §2.2: the controller needs internal RAM; refuse to start below this.
 // 0.3.39 estimate (sdkconfig of core 3.3.11): msys 12x256 + 24x320 = 11 KB,
-// HCI events ~3 KB, ACL buffers ~6 KB, host task 5 KB, our worker 8 KB,
+// HCI events ~3 KB, ACL buffers ~6 KB, host task 5 KB, our worker 12 KB,
 // controller dynamic part ~25-30 KB = ~60 KB, plus room for the UI after
-// it. Was 96 KB (too cautious: refused on a real board), then 80 KB; the
-// worker stack (8 KB) moved to PSRAM, so 72 KB. UI/IO buffers moved off .bss
-// (hal/psram_static.h) give ~31 KB more free internal RAM.
+// it. Was 96 KB (too cautious: refused on a real board), then 80 KB. The
+// worker stack must stay internal (it touches flash, see ble_nimble.cpp) and
+// is 12 KB now, so 84 KB. UI/IO buffers moved off .bss (hal/psram_static.h)
+// and the LVGL pool in PSRAM (lv_conf.h) give far more free internal RAM.
+#ifndef MW_BLE_WORKER_STACK
+#define MW_BLE_WORKER_STACK 12288
+#endif
 #ifndef MW_BLE_MIN_FREE_INTERNAL
-#define MW_BLE_MIN_FREE_INTERNAL (72u * 1024u)
+#define MW_BLE_MIN_FREE_INTERNAL (84u * 1024u)
 #endif
 // §8.3: upper limit of the device speaker, % of full scale (70 % = -9 dBFS RMS).
 #ifndef MW_AUDIO_MAX_VOL_PCT
