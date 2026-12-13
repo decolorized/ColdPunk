@@ -8,7 +8,9 @@ PING/INFO/PUT/GET/STATUS/CLEAR/REQ. Транспорт и обмен файла�
 делегированы модулю mwlink.py, который должен лежать рядом.
 
 Что делает GUI:
-  • Переключатель транспорта: Авто / Serial / HID.
+  • Переключатель транспорта: Авто / Serial / HID / Звук / Bluetooth.
+    Bluetooth (0.3.39, CPB1): без сопряжения в Windows; код с экрана
+    устройства вводится здесь (3 попытки), потом «Совпадает» на устройстве.
   • Список exchange/ показывает имя, тип, размер, время. Свежие сверху.
   • Отправка outputs  → получение keyImages.
   • Отправка unsigned → подпись на устройстве → сохранение
@@ -20,7 +22,9 @@ PING/INFO/PUT/GET/STATUS/CLEAR/REQ. Транспорт и обмен файла�
   • История кошелька: всё, что проходило через устройство.
   • Журнал: события устройства (P/E/I/D) и хоста.
 
-Зависимости: pyserial, requests, hidapi (опционально для HID).
+Зависимости: pyserial, requests, hidapi (опционально для HID),
+bleak + cryptography (Bluetooth), numpy scipy cryptography reedsolo
+sounddevice (звук).
 Рядом должен лежать mwlink.py (протокол 2).
 """
 
@@ -71,7 +75,8 @@ HISTORY_MAX  = 500
 
 SIDECAR_SUFFIX = ".json"
 
-TRANSPORT_LABELS = {"auto": "Авто", "serial": "Serial", "hid": "HID", "audio": "Звук"}
+TRANSPORT_LABELS = {"auto": "Авто", "serial": "Serial", "hid": "HID", "audio": "Звук",
+                    "ble": "Bluetooth"}
 TRANSPORT_KEYS   = {v: k for k, v in TRANSPORT_LABELS.items()}
 
 DEFAULT_CONFIG = {
@@ -1137,7 +1142,7 @@ class App:
 
     def _on_transport_changed(self):
         kind = TRANSPORT_KEYS.get(self.transport_var.get(), "auto")
-        hid = (kind in ("hid", "audio"))
+        hid = (kind in ("hid", "audio", "ble"))
         state = "disabled" if hid else "normal"
         self.port_cb.configure(state=state)
         self.scan_btn.set_enabled(not hid)
@@ -1308,6 +1313,9 @@ class App:
         if kind == "audio":
             self._connect_audio()
             return
+        if kind == "ble":
+            self._connect_ble()
+            return
         try:
             self.transport = mwlink.open_transport(kind, port, timeout=10.0)
             self._connected()
@@ -1339,6 +1347,52 @@ class App:
                 def fail():
                     self.connect_btn.set_enabled(True)
                     self.log(f"❌ Звук: {err}", "err")
+                    messagebox.showerror("Ошибка подключения", str(err))
+                self.root.after(0, fail)
+                return
+            def ok():
+                self.connect_btn.set_enabled(True)
+                self.transport = t
+                try:
+                    self._connected()
+                except mwlink.LinkError as e:
+                    self.log(f"❌ Не удалось открыть транспорт: {e}", "err")
+                    self._disconnect_device()
+            self.root.after(0, ok)
+
+        threading.Thread(target=job, daemon=True).start()
+
+    def _connect_ble(self):
+        """0.3.39: обмен по Bluetooth (CPB1, без сопряжения). Код с экрана
+        устройства вводится здесь (3 попытки), потом пользователь нажимает
+        «Совпадает» на устройстве; ждём в отдельном потоке."""
+        import threading
+        from ble_dialogs import UiAsk
+        self.log("Bluetooth: на устройстве должен быть открыт «Обмен по Bluetooth»; ищу...", "ok")
+        self.connect_btn.set_enabled(False)
+        ask = UiAsk(self.root, lambda fn: self.root.after(0, fn), lang="ru")
+        self._ble_ask = ask
+
+        def on_code(ev, left):
+            text = ("Код верный — нажмите на устройстве «Совпадает»" if ev == "ok"
+                    else f"Код неверный, осталось попыток: {left}")
+            self.root.after(0, lambda: self.log(text, "ok" if ev == "ok" else "err"))
+
+        def on_status(text):
+            self.root.after(0, lambda: self.log(f"bt: {text}"))
+
+        def job():
+            try:
+                t = mwlink.open_transport("ble", None, timeout=10.0, ask_code=ask.ask_code,
+                                          choose=ask.choose, on_code=on_code, on_status=on_status)
+            except Exception as e:   # LinkError, ImportError (bleak / cryptography)
+                ask.cancel()
+                err = e
+                if isinstance(e, ImportError):
+                    err = f"{e}\n\npip install bleak cryptography"
+                def fail():
+                    self.connect_btn.set_enabled(True)
+                    self.log(f"❌ Bluetooth: {err}", "err")
                     messagebox.showerror("Ошибка подключения", str(err))
                 self.root.after(0, fail)
                 return

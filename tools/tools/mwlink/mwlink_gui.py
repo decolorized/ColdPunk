@@ -6,7 +6,8 @@ the same. What it does, and nothing more:
 
   * connects to the device over the vendor HID interface or the USB serial
     port (auto: HID first, then serial; or pick one), and reconnects by
-    itself when the device restarts;
+    itself when the device restarts; or over sound ("audio") or Bluetooth
+    ("ble", 0.3.39: no pairing; type the code shown on the device);
   * sends ANY file to the device ("Send file..."): the device recognises
     Feather / Monero files by content, whatever their name or extension;
   * watches the exchange folder (optional): a Feather "export outputs" or
@@ -27,6 +28,7 @@ Every conversion happens on the device; this program moves bytes and shows
 text.
 
     pip install pyserial hidapi
+    pip install bleak cryptography       (Bluetooth)
     python mwlink_gui.py
 """
 
@@ -74,6 +76,7 @@ class Worker(threading.Thread):
         self._next_try = 0.0
         self._last_step = 0.0
         self._last_state = None
+        self.ble_ask = None            # ble_dialogs.UiAsk, set by the App
 
     def post(self, fn, *args):
         self.jobs.put((fn, args))
@@ -118,7 +121,23 @@ class Worker(threading.Thread):
                                                         "device and press 'Совпадает' there"
                                                         % (c[:3], c[3:])),
                              on_status=lambda s: self.log(s))
-            t = open_transport(kind, port or None, timeout=10.0, **extra)
+            if kind == "ble":
+                # 0.3.39: the user types the code from the device screen here
+                # (3 tries); the link opens after that and "Совпадает" on the device.
+                self.log("Bluetooth: 'Обмен по Bluetooth' must be open on the device")
+                ask = self.ble_ask
+
+                def on_code(ev, left):
+                    self.log("code is right - press 'Совпадает' on the device" if ev == "ok"
+                             else "wrong code, %d tries left" % left)
+                extra = dict(ask_code=ask.ask_code if ask else None,
+                             choose=ask.choose if ask else None,
+                             on_code=on_code, on_status=lambda s: self.log(s))
+            try:
+                t = open_transport(kind, port or None, timeout=10.0, **extra)
+            finally:
+                if kind == "ble" and self.ble_ask:
+                    self.ble_ask.cancel()        # a code dialog left open by a refused handshake
             w = Wallet(t, self.on_device_log)
             info = w.info()
             os.makedirs(os.path.join(self.folder, "sent"), exist_ok=True)
@@ -128,7 +147,7 @@ class Worker(threading.Thread):
                 t.close()
             self.emit("error", "Missing dependency: %s\n\npip install %s" % (
                 e, "numpy scipy cryptography reedsolo sounddevice" if kind == "audio"
-                else "pyserial hidapi"))
+                else "bleak cryptography" if kind == "ble" else "pyserial hidapi"))
             self.emit("conn", "disconnected")
             return False
         except (LinkError, OSError) as e:
@@ -173,7 +192,7 @@ class Worker(threading.Thread):
 
     def _try_reconnect(self):
         kind, port = self._reconnect
-        if kind == "audio":                 # a new code would be needed: the user reconnects
+        if kind in ("audio", "ble"):        # a new code would be needed: the user reconnects
             self._reconnect = None
             self.emit("conn", "disconnected")
             return
@@ -299,6 +318,8 @@ class App:
         self.closing = False
         self.view_key_window = None
         self.worker = Worker(self.events)
+        from ble_dialogs import UiAsk
+        self.worker.ble_ask = UiAsk(root, lambda fn: self.events.put(("call", fn)), lang="en")
         self.worker.start()
 
         self._build()
@@ -313,7 +334,7 @@ class App:
         conn.pack(fill="x", **pad)
         ttk.Label(conn, text="Transport:").grid(row=0, column=0, sticky="w", **pad)
         self.kind = tk.StringVar(value="auto")
-        ttk.Combobox(conn, textvariable=self.kind, values=["auto", "hid", "serial", "audio"],
+        ttk.Combobox(conn, textvariable=self.kind, values=["auto", "hid", "serial", "audio", "ble"],
                      width=8, state="readonly").grid(row=0, column=1, **pad)
         ttk.Label(conn, text="Port:").grid(row=0, column=2, sticky="w", **pad)
         # Empty = find the device by VID/PID. A port is used only when the
@@ -404,6 +425,8 @@ class App:
 
     def _picked_port(self):
         v = self.port.get().strip()
+        if self.kind.get() == "ble":         # Bluetooth: device name or ID, empty = scan
+            return v
         return v.split()[0] if v else ""
 
     def _connect(self):
@@ -487,6 +510,7 @@ class App:
             except Exception:
                 pass
         self.worker = Worker(self.events, folder=old.folder, watch=old.watch)
+        self.worker.ble_ask = old.ble_ask
         self.worker.start()
         self._append("E", "error: the link worker stopped; restarted it - press Connect")
         self._set_conn("disconnected")
@@ -526,6 +550,8 @@ class App:
             self._maybe_show_export(payload)
         elif kind == "error":
             self._append("E", "error: %s" % payload)
+        elif kind == "call":                # a dialog asked for by the worker (Bluetooth code)
+            payload()
 
     def _set_conn(self, state):
         self.conn_state = state

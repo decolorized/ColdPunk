@@ -52,6 +52,14 @@ press "Совпадает" on the device when it shows the same code. `--audio-i
 the speaker limit in percent (default 70). Needs numpy scipy cryptography
 reedsolo sounddevice. Much slower than USB: a 20 KB file takes 15..60 s.
 
+0.3.39: `--ble` runs the same commands over BLUETOOTH (CPB1, ble_transport.py,
+tools/docs/ble_link.md, ble_client.md): open the wallet on the device, choose
+"Обмен по Bluetooth", then run `mwlink.py --ble info` (or any command). No
+pairing in Windows settings is needed or used. The program asks you to TYPE
+the 6-digit code shown on the device (3 tries); then press "Совпадает" on the
+device. `--ble NAME` picks the device by its name ("ColdPunk 1A2B-3C4D") or
+ID when several are near; `--ble-list` lists them. Needs bleak cryptography.
+
 If the device resets in the middle of a command (it says "read error" or the
 port vanishes), the tool waits up to 10 s for it to come back and prints why it
 restarted (INFO "last reset").
@@ -116,6 +124,7 @@ NETWORKS = {0: "mainnet", 1: "testnet", 2: "stagenet"}
 
 CAP_SERIAL, CAP_HID, CAP_MSC, CAP_AUTO_KIND, CAP_REQ = 1, 2, 4, 8, 16
 CAP_AUDIO, CAP_REQ_PUBKEYS = 32, 64          # 0.3.38: sound link, REQ 3 (public keys)
+CAP_BLE = 128                                # 0.3.39: Bluetooth link (CPB1)
 
 # INFO bytes 92..97 (link.h, hal.h): why the device last restarted, and - only
 # while it is unlocked - what it was doing when it crashed.
@@ -524,7 +533,12 @@ def find_hid_path():
 
 
 def open_transport(kind="auto", port=None, timeout=10.0, **audio):
-    """kind: 'auto' | 'serial' | 'hid' | 'audio'.
+    """kind: 'auto' | 'serial' | 'hid' | 'audio' | 'ble'.
+
+    ble (0.3.39): the CPB1 Bluetooth link (ble_transport.py); `port` is the
+    device name or ID (None = scan). It returns only after the user typed the
+    code from the device screen and confirmed it there. Keyword arguments go
+    to BleTransport (ask_code, on_code, on_status, choose).
 
     audio (0.3.38): the CPA1 sound link (audio_transport.py); it returns
     only after the user confirmed the code on the device. Keyword arguments
@@ -536,6 +550,9 @@ def open_transport(kind="auto", port=None, timeout=10.0, **audio):
     if kind == "audio":
         from audio_transport import AudioTransport
         return AudioTransport(timeout=timeout, **audio)
+    if kind == "ble":
+        from ble_transport import BleTransport
+        return BleTransport(device=port or None, timeout=timeout, **audio)
     if kind == "serial":
         return SerialTransport(port or find_serial_port() or _no_port(), timeout)
     if kind == "hid":
@@ -975,7 +992,8 @@ def cmd_info(w, args):
     i = w.info()
     caps = [n for bit, n in ((CAP_SERIAL, "serial"), (CAP_HID, "hid"),
                              (CAP_AUTO_KIND, "auto-kind"), (CAP_REQ, "requests"),
-                             (CAP_AUDIO, "sound"), (CAP_REQ_PUBKEYS, "public keys"))
+                             (CAP_AUDIO, "sound"), (CAP_REQ_PUBKEYS, "public keys"),
+                             (CAP_BLE, "bluetooth"))
             if i["caps"] & bit]
     print("firmware    %s" % i["fw"])
     print("board       %s" % i["board"])
@@ -1093,6 +1111,10 @@ def main(argv=None):
     g.add_argument("--audio", action="store_true",
                    help="over sound (CPA1): 'Обмен звуком' must be open on the device")
     g.add_argument("--audio-list", action="store_true", help="list the sound devices and exit")
+    g.add_argument("--ble", nargs="?", const="", metavar="NAME",
+                   help="over Bluetooth (CPB1): 'Обмен по Bluetooth' must be open on the device; "
+                        "NAME = 'ColdPunk 1A2B-3C4D' or its ID when several devices are near")
+    g.add_argument("--ble-list", action="store_true", help="list nearby ColdPunk Bluetooth devices")
     ap.add_argument("--audio-in", metavar="DEV", help="microphone: sound device id or name")
     ap.add_argument("--audio-out", metavar="DEV", help="speaker: sound device id or name")
     ap.add_argument("--max-volume", type=int, default=70, metavar="PCT",
@@ -1115,6 +1137,10 @@ def main(argv=None):
     sub.add_parser("console").set_defaults(fn=cmd_console)
     p = sub.add_parser("exchange"); p.add_argument("dir", nargs="?"); p.set_defaults(fn=cmd_exchange)
 
+    argv = list(sys.argv[1:] if argv is None else argv)
+    for i, a in enumerate(argv[:-1]):          # "--ble info": info is the command, not a NAME
+        if a == "--ble" and argv[i + 1] in sub.choices:
+            argv[i] = "--ble="
     args = ap.parse_args(argv)
     if args.audio_list:
         try:
@@ -1124,10 +1150,33 @@ def main(argv=None):
             print("missing dependency: %s (pip install sounddevice numpy)" % e, file=sys.stderr)
             return 2
         return 0
+    if args.ble_list:
+        try:
+            from ble_transport import list_devices
+            devs = list_devices()
+        except ImportError as e:
+            print("missing dependency: %s (pip install bleak cryptography)" % e, file=sys.stderr)
+            return 2
+        except Exception as e:
+            print("error: Bluetooth: %s" % e, file=sys.stderr)
+            return 2
+        for name, rssi in devs:
+            print("%-28s %s dBm" % (name, rssi))
+        if not devs:
+            print("no ColdPunk device found ('Обмен по Bluetooth' must be open on it)", file=sys.stderr)
+        return 0
     if not args.cmd:
         ap.error("a command is required")
-    kind = "hid" if args.hid else "audio" if args.audio else "auto"
+    ble = args.ble is not None
+    kind = "hid" if args.hid else "audio" if args.audio else "ble" if ble else "auto"
+    port = args.ble if ble else args.serial
     extra = {}
+    if ble:
+        def on_code(ev, left):
+            print("code is right - press 'Совпадает' on the device if you have not yet"
+                  if ev == "ok" else "wrong code (%d tries left)" % left, file=sys.stderr)
+        extra = dict(on_code=on_code,
+                     on_status=None if args.quiet else (lambda s: print("  " + s, file=sys.stderr)))
     if args.audio:
         def dev(v):
             return int(v) if v is not None and v.isdigit() else v
@@ -1136,10 +1185,11 @@ def main(argv=None):
                      on_status=None if args.quiet else (lambda s: print("  " + s, file=sys.stderr)))
         print("sound: listening for the device; 'Обмен звуком' must be open on it", file=sys.stderr)
     try:
-        t = open_transport(kind, args.serial, args.timeout, **extra)
+        t = open_transport(kind, port, args.timeout, **extra)
     except ImportError as e:
         print("missing dependency: %s (pip install %s)" % (
-            e, "numpy scipy cryptography reedsolo sounddevice" if args.audio else "pyserial hidapi"),
+            e, "numpy scipy cryptography reedsolo sounddevice" if args.audio else
+            "bleak cryptography" if ble else "pyserial hidapi"),
             file=sys.stderr)
         return 2
     except LinkError as e:
@@ -1154,7 +1204,7 @@ def main(argv=None):
     except LinkDisconnected as e:
         print("error: %s" % e, file=sys.stderr)
         w.close()
-        if kind != "audio":
+        if kind not in ("audio", "ble"):
             report_after_reset(kind, args.serial, args.timeout)
         return 1
     except (LinkError, OSError) as e:

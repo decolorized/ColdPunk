@@ -1,0 +1,176 @@
+"""Bluetooth stand-in for BleTransport tests: a CPB1 device written straight
+from tools/docs/ble_link.md with tools/ble_link/cpb1_ref.py (as in
+tools/ble_link/test_client.py), with a toy protocol-3 wallet behind it
+("borya": INFO, PING, STATUS, PUT -> result in the outbox, GET, CLEAR, REQ).
+No radio: SimLink passes the GATT frames in memory.
+
+    dev = SimBleDevice(answer=True)
+    tr = BleTransport(scan_fn=dev.scan_fn(), link_factory=dev.link, ask_code=...)
+    dev.sas      the code shown on the device screen
+"""
+import asyncio
+import hashlib
+import os
+import struct
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REF = os.path.normpath(os.path.join(HERE, "..", "..", "..", "ble_link"))
+if REF not in sys.path:
+    sys.path.insert(0, REF)
+
+from cpb1_ref import (W0, F_DATA, F_CREDIT, F_CLOSE, frame_data, frame_credit,  # noqa: E402
+                      record, hello_r_body, x25519_pub, x25519, commit, session_keys,
+                      transcript, confirmed_inner, seal, open_sealed, p3_message)
+
+def p3_parse(m):
+    n = struct.unpack("<I", m[12:16])[0]
+    return m[9], m[10], m[20:20 + n]
+
+
+class ToyWallet:
+    def __init__(self):
+        self.outbox = {}
+        self.pending = []
+
+    def handle(self, msg):
+        cmd, arg, pl = p3_parse(msg)
+        if cmd == 0x01:
+            return [p3_message(0x81, arg, pl)]
+        if cmd == 0x02:
+            info = bytearray(128); info[0] = 3; info[1] = (1 << 3) | (1 << 4) | (1 << 6) | (1 << 7)
+            info[2] = 2; info[4:8] = struct.pack("<I", 262144); info[11] = 5
+            info[12:12 + 6] = b"0.3.39"; info[28:28 + 7] = b"ES3C28P"; info[60:60 + 5] = b"borya"
+            return [p3_message(0x82, 0, bytes(info))]
+        if cmd == 0x05:
+            ol = [len(self.outbox.get(k, b"")) for k in range(5)]
+            return [p3_message(0x85, 0, struct.pack("<5I5IBBBBI", 0, 0, 0, 0, 0, *ol, 2, 0, 5, 0, 1))]
+        if cmd == 0x03:
+            kind = 0 if pl.startswith(b"Monero output export") else 2 if pl.startswith(b"Monero unsigned tx set") else -1
+            if kind < 0:
+                return [p3_message(0xFF, 9, b"unrecognised file")]
+            out_kind = 1 if kind == 0 else 3
+            h = hashlib.sha256(pl).digest()
+            body = (b"Monero key image export\x02" if out_kind == 1 else b"Monero signed tx set\x05") + h * (len(pl) // 64 + 1)
+            self.outbox[out_kind] = body[:max(200, len(pl) // 2)]
+            return [p3_message(0x90, 0, b"[link] file received: %d bytes" % len(pl)), p3_message(0x83, kind)]
+        if cmd == 0x04:
+            if arg not in self.outbox:
+                return [p3_message(0xFF, 4, b"empty")]
+            return [p3_message(0x84, arg, self.outbox[arg])]
+        if cmd == 0x06:
+            if arg == 0xFF:
+                self.outbox.clear()
+            else:
+                self.outbox.pop(arg, None)
+            return [p3_message(0x83, arg)]
+        return [p3_message(0xFF, 1, b"bad command")]
+
+
+class SimLink:
+    """GATT link stand-in with the BleakLink interface."""
+    def __init__(self, dev):
+        self.dev = dev; self.mtu = dev.mtu; self.on_notify = None; self.on_lost = None
+        self.closed = False
+
+    async def open(self):
+        self.dev.attach(self)
+        return b"CPB1\x01"
+
+    async def write(self, f):
+        if self.closed:
+            raise ConnectionError("not connected")
+        await asyncio.sleep(0)
+        self.dev.rx(f)
+
+    async def disconnect(self):
+        self.closed = True
+
+
+class SimBleDevice:
+    def __init__(self, name="ColdPunk 1A2B-3C4D", dev_id="1A2B-3C4D", answer=True, mtu=247,
+                 window=32768, others=()):
+        self.name, self.id, self.answer, self.mtu, self.window = name, dev_id, answer, mtu, window
+        self.others = list(others)
+        self.wallet = ToyWallet()
+        self.buf = b""; self.seq_in = self.seq_out = 0; self.consumed = 0; self.limit = W0
+        self.granted_at = 0; self.ctr_in = self.ctr_out = 0
+        self.sas = None; self.closed = False; self.close_seen = False; self.lk = None
+        self.got = []; self.aborts = []
+
+    def scan_fn(self):
+        async def scan(seconds):
+            found = {self.name: (self, -50)}
+            for i, n in enumerate(self.others):
+                found[n] = (n, -70 - i)
+            return found
+        return scan
+
+    def link(self, devobj):
+        assert devobj is self, "connected to the wrong device"
+        return SimLink(self)
+
+    def attach(self, lk):
+        self.lk = lk
+        self.loop = asyncio.get_event_loop()
+
+    def notify(self, f):
+        asyncio.get_event_loop().call_soon(self.lk.on_notify, f)
+
+    def send(self, data):
+        room = self.mtu - 6
+        for i in range(0, len(data), room):
+            self.notify(frame_data(self.seq_out, data[i:i + room])); self.seq_out = (self.seq_out + 1) & 0xFFFF
+
+    def rx(self, f):
+        if self.closed:
+            return
+        if f[0] == F_CREDIT:
+            return
+        if f[0] == F_CLOSE:
+            self.closed = True; return
+        assert f[0] == F_DATA and struct.unpack("<H", f[1:3])[0] == self.seq_in
+        self.seq_in = (self.seq_in + 1) & 0xFFFF
+        assert self.consumed + len(f) - 3 <= self.limit, "client broke credit"
+        self.consumed += len(f) - 3; self.buf += f[3:]
+        done = []
+        while len(self.buf) >= 5:
+            t, n = struct.unpack("<BI", self.buf[:5])
+            if len(self.buf) < 5 + n:
+                break
+            done.append((t, self.buf[5:5 + n])); self.buf = self.buf[5 + n:]
+        if done or self.consumed - self.granted_at >= self.window // 2 or self.limit == W0:
+            self.granted_at = self.consumed; self.limit = self.consumed + self.window
+            self.notify(frame_credit(self.consumed, self.window))
+        for t, body in done:
+            self.on_record(t, body)
+
+    def on_record(self, t, b):
+        if t == 0x01:
+            self.hb = b; self.sk = os.urandom(32); self.nonce = os.urandom(16)
+            self.hrb = hello_r_body(x25519_pub(self.sk), self.nonce, self.name)
+            self.link_id = struct.unpack("<I", b[2:6])[0]
+            self.send(record(0x02, self.hrb))
+        elif t == 0x03:
+            if commit(b[:32], b[32:]) != self.hb[6:38]:
+                self.send(record(0x04, b"\x01")); return
+            _, self.kpd, self.kdp, self.sas = session_keys(x25519(self.sk, b[:32]), transcript(self.hb, self.hrb, b))
+            if not self.answer:
+                self.send(record(0x04, b"\x02")); return
+            self.send(seal(self.kdp, self.link_id, 0, confirmed_inner(self.id))); self.ctr_out = 1
+        elif t == 0x04:
+            self.aborts.append(b[0]); self.closed = True
+        elif t == 0x10:
+            inner = open_sealed(self.kpd, self.link_id, self.ctr_in, b); self.ctr_in += 1
+            if inner[0] == 0x03:
+                self.close_seen = True; self.closed = True; return
+            msg = inner[1:]
+            self.got.append(p3_parse(msg)[0])
+            for out in self.wallet.handle(msg):
+                self.send(seal(self.kdp, self.link_id, self.ctr_out, b"\x02" + out)); self.ctr_out += 1
+
+    def drop(self):
+        """The radio link breaks (device switched Bluetooth off)."""
+        self.closed = True
+        if self.lk and self.lk.on_lost:
+            self.loop.call_soon_threadsafe(self.lk.on_lost)

@@ -36,3 +36,7 @@ class Scrollbar(Widget):
 class Style:
     def theme_use(self, name=None):
         return "fake"
+
+
+class Radiobutton(Widget):
+    pass

@@ -1,5 +1,5 @@
 {
-  "transport": "auto",
+  "transport": "ble",
   "serial_port": "",
   "rpc_url": "http://127.0.0.1:18081",
   "rpc_user": "",

@@ -37,6 +37,8 @@ class Cpb1Client:
         s.ctr_tx = s.ctr_rx = 0; s.k_pd = s.k_dp = None; s.link_id = 0
         s.device_id = None; s.failed = None; s.cur_in = None
         link.on_notify = s._on_frame
+        if hasattr(link, "on_lost"):            # the radio link dropped (out of range, device off)
+            link.on_lost = lambda: s._fail(E_CLOSED, "the Bluetooth connection was lost")
 
     # ---------------------------------------------------------- transport
     def _fail(s, code, text):
@@ -101,6 +103,7 @@ class Cpb1Client:
                 s.on_progress("out", done * y // total, y)
 
     async def _record(s, timeout):
+        if s.failed and s.records.empty(): raise s.failed
         try: r = await asyncio.wait_for(s.records.get(), timeout)
         except asyncio.TimeoutError: raise Cpb1Error(E_TIMEOUT, "no answer from the device")
         if r is None: raise s.failed
@@ -172,19 +175,30 @@ class Cpb1Client:
             if s.on_code: s.on_code("wrong")
         await s._abort(2); raise Cpb1Error(E_CODE, "code typed wrong %d times" % s.CODE_TRIES)
 
+    async def send_link(s, msg):
+        """One whole protocol 3 message (built by the caller) -> the device, sealed."""
+        if s.k_pd is None: raise Cpb1Error(E_CLOSED, "no session")
+        ctr = s.ctr_tx; s.ctr_tx += 1                     # reserved before the first await
+        await s._send_stream(seal(s.k_pd, s.link_id, ctr, b"\x02" + bytes(msg)))
+
+    async def recv_link(s, timeout=None):
+        """The next protocol 3 message from the device (LOG events included), raw."""
+        t, body = await s._record(timeout or s.T_REPLY)
+        if t != 0x10: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "plain record after CONFIRMED")
+        try: inner = open_sealed(s.k_dp, s.link_id, s.ctr_rx, body)
+        except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
+        s.ctr_rx += 1
+        if inner[0] == 0x03:
+            s.k_pd = None; await s.link.disconnect()
+            raise Cpb1Error(E_CLOSED, "device closed the session (%d)" % (inner[1] if len(inner) > 1 else 0))
+        if inner[0] != 0x02: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "bad inner")
+        return inner[1:]
+
     async def request(s, cmd, arg=0, payload=b"", timeout=None):
         """One protocol 3 request -> reply (LOG events go to on_log)."""
-        await s._send_stream(seal(s.k_pd, s.link_id, s.ctr_tx, b"\x02" + p3_message(cmd, arg, payload)))
-        s.ctr_tx += 1
+        await s.send_link(p3_message(cmd, arg, payload))
         while True:
-            t, body = await s._record(timeout or s.T_REPLY)
-            if t != 0x10: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "plain record after CONFIRMED")
-            try: inner = open_sealed(s.k_dp, s.link_id, s.ctr_rx, body)
-            except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
-            s.ctr_rx += 1
-            if inner[0] == 0x03: await s.link.disconnect(); raise Cpb1Error(E_CLOSED, "device closed (%d)" % inner[1])
-            if inner[0] != 0x02: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "bad inner")
-            rc, ra, rp = p3_parse(inner[1:])
+            rc, ra, rp = p3_parse(await s.recv_link(timeout))
             if rc == 0x90:
                 if s.on_log: s.on_log(ra, rp.decode("utf-8", "replace"))
                 continue
@@ -223,7 +237,10 @@ async def scan(seconds=5.0):
 class BleakLink:
     def __init__(s, device):
         from bleak import BleakClient
-        s.cl = BleakClient(device, services=[SVC_UUID]); s.on_notify = None; s.mtu = 23
+        s.on_notify = None; s.on_lost = None; s.mtu = 23; s.closing = False
+        s.cl = BleakClient(device, services=[SVC_UUID], disconnected_callback=s._lost)
+    def _lost(s, _client):
+        if s.on_lost and not s.closing: s.on_lost()
     async def open(s):
         await s.cl.connect()                    # no pair(): CPB1 never pairs
         s.mtu = max(23, min(getattr(s.cl, "mtu_size", 23), 247))
@@ -234,5 +251,6 @@ class BleakLink:
     async def write(s, frame):
         await s.cl.write_gatt_char(RX_UUID, frame, response=False)
     async def disconnect(s):
+        s.closing = True
         try: await s.cl.disconnect()
         except Exception: pass

@@ -2420,7 +2420,18 @@ static void ble_exchange(const mw_account_keys_t* keys) {
         if (on && !mw_ble_running()) {
             const mw_err_t e = mw_ble_start(s_ble.name, id, mw_ble_power_of(s_ble.opts));
             if (e != MW_OK) {
-                mw_ui_message(TX(XSTR_BLE_TITLE), e == MW_ERR_MEMORY ? TX(XSTR_BLE_NO_MEM) : TX(XSTR_BLE_FAIL));
+                if (e == MW_ERR_MEMORY) {
+                    // The numbers tell what to free (0.3.39: the first boards refused).
+                    uint32_t fr = 0, lg = 0, need = 0;
+                    mw_ble_mem(&fr, &lg, &need);
+                    char msg[160];
+                    snprintf(msg, sizeof msg, "%s\nRAM: %lu / %lu KB (max %lu KB)", TX(XSTR_BLE_NO_MEM),
+                             (unsigned long)(fr / 1024u), (unsigned long)(need / 1024u),
+                             (unsigned long)(lg / 1024u));
+                    mw_ui_message(TX(XSTR_BLE_TITLE), msg);
+                } else {
+                    mw_ui_message(TX(XSTR_BLE_TITLE), TX(XSTR_BLE_FAIL));
+                }
                 break;
             }
             MW_LOGI("ble", "bluetooth exchange: visible, power %u", mw_ble_power_of(s_ble.opts));

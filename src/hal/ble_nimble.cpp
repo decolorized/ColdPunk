@@ -456,6 +456,12 @@ bool mw_ble_available(void) { return true; }
 void mw_ble_set_notify(void (*fn)(void)) { s_notify = fn; }
 bool mw_ble_running(void) { return g_b.running; }
 
+void mw_ble_mem(uint32_t* free_b, uint32_t* largest_b, uint32_t* need_b) {
+    if (free_b) *free_b = (uint32_t)heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
+    if (largest_b) *largest_b = (uint32_t)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (need_b) *need_b = (uint32_t)MW_BLE_MIN_FREE_INTERNAL;
+}
+
 mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
     if (g_b.running) return MW_OK;
     if (!name || !cpb1_name_valid(name)) return MW_ERR_INVALID_ARG;
@@ -630,6 +636,11 @@ void     mw_ble_status(mw_ble_status_t* st) { memset(st, 0, sizeof *st); }
 void     mw_ble_user_answer(bool) {}
 void     mw_ble_disconnect(void) {}
 uint32_t mw_ble_idle_ms(void) { return UINT32_MAX; }
+void     mw_ble_mem(uint32_t* f, uint32_t* l, uint32_t* n) {
+    if (f) *f = 0;
+    if (l) *l = 0;
+    if (n) *n = 0;
+}
 }
 
 #endif

@@ -76,6 +76,9 @@ void     mw_ble_disconnect(void);
 void     mw_ble_set_notify(void (*fn)(void));
 // Milliseconds since the last whole record from the PC (UINT32_MAX: none).
 uint32_t mw_ble_idle_ms(void);
+// Internal RAM now (free, largest block) and what mw_ble_start() needs, bytes;
+// shown with "not enough memory". Zeros when BLE is not built.
+void     mw_ble_mem(uint32_t* free_b, uint32_t* largest_b, uint32_t* need_b);
 
 #ifdef __cplusplus
 }

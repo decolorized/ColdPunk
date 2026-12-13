@@ -1,0 +1,288 @@
+"""Bluetooth (BLE) transport for mwlink (0.3.39): the link protocol 3 over the
+CPB1 BLE link, tools/docs/ble_link.md and tools/docs/ble_client.md.
+
+Open the wallet on the device and choose "Обмен по Bluetooth" there: the
+device advertises as "ColdPunk <ID>" (or "ColdPunk XXXX" without the ID) for
+120 s. This side scans, connects WITHOUT pairing, runs the CPB1 handshake and
+asks the user to TYPE the 6-digit code shown on the device screen (3 tries;
+the PC never shows its own code). The user presses "Совпадает" on the device.
+From then on every protocol-3 message (PING, INFO, PUT, GET, REQ, LOG ...)
+travels sealed (ChaCha20-Poly1305) inside CPB1 records, so Wallet / Exchange
+of mwlink.py work as over USB.
+
+The protocol engine is the reference client of tools/ble_link
+(cpb1_client.py, cpb1_ref.py); this file runs it on its own asyncio thread and
+gives mwlink the blocking send(msg) / recv(timeout) interface.
+
+Dependencies: cryptography, bleak (pip install bleak cryptography).
+"""
+import asyncio
+import concurrent.futures
+import os
+import sys
+import threading
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REF = os.path.normpath(os.path.join(_HERE, "..", "..", "ble_link"))
+if _REF not in sys.path:
+    sys.path.insert(0, _REF)
+
+from cpb1_client import (Cpb1Client, Cpb1Error, E_TRANSPORT, E_ABORT,  # noqa: E402
+                         E_WRONG_DEVICE, E_REJECTED, E_CRYPTO, E_TIMEOUT, E_CLOSED,
+                         E_CODE, E_CANCELLED)
+from cpb1_ref import NAME_PREFIX            # noqa: E402
+
+PROGRAM = "mwlink"
+SCAN_S = 6.0            # advertising every 100 ms: a few seconds find it
+CONNECT_S = 30.0        # GATT connect + service discovery + INFO read
+CODE_TRIES = Cpb1Client.CODE_TRIES
+
+ERROR_TEXT = {
+    E_TRANSPORT: "transport error",
+    E_ABORT: "the device stopped the session",
+    E_WRONG_DEVICE: "another device answered (name / ID do not match)",
+    E_REJECTED: "the device says the code does not match ('Не совпадает' was pressed)",
+    E_CRYPTO: "check failed (data damaged or forged)",
+    E_TIMEOUT: "timeout",
+    E_CLOSED: "the device closed the link",
+    E_CODE: "the code was typed wrong %d times - this may be a different device" % CODE_TRIES,
+    E_CANCELLED: "cancelled",
+}
+
+
+def _link_errors():
+    import mwlink
+    return mwlink.LinkError, mwlink.LinkTimeout, mwlink.LinkDisconnected
+
+
+def describe_error(e):
+    """User text of a Cpb1Error."""
+    base = ERROR_TEXT.get(getattr(e, "code", 0), "error")
+    text = str(e)
+    return base if not text or text == base else "%s: %s" % (base, text)
+
+
+class _Loop:
+    """An asyncio loop on its own daemon thread (bleak needs a running loop;
+    mwlink and the GUIs are blocking / Tk code)."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self._main, name="cpb1", daemon=True)
+        self.thread.start()
+
+    def _main(self):
+        asyncio.set_event_loop(self.loop)
+        self.loop.run_forever()
+
+    def run(self, coro, timeout=None):
+        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        try:
+            return fut.result(timeout)
+        except concurrent.futures.TimeoutError:
+            fut.cancel()
+            raise
+
+    def stop(self):
+        if self.loop.is_running():
+            self.loop.call_soon_threadsafe(self.loop.stop)
+        if threading.current_thread() is not self.thread:
+            self.thread.join(timeout=5)
+
+
+def _default_scan(seconds):
+    from cpb1_client import scan
+    return scan(seconds)
+
+
+def _default_link(device):
+    from cpb1_client import BleakLink
+    return BleakLink(device)
+
+
+def list_devices(seconds=SCAN_S, scan_fn=None):
+    """Nearby CPB1 devices: [(name, rssi)], strongest first. Needs bleak."""
+    lp = _Loop()
+    try:
+        found = lp.run((scan_fn or _default_scan)(seconds), seconds + 15)
+    finally:
+        lp.stop()
+    return sorted(((n, r) for n, (_d, r) in found.items()), key=lambda x: -(x[1] or -999))
+
+
+def _matches(name, want):
+    """--ble NAME: the whole advertised name, or only its ID part."""
+    if name == want:
+        return True
+    w = want.strip().upper()
+    if w.startswith(NAME_PREFIX.upper()):
+        w = w[len(NAME_PREFIX):]
+    return bool(w) and name[len(NAME_PREFIX):] == w
+
+
+class BleTransport:
+    """mwlink transport: send(msg) / recv(timeout) of protocol-3 messages.
+
+    device      advertised name ("ColdPunk 1A2B-3C4D") or its ID; None = scan and
+                take the only one found (several: choose(names) -> name | None)
+    ask_code    ask_code(try_no, tries, name) -> str (typed from the DEVICE screen)
+                or None = cancel. Called on a worker thread; it may block.
+    on_code     on_code("ok" | "wrong", tries_left)
+    on_status   short state lines (scan, connect, progress), optional
+    scan_fn / link_factory   tests: a scan coroutine and a GATT link stand-in
+    """
+    name = "ble"
+
+    def __init__(self, device=None, timeout=30.0, ask_code=None, on_code=None, on_status=None,
+                 choose=None, scan_s=SCAN_S, scan_fn=None, link_factory=None):
+        LinkError, _, _ = _link_errors()
+        self.timeout = max(float(timeout), 30.0)    # a PUT of 256 KB takes ~10..60 s
+        self.port = "ble"
+        self.on_status = on_status
+        self._ask = ask_code or _ask_console
+        self._on_code = on_code
+        self._choose = choose
+        self._last_prog = None
+        self.client = None
+        self.link = None
+        self.dev_name = None
+        self.device_id = None
+        self._lp = _Loop()
+        try:
+            self._open(device, scan_s, scan_fn or _default_scan, link_factory or _default_link)
+        except LinkError:
+            self._shutdown()
+            raise
+        except Exception as e:      # bleak / OS errors
+            self._shutdown()
+            if isinstance(e, ImportError):
+                raise
+            raise LinkError("Bluetooth: %s" % (e,))
+
+    # ---- opening
+    def _status(self, text):
+        if self.on_status:
+            try:
+                self.on_status(text)
+            except Exception:
+                pass
+
+    def _open(self, want, scan_s, scan_fn, link_factory):
+        LinkError, _, _ = _link_errors()
+        self._status("Bluetooth: looking for the device (%d s)..." % scan_s)
+        found = self._lp.run(scan_fn(scan_s), scan_s + 15)
+        names = sorted(found, key=lambda n: -(found[n][1] or -999))
+        if want:
+            hits = [n for n in names if _matches(n, want)]
+            if not hits:
+                raise LinkError("Bluetooth: '%s' not found%s. Is 'Обмен по Bluetooth' open on the "
+                                "device?" % (want, (" (found: %s)" % ", ".join(names)) if names else ""))
+            name = hits[0]
+        elif not names:
+            raise LinkError("Bluetooth: no ColdPunk device found. Open the wallet, choose "
+                            "'Обмен по Bluetooth' on the device and keep it near the PC")
+        elif len(names) == 1:
+            name = names[0]
+        else:
+            name = self._choose(names) if self._choose else None
+            if not name:
+                raise LinkError("Bluetooth: several devices found (%s); pick one%s"
+                                % (", ".join(names), "" if self._choose else " with --ble NAME"))
+        self.dev_name = name
+        self._status("Bluetooth: connecting to %s..." % name)
+        link = link_factory(found[name][0])
+        self.link = link
+        try:
+            self._lp.run(link.open(), CONNECT_S)
+        except Cpb1Error as e:
+            raise LinkError("Bluetooth: %s" % describe_error(e))
+        except concurrent.futures.TimeoutError:
+            raise LinkError("Bluetooth: %s does not answer the connection" % name)
+        except Exception as e:
+            raise LinkError("Bluetooth: could not connect to %s: %s" % (name, e))
+
+        loop = self._lp.loop
+
+        async def ask(i):
+            return await loop.run_in_executor(None, self._ask, i, CODE_TRIES, name)
+
+        def on_code(ev):
+            if ev == "wrong":
+                self._wrong = getattr(self, "_wrong", 0) + 1
+            if self._on_code:
+                try:
+                    self._on_code(ev, CODE_TRIES - getattr(self, "_wrong", 0))
+                except Exception:
+                    pass
+
+        async def make():
+            return Cpb1Client(link, name, program=PROGRAM, ask_code=ask, on_code=on_code,
+                              on_progress=self._progress)
+        self.client = self._lp.run(make(), 5)
+        self._status("Bluetooth: connected to %s, checking the code..." % name)
+        try:
+            self.device_id = self._lp.run(self.client.connect(),
+                                          Cpb1Client.T_HELLO_R + Cpb1Client.T_SAS + 15)
+        except Cpb1Error as e:
+            raise LinkError("Bluetooth: %s" % describe_error(e))
+        except concurrent.futures.TimeoutError:
+            raise LinkError("Bluetooth: no answer from the device")
+
+    def _progress(self, way, done, total):
+        if not self.on_status:
+            return
+        text = "%s %d KB of %d KB" % ("sent" if way == "out" else "received",
+                                      (done + 1023) // 1024, (total + 1023) // 1024)
+        if text != self._last_prog:
+            self._last_prog = text
+            self._status(text)
+
+    # ---- mwlink transport interface
+    def describe(self):
+        mtu = getattr(self.link, "mtu", 0)
+        return "Bluetooth %s (ID %s, MTU %d)" % (self.dev_name, self.device_id or "?", mtu)
+
+    def send(self, msg):
+        _, _, LinkDisconnected = _link_errors()
+        try:
+            self._lp.run(self.client.send_link(bytes(msg)), max(self.timeout, 120.0))
+        except Cpb1Error as e:
+            raise LinkDisconnected("Bluetooth: %s" % describe_error(e))
+        except concurrent.futures.TimeoutError:
+            raise LinkDisconnected("Bluetooth: the device stopped taking data")
+
+    def recv(self, timeout=None):
+        _, LinkTimeout, LinkDisconnected = _link_errors()
+        t = self.timeout if timeout is None else max(0.01, float(timeout))
+        try:
+            return self._lp.run(self.client.recv_link(t), t + 5)
+        except Cpb1Error as e:
+            if e.code == E_TIMEOUT and not self.client.failed:
+                raise LinkTimeout("timeout waiting for the device over Bluetooth")
+            raise LinkDisconnected("Bluetooth: %s" % describe_error(e))
+        except concurrent.futures.TimeoutError:
+            raise LinkTimeout("timeout waiting for the device over Bluetooth")
+
+    def close(self):
+        self._shutdown()
+
+    def _shutdown(self):
+        try:
+            if self.client is not None:
+                self._lp.run(self.client.close(), 5)
+            elif self.link is not None:
+                self._lp.run(self.link.disconnect(), 5)
+        except Exception:
+            pass
+        self.client = None
+        self.link = None
+        self._lp.stop()
+
+
+def _ask_console(try_no, tries, name):
+    """CLI: the code is typed from the device screen (it is never printed here)."""
+    try:
+        return input("Type the 6-digit code shown on %s (try %d of %d, empty = cancel): "
+                     % (name, try_no + 1, tries)).strip() or None
+    except (EOFError, KeyboardInterrupt):
+        return None
