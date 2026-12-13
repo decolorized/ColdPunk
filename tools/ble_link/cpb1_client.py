@@ -238,7 +238,11 @@ class BleakLink:
     def __init__(s, device):
         from bleak import BleakClient
         s.on_notify = None; s.on_lost = None; s.mtu = 23; s.closing = False
-        s.cl = BleakClient(device, services=[SVC_UUID], disconnected_callback=s._lost)
+        # No services= filter: it makes Windows 11 use Find By Type Value, and
+        # NimBLE answers it with end handle 0xFFFF for the last service (legal
+        # per spec), which Windows 11 rejects: "[WinError -2147024874] the
+        # device does not recognize the command" (bleak issue #1968).
+        s.cl = BleakClient(device, disconnected_callback=s._lost)
     def _lost(s, _client):
         if s.on_lost and not s.closing: s.on_lost()
     async def open(s):
