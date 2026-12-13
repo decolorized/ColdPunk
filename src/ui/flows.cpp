@@ -2209,7 +2209,7 @@ static void audio_exchange(const mw_account_keys_t* keys) {
         return;
     }
     MW_LOGI("audio", "sound exchange: listening, max volume %u%%", vol);
-    char text[320], shown[320];
+    char text[448], shown[448];
     shown[0] = 0;
     int pm_shown = -1;
     bool asked_new = false;
@@ -2289,6 +2289,14 @@ static void audio_exchange(const mw_account_keys_t* keys) {
                 snprintf(text, sizeof(text), "%s\n\n%s", line, heard);
             } else {
                 snprintf(text, sizeof(text), "%s\n\n%s", line, TX(XSTR_AU_LISTEN));
+            }
+            // 2026-12-13: microphone meter until the link is up, so "it does
+            // not hear" shows whether any sound reaches it (mw_audio_meter_text).
+            char meter[128];
+            mw_audio_meter_text(meter, sizeof meter);
+            if (meter[0]) {
+                const size_t tl = strlen(text);
+                snprintf(text + tl, sizeof(text) - tl, "\n\n%s", meter);
             }
         }
         if (pm > 1000) pm = 1000;

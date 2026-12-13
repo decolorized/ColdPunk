@@ -28,6 +28,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <driver/i2s_std.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -222,14 +223,19 @@ bool codec_init() {
     ok &= es_write(0x12, 0x00);
     ok &= es_write(0x13, 0x10);
     codec_set_pga(8);                               // +24 dB, adjusted between bursts
-    ok &= es_write(0x16, 0x00);                     // ADC scale 0 dB
+    // 2026-12-13, after "the device does not hear": aligned with Espressif's
+    // esp_codec_dev es8311.c (open/start): ADC digital scale +12 dB (they use
+    // 0x24), ADC ramp 0x15 = 0x40, GPIO 0x44 = 0x08 (I2C noise immunity, ADC
+    // data on ASDOUT as is). Was 0x16 = 0, no 0x15, 0x44 = 0.
+    ok &= es_write(0x16, 0x22);                     // ADC scale +12 dB
+    ok &= es_write(0x15, 0x40);
     ok &= es_write(0x17, 0xBF);                     // ADC volume 0 dB
     ok &= es_write(0x1B, 0x0A);
     ok &= es_write(0x1C, 0x6A);                     // ADC HPF on (DC removal)
     ok &= es_write(0x37, 0x08);
     ok &= es_write(0x32, 0xBF);                     // DAC volume 0 dB: level is digital (§8.3)
     ok &= es_write(0x31, 0x00);                     // DAC unmuted
-    ok &= es_write(0x44, 0x00);                     // no ADC->DAC loopback
+    ok &= es_write(0x44, 0x08);                     // no ADC->DAC loopback, I2C filter
     ok &= es_write(0x45, 0x00);
 #undef es_write
     if (!ok) diag_set("codec: write to reg 0x%02X failed (addr 0x%02X)", (unsigned)g_init_fail_reg, (unsigned)g_a.addr);
@@ -301,12 +307,71 @@ void i2s_stop() {
     if (g_a.rx) { i2s_channel_disable(g_a.rx); i2s_del_channel(g_a.rx); g_a.rx = nullptr; }
 }
 
-// Reads one chunk; appends the left (microphone) slot to the capture.
+// 2026-12-13: input meter for the screen ("the device does not hear"):
+// RMS of both I2S slots over 0.5 s windows, the peak, how many reads came
+// back, and the burst detector counters. The microphone slot is picked by
+// level: if the other slot is 12 dB louder for two windows in a row (and not
+// digital silence), the capture switches to it.
+struct meter_t {
+    double   sl, sr;          // sums of squares of the window
+    int32_t  pk;              // peak |sample| of the window, mic slot
+    uint32_t n;               // frames in the window
+    float    dbl, dbr;        // last window, dBFS (-120 = silence)
+    int32_t  peak;            // last window
+    uint8_t  slot;            // 0 left, 1 right
+    uint8_t  louder;          // windows the other slot was louder
+    uint32_t reads, rd_err;   // I2S reads with data / failed or empty
+    uint32_t det, hdr_bad;    // chirps found / headers not decoded
+};
+meter_t g_m;
+
+float to_db(double ss, uint32_t n) {
+    if (!n || ss <= 0) return -120.0f;
+    float d = 10.0f * log10f((float)(ss / n) / (32768.0f * 32768.0f));
+    return d < -120.0f ? -120.0f : d;
+}
+
+void meter_add(const int16_t* io, size_t frames) {
+    for (size_t i = 0; i < frames; ++i) {
+        int32_t l = io[2 * i], r = io[2 * i + 1];
+        g_m.sl += (double)l * l;
+        g_m.sr += (double)r * r;
+        int32_t a = g_m.slot ? r : l;
+        if (a < 0) a = -a;
+        if (a > g_m.pk) g_m.pk = a;
+    }
+    g_m.n += (uint32_t)frames;
+    if (g_m.n < CPA1_FS / 2) return;
+    g_m.dbl = to_db(g_m.sl, g_m.n);
+    g_m.dbr = to_db(g_m.sr, g_m.n);
+    g_m.peak = g_m.pk;
+    const float mine = g_m.slot ? g_m.dbr : g_m.dbl, other = g_m.slot ? g_m.dbl : g_m.dbr;
+    if (other > -100.0f && other > mine + 12.0f) {
+        if (++g_m.louder >= 2) {
+            g_m.slot ^= 1;
+            g_m.louder = 0;
+            MW_LOGI(TAG, "microphone is in the %s I2S slot", g_m.slot ? "right" : "left");
+        }
+    } else {
+        g_m.louder = 0;
+    }
+    g_m.sl = g_m.sr = 0;
+    g_m.pk = 0;
+    g_m.n = 0;
+}
+
+// Reads one chunk; appends the microphone slot to the capture.
 size_t read_chunk(size_t* wpos) {
     size_t got = 0;
-    if (i2s_channel_read(g_a.rx, g_a.io, CHUNK_FRAMES * 4, &got, pdMS_TO_TICKS(100)) != ESP_OK) return 0;
+    if (i2s_channel_read(g_a.rx, g_a.io, CHUNK_FRAMES * 4, &got, pdMS_TO_TICKS(100)) != ESP_OK || !got) {
+        g_m.rd_err++;
+        return 0;
+    }
+    g_m.reads++;
     size_t frames = got / 4;
-    for (size_t i = 0; i < frames; ++i) g_a.cap[*wpos + i] = g_a.io[2 * i];
+    meter_add(g_a.io, frames);
+    const unsigned sl = g_m.slot;
+    for (size_t i = 0; i < frames; ++i) g_a.cap[*wpos + i] = g_a.io[2 * i + sl];
     *wpos += frames;
     return frames;
 }
@@ -394,6 +459,7 @@ void audio_task(void*) {
             last_scan = wpos;
             size_t pos, next;
             if (cpa1_find_burst(g_a.cap, wpos, scan, 0.25f, &pos, &next)) {
+                g_m.det++;
                 found = true; bstart = pos; need = 0;
             } else {
                 scan = next;
@@ -410,6 +476,7 @@ void audio_task(void*) {
                 cpa1_rx_t r;
                 memset(&r, 0, sizeof r);
                 r.hdr_fail = true;
+                g_m.hdr_bad++;
                 xSemaphoreTake(g_a.mu, portMAX_DELAY);
                 cpa1_dev_on_burst(g_a.dev, &r, millis());
                 xSemaphoreGive(g_a.mu);
@@ -467,6 +534,15 @@ extern "C" {
 
 bool mw_audio_available(void) { return true; }
 const char* mw_audio_diag(void) { return g_diag; }
+
+void mw_audio_meter_text(char* buf, size_t cap) {
+    if (!cap) return;
+    if (!g_a.running) { buf[0] = 0; return; }
+    snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, PGA %d dB, %s; I2S %u/%u; chirp %u, hdr- %u",
+             (int)lrintf(g_m.dbl), (int)lrintf(g_m.dbr), (int)g_m.peak, 3 * (int)g_a.pga,
+             g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err,
+             (unsigned)g_m.det, (unsigned)g_m.hdr_bad);
+}
 bool mw_audio_running(void) { return g_a.running; }
 
 mw_err_t mw_audio_start(unsigned max_vol_pct) {
@@ -519,6 +595,8 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
         free_all();
         return MW_ERR_IO;
     }
+    memset(&g_m, 0, sizeof g_m);
+    g_m.dbl = g_m.dbr = -120.0f;
     g_a.stop = false;
     g_a.any_rx = false;
     g_a.running = true;
@@ -582,6 +660,7 @@ uint32_t mw_audio_idle_ms(void) {
 extern "C" {
 bool     mw_audio_available(void) { return false; }
 const char* mw_audio_diag(void) { return ""; }
+void mw_audio_meter_text(char* buf, size_t cap) { if (cap) buf[0] = 0; }
 mw_err_t mw_audio_start(unsigned) { return MW_ERR_NOT_SUPPORTED; }
 void     mw_audio_stop(void) {}
 bool     mw_audio_running(void) { return false; }

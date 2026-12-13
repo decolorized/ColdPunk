@@ -31,6 +31,10 @@ bool     mw_audio_available(void);
 // 2026-12-13: why the last mw_audio_start() failed (step, I2C addresses that
 // answer, esp_err, free internal RAM / PSRAM); "" when it did not fail.
 const char* mw_audio_diag(void);
+// 2026-12-13: one line for the listening page: input level of both I2S
+// slots (dBFS), peak, PGA gain, the slot in use, I2S reads ok/failed, chirps
+// found and headers that did not decode. "" when not running.
+void mw_audio_meter_text(char* buf, size_t cap);
 // max_vol_pct: the "Макс. громкость" setting, 10..100 (§8.3).
 mw_err_t mw_audio_start(unsigned max_vol_pct);
 void     mw_audio_stop(void);
