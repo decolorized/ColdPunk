@@ -17,17 +17,33 @@ static void* big_alloc(size_t n) {
     void* p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     return p ? p : malloc(n);
 }
+// 16-byte aligned (the ESP32-S3 esp-dsp FFT loads 128 bits at a time)
+static void* big_alloc_a16(size_t n) {
+    void* p = heap_caps_aligned_alloc(16, n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    return p ? p : heap_caps_aligned_alloc(16, n, MALLOC_CAP_8BIT);
+}
+#include "dsps_fft2r.h"
+#define MW_DSP_FFT 1
 #else
 static void* big_alloc(size_t n) { return malloc(n); }
+static void* big_alloc_a16(size_t n) { return malloc(n); }
 #endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
 
-#define FFT_MAX      8192
-#define DET_N        8192            // detection FFT
-#define DET_HOP      (DET_N - CPA1_CHIRP_UP)
+// Chirp detection runs at half rate (24 kHz): the up-chirp (1.5-9 kHz) fits
+// below 12 kHz, so a 31-tap lowpass + decimation by 2 halves the FFT and
+// the 4096-point FFT is the largest esp-dsp supports (CONFIG_DSP_MAX_FFT_SIZE).
+// The coarse peak is refined at the full rate (+-16 samples) by direct
+// correlation, so the burst start is exact as before.
+#define FFT_MAX      4096
+#define DET_N        4096                        // detection FFT (decimated)
+#define DET_TPL      (CPA1_CHIRP_UP / 2)         // decimated template, 2048
+#define DET_HOP      (DET_N - DET_TPL)           // decimated lags per FFT, 2048
+#define DEC_TAPS     31
+#define DEC_HALF     (DEC_TAPS / 2)
 
 typedef struct { float re, im; } cpx;
 
@@ -36,8 +52,15 @@ static float* s_tws;
 static float* s_up;                  // up-chirp, 4096
 static float* s_down;                // down-chirp, 2048
 static float  s_up_norm, s_down_norm;
-static cpx*   s_up_f;                // conj(FFT_8192(up-chirp))
-static cpx*   s_det;                 // detection work, 8192
+static cpx*   s_up_f;                // conj(FFT_4096(decimated up-chirp))
+static cpx*   s_det;                 // detection work, 4096
+static float* s_det_e;               // window energies of the decimated signal, DET_HOP
+static float  s_dec_h[DEC_TAPS];     // decimation lowpass
+static float  s_up2_norm;            // norm of the decimated up-chirp
+#if MW_DSP_FFT
+static float* s_dsp_w;               // esp-dsp twiddles (FFT_MAX floats)
+static bool   s_dsp_ok;
+#endif
 static float* s_train_sym;           // training OFDM symbol, 1280 samples
 static bool   s_init;
 
@@ -63,6 +86,16 @@ static modem_ws_t* s_ws;
 
 // ---------------------------------------------------------------- FFT
 static void fft(cpx* a, unsigned n) {          // forward, in place, unnormalized
+#if MW_DSP_FFT
+    // same convention as below (e^{-i...}, interleaved re/im); aes3 = the
+    // ESP32-S3 SIMD version, which wants 16-byte aligned data
+    if (s_dsp_ok && n <= (unsigned)dsps_fft_w_table_size) {
+        if (((uintptr_t)a & 15u) == 0) dsps_fft2r_fc32((float*)a, (int)n);
+        else dsps_fft2r_fc32_ansi((float*)a, (int)n);
+        dsps_bit_rev_fc32((float*)a, (int)n);
+        return;
+    }
+#endif
     unsigned j = 0;
     for (unsigned i = 1; i < n; ++i) {
         unsigned bit = n >> 1;
@@ -111,19 +144,32 @@ static void ofdm_symbol(const cpx* spec160, float* out);
 
 bool cpa1_modem_init(void) {
     if (s_init) return true;
-    s_twc = (float*)malloc(sizeof(float) * FFT_MAX / 2);
-    s_tws = (float*)malloc(sizeof(float) * FFT_MAX / 2);
-    s_up = (float*)big_alloc(sizeof(float) * CPA1_CHIRP_UP);
-    s_down = (float*)big_alloc(sizeof(float) * CPA1_CHIRP_DOWN);
-    s_up_f = (cpx*)big_alloc(sizeof(cpx) * DET_N);
-    s_det = (cpx*)big_alloc(sizeof(cpx) * DET_N);
-    s_train_sym = (float*)big_alloc(sizeof(float) * CPA1_NSYM);
-    if (!s_ws) s_ws = (modem_ws_t*)big_alloc(sizeof(modem_ws_t));
-    if (!s_ws || !s_twc || !s_tws || !s_up || !s_down || !s_up_f || !s_det || !s_train_sym) return false;
+    if (!s_twc) s_twc = (float*)big_alloc(sizeof(float) * FFT_MAX / 2);
+    if (!s_tws) s_tws = (float*)big_alloc(sizeof(float) * FFT_MAX / 2);
+    if (!s_up) s_up = (float*)big_alloc(sizeof(float) * CPA1_CHIRP_UP);
+    if (!s_down) s_down = (float*)big_alloc(sizeof(float) * CPA1_CHIRP_DOWN);
+    if (!s_up_f) s_up_f = (cpx*)big_alloc_a16(sizeof(cpx) * DET_N);
+    if (!s_det) s_det = (cpx*)big_alloc_a16(sizeof(cpx) * DET_N);
+    if (!s_det_e) s_det_e = (float*)big_alloc(sizeof(float) * DET_HOP);
+    if (!s_train_sym) s_train_sym = (float*)big_alloc(sizeof(float) * CPA1_NSYM);
+    if (!s_ws) s_ws = (modem_ws_t*)big_alloc_a16(sizeof(modem_ws_t));
+    if (!s_ws || !s_twc || !s_tws || !s_up || !s_down || !s_up_f || !s_det || !s_det_e || !s_train_sym)
+        return false;
     for (unsigned k = 0; k < FFT_MAX / 2; ++k) {
         s_twc[k] = (float)cos(2.0 * M_PI * k / FFT_MAX);
         s_tws[k] = (float)sin(2.0 * M_PI * k / FFT_MAX);
     }
+#if MW_DSP_FFT
+    // own twiddle table, internal RAM when there is plenty (random access),
+    // else PSRAM. If something else already set esp-dsp up with a smaller
+    // table, fft() falls back to the C code for the bigger sizes.
+    if (!s_dsp_w) {
+        if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) > 64 * 1024)
+            s_dsp_w = (float*)heap_caps_aligned_alloc(16, sizeof(float) * FFT_MAX, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (!s_dsp_w) s_dsp_w = (float*)big_alloc_a16(sizeof(float) * FFT_MAX);
+    }
+    s_dsp_ok = s_dsp_w && dsps_fft2r_init_fc32(s_dsp_w, FFT_MAX) == ESP_OK;
+#endif
     chirp(s_up, 1500.0, 9000.0, CPA1_CHIRP_UP);
     chirp(s_down, 9000.0, 1500.0, CPA1_CHIRP_DOWN);
     double e = 0;
@@ -132,8 +178,30 @@ bool cpa1_modem_init(void) {
     e = 0;
     for (unsigned i = 0; i < CPA1_CHIRP_DOWN; ++i) e += (double)s_down[i] * s_down[i];
     s_down_norm = (float)sqrt(e);
+    // decimation lowpass: windowed sinc, cutoff 12 kHz (passes the 1.5-9 kHz
+    // chirp, what folds into it comes from above 15 kHz, ~50 dB down), DC gain 1
+    {
+        double sum = 0;
+        for (int k = 0; k < DEC_TAPS; ++k) {
+            int m = k - DEC_HALF;
+            double v = !m ? 0.5 : (m & 1) ? sin(M_PI * 0.5 * m) / (M_PI * m) : 0.0;
+            v *= 0.54 - 0.46 * cos(2.0 * M_PI * k / (DEC_TAPS - 1));
+            s_dec_h[k] = (float)v; sum += v;
+        }
+        for (int k = 0; k < DEC_TAPS; ++k) s_dec_h[k] = (float)(s_dec_h[k] / sum);
+    }
     memset(s_up_f, 0, sizeof(cpx) * DET_N);
-    for (unsigned i = 0; i < CPA1_CHIRP_UP; ++i) s_up_f[i].re = s_up[i];
+    e = 0;
+    for (unsigned m = 0; m < DET_TPL; ++m) {
+        float acc = 0;
+        for (int k = 0; k < DEC_TAPS; ++k) {
+            long i = (long)(2 * m) + k - DEC_HALF;
+            if (i >= 0 && i < CPA1_CHIRP_UP) acc += s_dec_h[k] * s_up[i];
+        }
+        s_up_f[m].re = acc;
+        e += (double)acc * acc;
+    }
+    s_up2_norm = (float)sqrt(e);
     fft(s_up_f, DET_N);
     for (unsigned i = 0; i < DET_N; ++i) s_up_f[i].im = -s_up_f[i].im;
     for (unsigned k = 0; k < CPA1_NUSED; ++k) {
@@ -264,21 +332,78 @@ size_t cpa1_tx_burst(const cpa1_tx_t* t, int16_t* out, size_t cap, void* work) {
 // ---------------------------------------------------------------- detection
 #define XS(i) ((float)x[(i)] * (1.0f / 32768.0f))
 
+// One decimated sample (24 kHz) centred on raw sample i; 0 outside [0, n).
+// The lowpass is half-band: every even tap but the centre is 0 and it is
+// symmetric, so the inner part costs 8 multiplies.
+static inline float dec_at(const int16_t* x, size_t n, long i) {
+    float acc;
+    if (i >= DEC_HALF && (size_t)(i + DEC_HALF) < n) {
+        const int16_t* p = x + i;
+        acc = s_dec_h[DEC_HALF] * (float)p[0];
+        for (int m = 1; m <= DEC_HALF; m += 2)
+            acc += s_dec_h[DEC_HALF + m] * (float)((int32_t)p[-m] + p[m]);
+    } else {
+        acc = 0;
+        for (int k = 0; k < DEC_TAPS; ++k) {
+            long j = i + k - DEC_HALF;
+            if (j >= 0 && (size_t)j < n) acc += s_dec_h[k] * (float)x[j];
+        }
+    }
+    return acc * (1.0f / 32768.0f);
+}
+
+// Full-rate normalized correlation with the up-chirp at raw position p.
+static float corr_full(const int16_t* x, size_t p) {
+    float c = 0, e = 0;
+    for (size_t i = 0; i < CPA1_CHIRP_UP; ++i) {
+        float v = XS(p + i);
+        c += v * s_up[i];
+        e += v * v;
+    }
+    return c / (sqrtf(e > 1e-12f ? e : 1e-12f) * s_up_norm);
+}
+
+// The best start within +-REFINE samples of the half-rate peak (the half
+// rate can prefer a strong early echo a few samples off the full-rate peak).
+#define REFINE 16
+static size_t refine(const int16_t* x, size_t n, size_t p, size_t from) {
+    size_t lo = p >= from + REFINE ? p - REFINE : from, best = p;
+    float bc = -2.0f;
+    for (size_t q = lo; q <= p + REFINE && q + CPA1_CHIRP_UP <= n; ++q) {
+        float c = corr_full(x, q);
+        if (c > bc) { bc = c; best = q; }
+    }
+    return best;
+}
+
 bool cpa1_find_burst(const int16_t* x, size_t n, size_t from, float thr,
                      size_t* pos, size_t* next) {
     if (!cpa1_modem_init()) { *next = from; return false; }
     long cand = -1, best = -1;
     float bestc = 0;
+    const float t2 = thr * thr * s_up2_norm * s_up2_norm;
     size_t lag = from;
-    while (lag + CPA1_CHIRP_UP <= n) {
-        size_t nl = n - CPA1_CHIRP_UP + 1 - lag;      // lags available
+    // a lag is usable when the chirp and the lowpass tail are in x
+    while (lag + CPA1_CHIRP_UP + DEC_HALF + 1 <= n) {
+        size_t nl = (n - CPA1_CHIRP_UP - DEC_HALF - 1 - lag) / 2 + 1;   // decimated lags available
         if (nl > DET_HOP) nl = DET_HOP;
-        for (size_t i = 0; i < DET_N; ++i) {
-            s_det[i].re = lag + i < n ? XS(lag + i) : 0.0f;
-            s_det[i].im = 0.0f;
+        const size_t ny = nl + DET_TPL - 1;                             // decimated samples used
+        for (size_t m = 0; m < DET_N; ++m) {
+            s_det[m].re = m < ny ? dec_at(x, n, (long)(lag + 2 * m)) : 0.0f;
+            s_det[m].im = 0.0f;
         }
-        float e = 0;
-        for (size_t i = 0; i < CPA1_CHIRP_UP; ++i) e += s_det[i].re * s_det[i].re;
+        {   // energy of each template-long window
+            float e = 0;
+            for (size_t m = 0; m < DET_TPL; ++m) e += s_det[m].re * s_det[m].re;
+            for (size_t l = 0; l < nl; ++l) {
+                if (l) {
+                    float a = s_det[l - 1].re, b2 = s_det[l - 1 + DET_TPL].re;
+                    e += b2 * b2 - a * a;
+                    if (e < 0) e = 0;
+                }
+                s_det_e[l] = e;
+            }
+        }
         fft(s_det, DET_N);
         for (size_t i = 0; i < DET_N; ++i) {
             float ar = s_det[i].re, ai = s_det[i].im, br = s_up_f[i].re, bi = s_up_f[i].im;
@@ -286,26 +411,22 @@ bool cpa1_find_burst(const int16_t* x, size_t n, size_t from, float thr,
             s_det[i].im = ar * bi + ai * br;
         }
         ifft_unnorm(s_det, DET_N);
-        // re-read the window energy from the samples (s_det now holds the correlation)
         for (size_t l = 0; l < nl; ++l) {
-            if (l) {
-                float a = XS(lag + l - 1), b = XS(lag + l - 1 + CPA1_CHIRP_UP);
-                e += b * b - a * a;
-                if (e < 0) e = 0;
-            }
-            float c = s_det[l].re / (float)DET_N / (sqrtf(e > 1e-12f ? e : 1e-12f) * s_up_norm);
-            size_t p = lag + l;
-            if (cand < 0) {
-                if (c > thr) { cand = (long)p; best = (long)p; bestc = c; }
-            } else if (p < (size_t)cand + CPA1_CHIRP_UP) {
-                if (c > bestc) { bestc = c; best = (long)p; }
-            } else {
-                *pos = (size_t)best;
-                *next = (size_t)best + 2 * CPA1_CHIRP_UP;
+            const size_t p = lag + 2 * l;
+            if (cand >= 0 && p >= (size_t)cand + CPA1_CHIRP_UP) {
+                *pos = refine(x, n, (size_t)best, from);
+                *next = *pos + 2 * CPA1_CHIRP_UP;
                 return true;
             }
+            const float r = s_det[l].re * (1.0f / (float)DET_N);
+            // c = r / (sqrt(e) * norm) > thr, without the division per lag
+            if (r <= 0 || r * r <= t2 * s_det_e[l]) continue;
+            const float e = s_det_e[l] > 1e-12f ? s_det_e[l] : 1e-12f;
+            const float c = r / (sqrtf(e) * s_up2_norm);
+            if (cand < 0) { cand = (long)p; best = (long)p; bestc = c; }
+            else if (c > bestc) { bestc = c; best = (long)p; }
         }
-        lag += nl;
+        lag += 2 * nl;
     }
     if (cand >= 0) { *next = (size_t)cand; return false; }
     *next = lag;

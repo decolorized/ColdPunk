@@ -25,6 +25,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <esp_heap_caps.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -364,6 +365,10 @@ struct meter_t {
     uint32_t rx_ok, rx_bad;   // whole bursts with header decoded / not
     uint32_t answered;        // bursts the link accepted and answered
     float    last_sig, last_snr;  // last heard burst: level dBFS, header SNR dB
+    // 2026-12-14: chirp search time per call (one call per 4096 new samples =
+    // 85 ms of sound; above that the decoder falls behind and "lost" grows)
+    uint32_t find_n, find_max_us;
+    uint64_t find_us;
 };
 meter_t g_m;
 
@@ -618,7 +623,13 @@ void audio_task(void*) {
             if (wpos - last_scan < SCAN_STEP) continue;
             last_scan = wpos;
             size_t pos, next;
-            if (cpa1_find_burst(g_a.cap, wpos, scan, 0.25f, &pos, &next)) {
+            const int64_t t0 = esp_timer_get_time();
+            const bool hit = cpa1_find_burst(g_a.cap, wpos, scan, 0.25f, &pos, &next);
+            const uint32_t dt = (uint32_t)(esp_timer_get_time() - t0);
+            g_m.find_n++;
+            g_m.find_us += dt;
+            if (dt > g_m.find_max_us) g_m.find_max_us = dt;
+            if (hit) {
                 g_m.det++;
                 found = true; bstart = pos; need = 0;
             } else {
@@ -720,9 +731,13 @@ void mw_audio_meter_text(char* buf, size_t cap) {
     // not decoded, whole bursts decoded / not, answered; the last one's level
     // and SNR. "ok" growing with "ans 0" = heard and decoded, but the link
     // drops it (another protocol version on the PC, other link id).
-    int n = snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, gain %d dB, %s; I2S %u/%u, lost %u",
+    // "find A/B ms": chirp search, average / worst per call; the budget is
+    // 85 ms per call (4096 samples), "lost" grows when it is exceeded.
+    int n = snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, gain %d dB, %s; I2S %u/%u, lost %u, find %u/%u ms",
              (int)lrintf(g_m.dbl), (int)lrintf(g_m.dbr), (int)g_m.peak, (int)g_a.gain,
-             g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err, (unsigned)g_m.lost);
+             g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err, (unsigned)g_m.lost,
+             (unsigned)(g_m.find_n ? (g_m.find_us / g_m.find_n + 500) / 1000 : 0),
+             (unsigned)((g_m.find_max_us + 500) / 1000));
     if (n < 0 || (size_t)n >= cap) return;
     snprintf(buf + n, cap - (size_t)n, "\nPC: chirp %u, hdr- %u, ok %u/%u, ans %u%s",
              (unsigned)g_m.det, (unsigned)(g_m.hdr_bad + g_m.rx_bad), (unsigned)g_m.rx_ok,
