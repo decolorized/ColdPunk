@@ -343,6 +343,10 @@ struct meter_t {
     uint32_t reads, rd_err;   // I2S reads with data / failed or empty
     uint32_t det, hdr_bad;    // chirps found / headers not decoded
     bool     win;             // a window has just closed (for agc_idle)
+    // 2026-12-14: what became of the PC bursts ("no sign that it connects")
+    uint32_t rx_ok, rx_bad;   // whole bursts with header decoded / not
+    uint32_t answered;        // bursts the link accepted and answered
+    float    last_sig, last_snr;  // last heard burst: level dBFS, header SNR dB
 };
 meter_t g_m;
 
@@ -412,6 +416,26 @@ void play(const int16_t* x, size_t n) {
     memset(g_a.io, 0, CHUNK_FRAMES * 4);
     for (int k = 0; k < 10; ++k) { size_t w = 0; i2s_channel_write(g_a.tx, g_a.io, CHUNK_FRAMES * 4, &w, portMAX_DELAY); }
     amp(false);
+}
+
+// Two tones, 880 Hz then 1320 Hz, 150 ms each with 5 ms ramps, RMS at the
+// max-volume level (cpa1_max_level_dbfs). Built in the capture buffer, which
+// is free before the listening task starts.
+void beep(unsigned pct) {
+    const float rms = powf(10.0f, cpa1_max_level_dbfs(pct) / 20.0f);
+    const float a = rms * 1.41421356f * 32767.0f;
+    const size_t seg = CPA1_FS * 150 / 1000, ramp = CPA1_FS * 5 / 1000;
+    const float f[2] = {880.0f, 1320.0f};
+    size_t n = 0;
+    for (int k = 0; k < 2; ++k)
+        for (size_t i = 0; i < seg && n < CAP_SAMPLES; ++i, ++n) {
+            float g = 1.0f;
+            if (i < ramp) g = (float)i / ramp;
+            else if (i >= seg - ramp) g = (float)(seg - 1 - i) / ramp;
+            g_a.cap[n] = (int16_t)lrintf(a * g * sinf(6.2831853f * f[k] * (float)i / CPA1_FS));
+        }
+    play(g_a.cap, n);
+    MW_LOGI(TAG, "test beep played");
 }
 
 // Discard what the microphone took while we were sending, plus DEAF_MS.
@@ -518,6 +542,13 @@ void audio_task(void*) {
                 cpa1_rx_t r;
                 memset(&r, 0, sizeof r);
                 r.hdr_fail = true;
+                {   // level of what was heard, for the meter
+                    const size_t n0 = cpa1_rx_header_need(), e0 = bstart + n0 < wpos ? bstart + n0 : wpos;
+                    double ss = 0;
+                    for (size_t i = bstart; i < e0; ++i) ss += (double)g_a.cap[i] * g_a.cap[i];
+                    g_m.last_sig = to_db(ss, (uint32_t)(e0 - bstart));
+                    g_m.last_snr = -99.0f;
+                }
                 g_m.hdr_bad++;
                 xSemaphoreTake(g_a.mu, portMAX_DELAY);
                 cpa1_dev_on_burst(g_a.dev, &r, millis());
@@ -538,6 +569,10 @@ void audio_task(void*) {
         bool answer = cpa1_dev_on_burst(g_a.dev, &r, millis());
         size_t n = answer ? cpa1_dev_build(g_a.dev, g_a.out, g_a.out_cap) : 0;
         if (answer) { g_a.last_rx_ms = millis(); g_a.any_rx = true; }
+        if (r.ok) g_m.rx_ok++; else g_m.rx_bad++;
+        if (n) g_m.answered++;
+        g_m.last_sig = r.sig_dbfs;
+        g_m.last_snr = r.ok ? r.snr_da : -99.0f;
         xSemaphoreGive(g_a.mu);
         if (r.ok) adjust_gain(r);
         g_a.agc_hold = millis() + 2000;
@@ -581,10 +616,24 @@ const char* mw_audio_diag(void) { return g_diag; }
 void mw_audio_meter_text(char* buf, size_t cap) {
     if (!cap) return;
     if (!g_a.running) { buf[0] = 0; return; }
-    snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, gain %d dB, %s; I2S %u/%u; chirp %u, hdr- %u",
+    // Line 1: the microphone. Line 2: the PC bursts - chirps found, headers
+    // not decoded, whole bursts decoded / not, answered; the last one's level
+    // and SNR. "ok" growing with "ans 0" = heard and decoded, but the link
+    // drops it (another protocol version on the PC, other link id).
+    int n = snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, gain %d dB, %s; I2S %u/%u",
              (int)lrintf(g_m.dbl), (int)lrintf(g_m.dbr), (int)g_m.peak, (int)g_a.gain,
-             g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err,
-             (unsigned)g_m.det, (unsigned)g_m.hdr_bad);
+             g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err);
+    if (n < 0 || (size_t)n >= cap) return;
+    snprintf(buf + n, cap - (size_t)n, "\nPC: chirp %u, hdr- %u, ok %u/%u, ans %u",
+             (unsigned)g_m.det, (unsigned)(g_m.hdr_bad + g_m.rx_bad), (unsigned)g_m.rx_ok,
+             (unsigned)(g_m.rx_ok + g_m.rx_bad), (unsigned)g_m.answered);
+    if (g_m.det) {
+        size_t m = strlen(buf);
+        if (g_m.last_snr > -90.0f)
+            snprintf(buf + m, cap - m, "; last %d dBFS, SNR %d dB", (int)lrintf(g_m.last_sig), (int)lrintf(g_m.last_snr));
+        else
+            snprintf(buf + m, cap - m, "; last %d dBFS", (int)lrintf(g_m.last_sig));
+    }
 }
 bool mw_audio_running(void) { return g_a.running; }
 
@@ -638,6 +687,12 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
         free_all();
         return MW_ERR_IO;
     }
+    // 2026-12-14 (owner): a short two-tone beep when the screen opens, to
+    // hear that the speaker and the amplifier work. Not a protocol burst
+    // (the PC does not listen yet, §7.1); at the "Макс. громкость" level.
+    g_a.stop = false;
+    beep(max_vol_pct);
+    flush_rx();
     memset(&g_m, 0, sizeof g_m);
     g_a.agc_hold = millis() + 1000;                  // let the ADC settle first
     g_m.dbl = g_m.dbr = -120.0f;

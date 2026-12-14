@@ -2287,7 +2287,7 @@ static void audio_exchange(const mw_account_keys_t* keys) {
             // is up), so "it does not hear" shows whether any sound reaches
             // it (mw_audio_meter_text); the instructions follow and may end in
             // "..." on a small screen.
-            char meter[128];
+            char meter[224];
             mw_audio_meter_text(meter, sizeof meter);
             const char* rest;
             char heard[96];
