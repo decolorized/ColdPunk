@@ -368,6 +368,9 @@ struct meter_t {
     // 2026-12-14: chirp search time per call (one call per 4096 new samples =
     // 85 ms of sound; above that the decoder falls behind and "lost" grows)
     uint32_t find_n, find_max_us;
+    // the last answer: ms from the end of the PC burst to our sound, level
+    uint32_t ans_ms;
+    float    ans_db;
     uint64_t find_us;
 };
 meter_t g_m;
@@ -687,6 +690,14 @@ void audio_task(void*) {
         g_a.agc_hold = millis() + 2000;
         if (n) {
             uint32_t el = millis() - t_end;
+            {
+                cpa1_status_t st;
+                xSemaphoreTake(g_a.mu, portMAX_DELAY);
+                cpa1_dev_status(g_a.dev, &st);
+                xSemaphoreGive(g_a.mu);
+                g_m.ans_db = st.level_dbfs;
+                g_m.ans_ms = el < TURN_MIN_MS ? TURN_MIN_MS : el;
+            }
             if (el < TURN_MIN_MS) vTaskDelay(pdMS_TO_TICKS(TURN_MIN_MS - el));
             if (el > 400) MW_LOGD(TAG, "answer late: %u ms after the PC burst", (unsigned)el);
             play(g_a.out, n);
@@ -739,9 +750,12 @@ void mw_audio_meter_text(char* buf, size_t cap) {
              (unsigned)(g_m.find_n ? (g_m.find_us / g_m.find_n + 500) / 1000 : 0),
              (unsigned)((g_m.find_max_us + 500) / 1000));
     if (n < 0 || (size_t)n >= cap) return;
-    snprintf(buf + n, cap - (size_t)n, "\nPC: chirp %u, hdr- %u, ok %u/%u, ans %u%s",
+    n += snprintf(buf + n, cap - (size_t)n, "\nPC: chirp %u, hdr- %u, ok %u/%u, ans %u%s",
              (unsigned)g_m.det, (unsigned)(g_m.hdr_bad + g_m.rx_bad), (unsigned)g_m.rx_ok,
              (unsigned)(g_m.rx_ok + g_m.rx_bad), (unsigned)g_m.answered, g_m.wav ? ", wav" : "");
+    // the answer: delay after the PC burst (the PC waits ~1.7 s) and level
+    if (g_m.answered && n > 0 && (size_t)n < cap)
+        snprintf(buf + n, cap - (size_t)n, " (%u ms, %d dBFS)", (unsigned)g_m.ans_ms, (int)lrintf(g_m.ans_db));
     if (g_m.det) {
         size_t m = strlen(buf);
         if (g_m.last_snr > -90.0f)

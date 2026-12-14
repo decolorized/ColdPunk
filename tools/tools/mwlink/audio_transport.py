@@ -61,6 +61,10 @@ from cpa1_proto import (Endpoint, Session, max_level_dbfs,  # noqa: E402
 
 REPLY_WAIT_S = 2.0      # §7.3 T_REPLY 1.5 s + sound card latency
 MAX_BURST_S = 11.0      # 8 s of data + header, chirps, ctrl
+# 2026-12-14 diagnostics: MWLINK_AUDIO_DUMP=<folder> saves what the PC heard
+# after each of its bursts as cpa1_pc_N.wav (48 kHz mono 16 bit, at most
+# DUMP_MAX files); the status line always shows the loudest 0.1 s heard.
+DUMP_MAX = 20
 IDLE_POLL_S = 2.0       # nothing to move: one empty burst every 2 s
 HANDSHAKE_S = 180.0     # quiet start + T_SAS (120 s) for the user
 CODE_TRIES = 3          # §10.4: typos allowed when the code is typed on the PC
@@ -602,6 +606,37 @@ class AudioTransport:
     def _listen(self, since):
         """The device's answer: None when nothing started within REPLY_WAIT_S,
         else the receive() result (ok False with hdr_fail = heard, not decoded)."""
+        self._heard = None
+        r = self._listen_inner(since)
+        try:
+            self._heard_stats(self.io.capture(since))
+        except Exception:
+            pass
+        return r
+
+    def _heard_stats(self, buf):
+        """Loudest 0.1 s of the listen window (dBFS) + optional WAV dump."""
+        buf = np.asarray(buf, np.float32)
+        n = int(0.1 * FS)
+        if len(buf) >= n:
+            k = len(buf) // n
+            e = np.mean(buf[:k * n].reshape(k, n) ** 2, axis=1)
+            self._heard = 10.0 * np.log10(float(np.max(e)) + 1e-12)
+        d = os.environ.get("MWLINK_AUDIO_DUMP")
+        cnt = getattr(self, "_dumps", 0)
+        if d and cnt < DUMP_MAX and len(buf):
+            import wave
+            os.makedirs(d, exist_ok=True)
+            pcm = (np.clip(buf, -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+            path = os.path.join(d, "cpa1_pc_%d.wav" % cnt)
+            with wave.open(path, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(FS)
+                w.writeframes(pcm)
+            self._dumps = cnt + 1
+
+    def _listen_inner(self, since):
         io = self.io
         t0 = io.now()
         start = None
@@ -643,9 +678,13 @@ class AudioTransport:
         self._last_prog = None
         if ep.session.state != "confirmed" or not ok:
             snr = r.get("snr_da") if r and r.get("ok") else None
-            self.on_status("sound: %s, A%d/C%d, %.0f dBFS%s" % (
-                "answer" if ok else "no answer", meta["prof"], meta["ctrl"], meta["level"],
-                (", SNR %.0f dB" % snr) if snr is not None else ""))
+            what = "answer" if ok else ("no answer" if r is None else
+                                        "heard, not decoded" if not r.get("ok") else "not accepted")
+            heard = getattr(self, "_heard", None)
+            self.on_status("sound: %s, A%d/C%d, %.0f dBFS%s%s" % (
+                what, meta["prof"], meta["ctrl"], meta["level"],
+                (", SNR %.0f dB" % snr) if snr is not None else "",
+                (", heard max %.0f dBFS" % heard) if heard is not None else ""))
 
 
 def _ask_console(try_no, tries, name):
