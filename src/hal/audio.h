@@ -44,6 +44,10 @@ void     mw_audio_status(cpa1_status_t* st);
 void     mw_audio_restart(void);
 // The user keeps the confirmed link: forget the call of the other PC.
 void     mw_audio_keep_link(void);
+// 0.3.41 pairing (audio_link.md §10.8): paired PCs for the endpoint (after
+// mw_audio_start and after every change), and "Запомнить этот ПК" ticked.
+void     mw_audio_set_pairs(const mw_pair_table_t* t);
+bool     mw_audio_pair_accept(const uint8_t dev_pub[32]);
 // Milliseconds since the last burst from the PC was decoded (UINT32_MAX: never).
 uint32_t mw_audio_idle_ms(void);
 

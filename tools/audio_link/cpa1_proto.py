@@ -10,8 +10,13 @@ from cpa1_ref import (DATA_PAYLOAD, DATA_PROFILES, CTRL_PROFILES, DATA_BINS, BIN
                       data_block, ctrl_block, burst_header, make_burst, record, commit,
                       session_keys, x25519, x25519_pub, ack_tag, p3_message, crc32, P3_MAGIC,
                       hello2_body, hello2_parse, hello2_sid, hello2_r_body, hello2_r_parse,
-                      transcript2, session_keys2, CI2, ABORT_CODE)
+                      transcript2, session_keys2, CI2, ABORT_CODE,
+                      hello_p_body, hello_p_parse, hello_p_r_body, hello_p_r_parse, transcript2p,
+                      pair_offer_inner, pair_offer_parse, paired_inner, confirmed_features,
+                      E_PAIR, IN_PAIR_OFFER, IN_PAIRED, FEAT_PAIR, FEAT_PAIRED)
 import pake
+import pair as pair_mod
+pair_pub = pair_mod.pub
 from cpa1_rx import coded_len
 
 WINDOW = 64
@@ -128,14 +133,35 @@ class Session:
            a wrong tag_dev -> ABORT 9, state "aborted", wrong_code = True
       dev: states idle -> wait_pc_confirm -> confirmed; wrong CONFIRM -> ABORT 9.
     hs=1: firmware 0.3.38/0.3.39 (commit + SAS, "Совпадает" on the device).
-    A dev Session with hs=2 refuses a v1 HELLO with ABORT 3 and vice versa."""
-    def __init__(self, role, link_id, rng=os.urandom, name=b"mwpc-test", hs=2, code=None):
+    A dev Session with hs=2 refuses a v1 HELLO with ABORT 3 and vice versa.
+
+    Pairing (0.3.41, §10.8):
+      pc:  pair=dict(priv=, pub=, devs=[S_dev, ...]) -> paired HELLO, no code; the
+           device's proof is checked against each kept key (paired_dev = the one);
+           none fits -> ABORT 10, pair_fail = True. offer_pair() after a code
+           session; paired_reply = S_dev once the device sent PAIRED.
+      dev: pairs=dict(dev_priv=, pcs={pc_id: (S_pc, name)}) or None (pairing off):
+           unknown PC -> ABORT 10 and stay idle; a wrong paired CONFIRM -> ABORT 10,
+           pair_bad = True; offer = (S_pc, name) after PAIR_OFFER; accept_pair()."""
+    def __init__(self, role, link_id, rng=os.urandom, name=b"mwpc-test", hs=2, code=None,
+                 pair=None, pairs=None):
         self.role, self.link_id, self.rng, self.name = role, link_id, rng, name
         self.hs, self.code = hs, code
         self.state = "idle"; self.out = []; self.links_in = []
         self.sas = None; self.keys = None; self.ctr_tx = 0; self.ctr_rx = 0
         self.abort_reason = None; self.events = []; self.wrong_code = False; self.attempt = False
-        if role == "pc" and hs == 2:
+        self.pair, self.pairs = pair, pairs
+        self.paired_try = False; self.paired = False; self.pair_fail = False; self.pair_bad = False
+        self.paired_dev = None; self.paired_reply = None; self.features = 0; self.offer = None
+        self.pair_name = None
+        if role == "pc" and hs == 2 and pair:
+            self.nonce = rng(16)
+            self.e = rng(32); self.E = pair_pub(self.e)
+            self.hello = hello_p_body(link_id, self.nonce, self.E, pair_mod.pc_id(pair["pub"]), name)
+            self.out.append(record(REC_HELLO, self.hello))
+            self.paired_try = True
+            self.state = "wait_hello_r"
+        elif role == "pc" and hs == 2:
             if code is None or len(code) != 6 or not str(code).isdigit(): raise ValueError("code: 6 digits")
             self.nonce = rng(16)
             sid = struct.pack("<I", link_id) + self.nonce
@@ -240,6 +266,8 @@ class Session:
             elif t == REC_SEALED and self.state == "wait_confirm":
                 inner = self._open(b)
                 if inner[:1] != bytes([IN_CONFIRMED]): raise SessionError(7)
+                self.features = confirmed_features(inner)
+                self.paired = self.paired_try
                 self.state = "confirmed"
             elif t == REC_SEALED and self.state == "confirmed":
                 self._inner(self._open(b))
@@ -249,6 +277,8 @@ class Session:
     def _feed2(self, t, b):
         """Handshake v2 records; True when handled here."""
         if self.role == "dev":
+            if t == REC_HELLO and self.state == "idle" and b[:2] == b"\x02\x01":
+                return self._dev_hello_paired(b)
             if t == REC_HELLO and self.state == "idle":
                 if b[:1] != b"\x02" or b[1:2] != b"\x00": self.abort(3); return True
                 try: link, _n, Y_pc, nm = hello2_parse(b)
@@ -266,10 +296,29 @@ class Session:
                 self.state = "wait_pc_confirm"; return True
             if t == REC_CONFIRM and self.state == "wait_pc_confirm":
                 if len(b) != 16 or not hmac.compare_digest(bytes(b), self.tag_pc):
+                    if self.paired: self.pair_bad = True; self.abort(E_PAIR); return True
                     self.wrong_code = True; self.abort(ABORT_CODE); return True
-                self.state = "confirmed"; self.seal(bytes([IN_CONFIRMED])); return True
+                feat = (FEAT_PAIR if self.pairs is not None else 0) | (FEAT_PAIRED if self.paired else 0)
+                self.attempt = False                  # the guess was right: a later CLOSE is no failure
+                self.state = "confirmed"; self.seal(bytes([IN_CONFIRMED, feat])); return True
             if t == REC_SEALED and self.state != "confirmed": self.abort(7); return True
             return False
+        if t == REC_HELLO_R and self.state == "wait_hello_r" and self.paired_try:
+            try: E_dev, self.n_dev, self.dev_max, _p, tag_dev = hello_p_r_parse(b)
+            except ValueError: self.abort(7); return True
+            sid = hello2_sid(self.hello); th = transcript2p(self.link_id, self.hello, b); found = None
+            for S_dev in self.pair["devs"]:
+                try: isk = pair_mod.isk_pc(self.e, self.pair["priv"], E_dev, S_dev, self.E, sid)
+                except ValueError: continue
+                k, tdev, tpc = session_keys2(isk, th)
+                if hmac.compare_digest(tdev, tag_dev): found = (S_dev, k, tpc); break
+            self.e = None
+            if not found:
+                self.pair_fail = True; self.abort(E_PAIR); return True
+            self.paired_dev, k, tpc = found
+            self._keys_from(k)
+            self.out.append(record(REC_CONFIRM, tpc))
+            self.state = "wait_confirm"; return True
         if t == REC_HELLO_R and self.state == "wait_hello_r":
             try: Y_dev, self.n_dev, self.dev_max, _p, tag_dev = hello2_r_parse(b)
             except ValueError: self.abort(7); return True
@@ -285,9 +334,42 @@ class Session:
             self.state = "wait_confirm"; return True
         return False
 
+    def _dev_hello_paired(self, b):
+        """§10.8: a PC this device remembered; unknown -> ABORT 10, keep listening."""
+        try: link, _n, E_pc, pid, nm = hello_p_parse(b)
+        except ValueError: self.abort(7); return True
+        ent = self.pairs["pcs"].get(pid) if self.pairs and self.pairs.get("dev_priv") else None
+        if not ent:
+            self.out.append(record(REC_ABORT, bytes([E_PAIR]))); return True
+        self.peer_name = nm; sid = hello2_sid(b)
+        e = self.rng(32); E_dev = pair_pub(e)
+        try: isk = pair_mod.isk_dev(e, self.pairs["dev_priv"], E_pc, ent[0], E_dev, sid)
+        except ValueError: self.abort(6); return True
+        r0 = hello_p_r_body(E_dev, self.rng(16), MAX_PROFILE, bytes(16))
+        k, tdev, self.tag_pc = session_keys2(isk, transcript2p(self.link_id, b, r0))
+        self._keys_from(k); self.paired = True; self.pair_name = ent[1]
+        self.out.append(record(REC_HELLO_R, r0[:52] + tdev))
+        self.state = "wait_pc_confirm"; return True
+
+    def offer_pair(self, s_pc_pub, pc_name):
+        """PC, after a code session with FEAT_PAIR: "remember me" (the device shows the box)."""
+        assert self.role == "pc" and self.state == "confirmed"
+        self.seal(pair_offer_inner(s_pc_pub, pc_name))
+
+    def accept_pair(self, s_dev_pub):
+        """Device: the user ticked "Запомнить этот ПК"."""
+        assert self.role == "dev" and self.state == "confirmed" and self.offer
+        self.seal(paired_inner(s_dev_pub))
+
     def _inner(self, inner):
         if inner[0] == IN_LINK: self.links_in.append(inner[1:])
         elif inner[0] == IN_CLOSE: self.state = "closed"; self.abort_reason = inner[1]
+        elif inner[0] == IN_PAIR_OFFER and self.role == "dev":
+            if self.pairs is not None and not self.paired:
+                try: self.offer = pair_offer_parse(inner)
+                except ValueError: pass
+        elif inner[0] == IN_PAIRED and self.role == "pc" and len(inner) == 33:
+            if inner[1:] != bytes(32): self.paired_reply = bytes(inner[1:])
 
 # ----------------------------------------------------------------- protocol 3
 def p3_parse(m):
@@ -371,6 +453,7 @@ class Endpoint:
         self.busy = False
         if role == "dev" and not hasattr(self, "code"):
             self.hs = 2; self.fails = 0; self.on_new_code = None; self.code = pake.random_code()
+            self.pairs = None        # 0.3.41: dict(dev_priv=, pcs={pc_id: (S_pc, name)}) = pairing on
 
     # ---- receiver side: measurements -> my recommendation for the peer
     def _recommend(self, r):
@@ -546,10 +629,10 @@ class Endpoint:
             if self.role == "dev" and not (self.session and self.session.state == "confirmed"):
                 if self.locked: return False                 # 3 wrong codes: no more guesses
                 self._attempt_end()
-                keep = (self.rng, self.code, self.fails, self.hs, self.on_new_code)
+                keep = (self.rng, self.code, self.fails, self.hs, self.on_new_code, self.pairs)
                 self.__init__("dev", link_id=r["link_id"], rng=keep[0])
-                self.code, self.fails, self.hs, self.on_new_code = keep[1:]
-                self.session = Session("dev", r["link_id"], hs=self.hs, code=self.code)
+                self.code, self.fails, self.hs, self.on_new_code, self.pairs = keep[1:]
+                self.session = Session("dev", r["link_id"], hs=self.hs, code=self.code, pairs=self.pairs)
             else:
                 self.stats["foreign"] = self.stats.get("foreign", 0) + 1
                 return False
@@ -587,6 +670,9 @@ class Endpoint:
         """The session that spent a guess (HELLO_R sent) ended without CONFIRM:
         one failed attempt, and a new code for the next one."""
         s = self.session
+        if self.role == "dev" and s is not None and s.pair_bad:
+            s.pair_bad = False; self.fails += 1          # a failed pairing proof counts (no new code)
+            return
         if self.role != "dev" or s is None or not s.attempt or s.state == "confirmed": return
         s.attempt = False; self.fails += 1; self.new_code()
 

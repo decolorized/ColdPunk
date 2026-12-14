@@ -1,7 +1,8 @@
 # ColdPunk: обмен по Bluetooth LE (CPB1) — полная спецификация
 
-Версия документа 2.0 (2026-12-13; решения владельца — §15; изменения — §16). Статус: **рукопожатие версии 2 (код
-проверяет устройство, PAKE) — прошивка 0.3.40; версия 1 — прошивка 0.3.39 (§8.7). Сборка с `LINKS=...,ble`, на плате
+Версия документа 2.1 (2026-12-14; решения владельца — §15; изменения — §16). Статус: **рукопожатие версии 2 (код
+проверяет устройство, PAKE) — прошивка 0.3.40; необязательная привязка ПК без кода (§8.8) — прошивка 0.3.41;
+версия 1 — прошивка 0.3.39 (§8.7). Сборка с `LINKS=...,ble`, на плате
 ещё не проверено; эталон на Python — приложение B, тест-векторы — приложение A (A.0 — версия 2), C-тест устройства —
 `tools/test/test_ble.c`.**
 
@@ -416,7 +417,7 @@ ID — тот же, что в заголовке клавиатуры ввода
 | ---: | ---: | :--- |
 | 0 | 4 | magic `"CPB1"` (`43 50 42 31`) |
 | 4 | 1 | версия рукопожатия: 2 — прошивка 0.3.40+ (код проверяет устройство, §8), 1 — 0.3.39 (§8.7) |
-| 5 | 1 | флаги: бит 0 — сессия уже идёт (на практике не видно, т. к. соединение одно) |
+| 5 | 1 | флаги: бит 0 — сессия уже идёт (на практике не видно, т. к. соединение одно); бит 1 `INFO_PAIR` (0.3.41) — устройство умеет привязку (§8.8): принимает привязанный HELLO и PAIR_OFFER |
 | 6 | 1 | версия протокола команд = 3 |
 | 7 | 2 | `W0` — начальный кредит (u16 LE), 4096 |
 | 9 | 2 | MTU, который предлагает устройство (u16 LE), 247 |
@@ -444,6 +445,10 @@ ID — тот же, что в заголовке клавиатуры ввода
   просить пользователя «добавить устройство» в настройках ОС.
 - Если ОС всё-таки предложила сопряжение (некоторые старые драйверы) —
   отказаться; на работу это не влияет.
+
+Привязка ПК из §8.8 (0.3.41) — **не** сопряжение Bluetooth: это свои ключи
+протокола CPB1 в зашифрованном файле устройства; на уровне Bluetooth всё
+так же без сопряжения и без бондинга.
 
 Почему так: сопряжение Bluetooth (Just Works) не защищает от посредника, а
 Passkey/Numeric Comparison потребовали бы хранить ключи на устройстве и
@@ -817,9 +822,11 @@ RFC 8439), но сессия ДОЛЖНА закончиться раньше, �
 
 | Первый байт | Имя | Кто | Остаток |
 | ---: | :--- | :--- | :--- |
-| `0x01` | CONFIRMED | устройство (первая SEALED) | длина ID `k` (1 байт: 9, или 0 без ключа eFuse) ‖ ID ASCII `XXXX-XXXX` |
+| `0x01` | CONFIRMED | устройство (первая SEALED) | длина ID `k` (1 байт: 9, или 0 без ключа eFuse) ‖ ID ASCII `XXXX-XXXX` ‖ (0.3.41) байт возможностей: бит 0 `FEAT_PAIR` — устройство примет PAIR_OFFER, бит 1 `FEAT_PAIRED` — эта сессия открыта привязкой (§8.8) |
 | `0x02` | LINK | оба | одно целое сообщение протокола 3 (§9.1) |
 | `0x03` | CLOSE | оба | причина (1 байт, коды как ABORT) |
+| `0x04` | PAIR_OFFER | ПК (0.3.41, §8.8) | `S_pc` (32) ‖ длина имени ПК `n` ≤ 32 ‖ имя ПК (ASCII) |
+| `0x05` | PAIRED | устройство (0.3.41, §8.8) | `S_dev` (32) |
 
 Длина зашифрованного не скрывается (посторонний со сниффером видит
 примерный объём обмена).
@@ -829,7 +836,7 @@ ID в CONFIRMED отдаётся **в обоих режимах имени**: п
 с экраном пароля. В режиме «с ID» ПК ДОЛЖЕН проверить, что ID из CONFIRMED
 совпадает с ID в имени из HELLO_R; не совпал — разрыв (так не бывает у
 исправной прошивки). ПК ДОЛЖЕН принимать `k` от 0 до 16 и игнорировать
-байты после ID (будущие поля).
+байты после ID кроме байта возможностей (0.3.41; его нет у 0.3.40 — значит 0).
 
 ### 8.6 Совместимость кода с CPA1
 
@@ -851,6 +858,82 @@ SHA256("ColdPunk-ble-v1" ‖ (u32 len ‖ тело) для HELLO, HELLO_R, REVEA
 Векторы — приложение A.1–A.2, эталон — функции `hello_body`, `commit`,
 `transcript`, `session_keys` в `cpb1_ref.py`. Программа ДОЛЖНА выбирать
 версию по INFO; прошивка 0.3.40 на HELLO версии 1 отвечает ABORT(3).
+
+### 8.8 Привязка ПК без кода (прошивка 0.3.41, необязательная)
+
+Решение владельца (2026-12-14): «Сделай необязательную привязку. На устройстве
+нужно поставить галочку». Цель — после одного подключения с кодом следующие
+подключения этого ПК идут **без кода**, и при этом ни ПК, ни устройство
+нельзя подменить. Подписи и выдача ключей по-прежнему подтверждаются на
+устройстве, как всегда.
+
+**Ключи.** У ПК — один постоянный X25519 `s_pc` / `S_pc` (на все устройства), у
+устройства — свой `s_dev` / `S_dev` (создаётся случайно при первой привязке,
+один на все ПК). `pc_id = SHA-256("ColdPunk pair id" ‖ S_pc)[0..8)` — имя ПК
+в HELLO. Устройство хранит до 8 ПК (`S_pc`, имя) и `s_dev` в файле `pairs`,
+зашифрованном AES-256-GCM ключом от eFuse HMAC чипа; сброс устройства и
+стирание файлов удаляют его. ПК хранит `s_pc` и для каждого устройства
+`S_dev`, ID и имя (рекомендация: файл с правами 0600, у mwlink —
+`pairing.json`).
+
+**Как привязать.** Обычная сессия с кодом (§8.3). В CONFIRMED устройство ставит
+`FEAT_PAIR`. ПК (если пользователь не выключил привязку) сразу шлёт
+SEALED{PAIR_OFFER: `S_pc`, имя ПК}. Устройство показывает пункт
+«[  ] Запомнить этот ПК» (с именем программы и ПК). Пользователь ставит
+галочку → устройство сохраняет ПК и шлёт SEALED{PAIRED: `S_dev`} — когда
+угодно в течение сессии, в том числе между ответами на запросы. ПК ДОЛЖЕН
+принимать PAIRED в любом месте потока (не путать с ответом на запрос) и
+сохранить `S_dev` вместе с ID из CONFIRMED. Сняли галочку в той же сессии —
+устройство забывает ПК (ПК узнает при следующем подключении, ниже). PAIR_OFFER
+в привязанной сессии, без `FEAT_PAIR` или неправильной длины устройство
+молча игнорирует. Прошивка 0.3.40 `FEAT_PAIR` не ставит — PAIR_OFFER ей
+слать НЕЛЬЗЯ (разорвёт соединение).
+
+**Привязанное подключение.** Если INFO бит 1 = 1 и у ПК есть `S_dev` для этого
+устройства (по ID в имени; в режиме «без ID» — все сохранённые), ПК вместо
+кода шлёт привязанный HELLO (тот же тип записи 0x01):
+
+```
+HELLO   = 2 | 1 | link_id u32 | nonce_pc[16] | E_pc[32] | pc_id[8] | m | имя программы[m]     (63..95 байт)
+HELLO_R = 2 | 1 | E_dev[32] | nonce_dev[16] | tag_dev[16] | 3 | nn | имя устройства[nn]
+sid     = link_id ‖ nonce_pc                         (как в §8.3)
+ПК:  ee = X25519(e_pc, E_dev)   es = X25519(e_pc, S_dev)   se = X25519(s_pc, E_dev)
+Устр: ee = X25519(e_dev, E_pc)  es = X25519(s_dev, E_pc)   se = X25519(e_dev, S_pc)
+ISK = SHA-512("ColdPunk-pair-1 isk" ‖ len(sid) ‖ sid ‖ ee ‖ es ‖ se ‖ E_pc ‖ E_dev)[0..32)
+th  = SHA-256("ColdPunk-ble-v2p" ‖ u32 len ‖ HELLO ‖ u32 (52+nn) ‖ HELLO_R без tag_dev)
+```
+
+Дальше всё как в §8.3: `prk = HKDF-Extract(th, ISK)`, те же метки `cpb2 key
+pc->dev`, `cpb2 key dev->pc`, `cpb2 confirm dev`, `cpb2 confirm pc`; CONFIRM
+(0x03) = `tag_pc`; CONFIRMED с `FEAT_PAIR | FEAT_PAIRED`. Любой нулевой
+`ee`/`es`/`se` — ABORT 6. `e_pc`, `e_dev` — свежие на каждое подключение.
+
+- `es` знает только владелец `s_dev`, `se` — только владелец `s_pc`: чужое
+  устройство не выдаст верный `tag_dev`, чужой ПК (даже зная `pc_id`, он
+  виден в эфире) — верный `tag_pc`. `ee` даёт прямую секретность: украденные
+  потом `s_pc`/`s_dev` не вскрывают записанные сессии.
+- ПК может хранить несколько `S_dev` (режим «без ID»): он проверяет `tag_dev`
+  каждым ключом по одному HELLO_R, лишних обменов нет.
+- Устройство не знает `pc_id` → ABORT **10** и разрыв; это **не** попытка
+  угадать (в `N_FAIL` не считается) и на экране ничего не показывается.
+  ПК ДОЛЖЕН тогда забыть `S_dev` этого устройства (если опознал его по ID) и
+  подключиться заново с кодом (§8.3) — так бывает, если привязку удалили на
+  устройстве. Прошивка 0.3.40 на флаг 1 отвечает ABORT 3 — тоже идти с кодом.
+- `tag_dev` не сошёлся ни с одним ключом → ПК шлёт ABORT 10, рвёт и
+  **не** переходит на код молча: «Устройство не подтвердило ключ привязки —
+  это не то устройство (или его сбросили)». Пользователь сам решает забыть
+  привязку на ПК.
+- Неверный CONFIRM в привязанной сессии → устройство шлёт ABORT 10, на экране
+  «ПК назвался привязанным, но не доказал это»; считается в `N_FAIL`.
+- Удалить привязку на устройстве: Настройки → Система → «Привязанные ПК»
+  (имя и первые 4 байта `pc_id`, по одному или «Удалить все» — тогда и
+  `s_dev`). На ПК — своей кнопкой/командой (mwlink: `--forget-pairing`).
+
+Что меняется в угрозах (§12.1): украденный с ПК `s_pc` позволяет подключаться
+к привязанному устройству без кода, пока экран BLE открыт; подписать или
+получить ключи он не даёт — это подтверждается на устройстве. `pc_id`
+постоянный и идёт открыто: тот, кто слушает эфир, видит, что подключается
+тот же ПК (как имя устройства с ID).
 
 ---
 
@@ -957,7 +1040,8 @@ Feather: загрузить подписанную, отправить в сет
 | CONNECTING | «Подключается программа…» (до HELLO), затем «Программа «mwpc1» подключается» | Выключить Bluetooth |
 | CODE | Заголовок «Код **181 136**». «Введите этот код в программе на ПК. Устройство проверит его само, здесь нажимать ничего не нужно.» После HELLO ещё «Программа: mwpc1». Код новый на каждое подключение. | Отключить · Выключить Bluetooth |
 | (неверный код) | «На ПК введён неверный код. Соединение разорвано. При новом подключении будет новый код.» (2,5 с), затем снова ADV | — |
-| SESSION | «Подключено: mwpc1 · ColdPunk 1A2B-3C4D». Строка прогресса «Приём файла: 12 КБ из 20 КБ (60 %)» / «Передача: 4,5 КБ из 9,8 КБ» | Отключить · Выключить Bluetooth |
+| SESSION | «Подключено: mwpc1 · ColdPunk 1A2B-3C4D» (привязанный: «Подключено: Office (привязан, без кода)»). Строка прогресса «Приём файла: 12 КБ из 20 КБ (60 %)» / «Передача: 4,5 КБ из 9,8 КБ». После PAIR_OFFER (0.3.41): «Программа "Office" предлагает запомнить этот ПК: дальше подключение без кода.» | [  ] Запомнить этот ПК / [x] ПК запомнен (0.3.41) · Отключить · Выключить Bluetooth |
+| (привязка не доказана) | «ПК назвался привязанным, но не доказал это. Соединение разорвано…» (2,5 с) | — |
 | (запросы) | как по USB: подтверждение PUT, подписи, REQ — поверх экрана BLE | Да · Нет |
 
 «Отключить» — разорвать эту сессию и снова стать видимым на `T_ADV`
@@ -1000,6 +1084,8 @@ Feather: загрузить подписанную, отправить в сет
 | Повтор старой записанной сессии | эфемерные ключи каждого соединения, строгий `ctr` |
 | Подделка кадров DATA/CREDIT/CLOSE | только DoS (разрыв, торможение), подмена содержимого невозможна (§6.4) |
 | Глушение эфира | обрыв; outbox сохраняется |
+| Привязка (0.3.41): поддельное устройство / чужой ПК с тем же `pc_id` | обе стороны доказывают постоянные ключи (§8.8): подделка не выдаст `tag_dev` (ПК рвёт, на код не переходит), чужой ПК — `tag_pc` (ABORT 10, `N_FAIL`) |
+| Привязка: украден файл ключа с ПК | подключение без кода, пока открыт экран BLE; подпись и ключи — только с подтверждением на устройстве; удалить ПК на устройстве: Настройки → «Привязанные ПК» |
 | Подменённая транзакция от ПК | как по USB: устройство показывает получателей и суммы и ждёт «Подписать» |
 | Скомпрометированный ПК | как по USB: курьер не доверенный, ему доступно только подтверждённое на устройстве |
 | **Удалённая атака на стек Bluetooth** (ошибки в контроллере/хосте, класс SweynTooth, BleedingTooth) | радио включено только в открытом кошельке, только на экране BLE и не дольше `T_ADV` без соединения; периферия без сопряжения, один GATT-сервис, минимум функций; стек — актуальный ESP-IDF ядра; без `ble` в `LINKS` кода Bluetooth в прошивке нет вовсе (§14.3) |
@@ -1043,7 +1129,7 @@ Feather: загрузить подписанную, отправить в сет
 - Ничего не выполнять до CONFIRMED (кроме самого рукопожатия) (§8.4).
 - Проверять `seq`, кредит, `MAX_BODY` (§6.5) до выделения памяти: не
   выделять 300 КБ по заголовку записи, пока не проверены тип и порядок
-  (HELLO ≤ 87 байт, CONFIRM = 16, HELLO_R ≤ 92, ABORT ≤ 65 тела).
+  (HELLO ≤ 95 байт — привязанный, 0.3.41, CONFIRM = 16, HELLO_R ≤ 92, ABORT ≤ 65 тела).
 - Не показывать и не логировать ключи сессии, view key, содержимое файлов.
   В логе устройства — только «ble: connected / code confirmed / closed
   (reason N)», без адресов ПК.
@@ -1253,6 +1339,17 @@ Android 12+ — разрешения `BLUETOOTH_SCAN` (с `neverForLocation`) и
 
 ## 16. Изменения
 
+- **2.1** (2026-12-14, прошивка 0.3.41, решение владельца: «Сделай
+  необязательную привязку. На устройстве нужно поставить галочку»): §8.8 —
+  привязка ПК без кода (постоянные ключи X25519 с обеих сторон + свежие,
+  `ColdPunk-pair-1`, `ColdPunk-ble-v2p`); HELLO / HELLO_R с флагом 1; ABORT 10;
+  SEALED PAIR_OFFER (0x04) и PAIRED (0x05); байт возможностей после ID в
+  CONFIRMED; INFO байт 5 бит 1; HELLO до 95 байт; экран — галочка
+  «Запомнить этот ПК», Настройки → «Привязанные ПК». Векторы A.0 (CONFIRMED,
+  INFO) обновлены, новые — A.5; эталон — `pair.py`, `vectors3.py`
+  (B.6, B.7); C-тест — `test_ble.c`, `test_pair.c`; сквозной прогон —
+  `fw_e2e` (привязка, без кода, подделка, забытый ПК).
+
 - **2.0** (2026-12-13, прошивка 0.3.40, решение владельца: «устройство должно
   проверять код, введённый на компьютере; компьютер не должен получать код
   по радио»): рукопожатие версии 2 — PAKE (CPace на X25519, Elligator2)
@@ -1308,7 +1405,7 @@ Android 12+ — разрешения `BLUETOOTH_SCAN` (с `neverForLocation`) и
 | tag_dev | `9bedfa68f4613b30f08e40daef0ced10` |
 | tag_pc | `3de7479e62a5cf43fcbe88f9358ebb5e` |
 
-HELLO, HELLO_R, CONFIRM, SEALED{CONFIRMED} (ctr 0), SEALED{LINK: PING "hi"}
+HELLO, HELLO_R, CONFIRM, SEALED{CONFIRMED с байтом возможностей 0 — устройство без таблицы привязок} (ctr 0), SEALED{LINK: PING "hi"}
 от ПК (ctr 0), SEALED{CLOSE(4)} от устройства (ctr 1):
 ```
 013c000000020044332211a0a1a2a3a4a5a6a7a8a9aaabacadaeaf6ba1d878bb
@@ -1318,8 +1415,8 @@ c76caf744aece93b7f2243c74f55f9571a56756a48bd2f69b5a736056d777063
 8f41df3e519043b0b1b2b3b4b5b6b7b8b9babbbcbdbebf9bedfa68f4613b30f0
 8e40daef0ced100312436f6c6450756e6b20314132422d33433444
 03100000003de7479e62a5cf43fcbe88f9358ebb5e
-102300000000000000000000008b2bceacfb44d5cc3b605df1b5af31245fe0a3
-b530435fa4919ed5
+102400000000000000000000008b2bceacfb44d5cc3b605d10efcc5b603bcf0d
+7284a82700b2cee51c
 103300000000000000000000007b363329d6e408aeb506a1eb900778e550d605
 e04c1a5fc2e0ab8c5da23ff56da3c7a399b34e5224a97a48
 101a0000000100000000000000baaed035e58b1c29b102beccab444005a396
@@ -1331,7 +1428,7 @@ HELLO при MTU 23:
 010200af744aece93b7f2243c74f55f9571a5675      DATA seq 2
 0103006a48bd2f69b5a736056d77706331      DATA seq 3
 ```
-INFO: `435042310200030010f70012436f6c6450756e6b20314132422d33433444`
+INFO (0.3.41, флаги 0x02 — умеет привязку): `435042310202030010f70012436f6c6450756e6b20314132422d33433444`
 
 Неверный код (например `000000` на ПК): другой `g` → другой `ISK` →
 `tag_dev` не сходится; ПК шлёт ABORT 9.
@@ -1440,6 +1537,47 @@ INFO версии 1 (`CPB1`, 1, флаги 0, протокол 3, W0 4096, MTU 2
 435042310100030010f70012436f6c6450756e6b20314132422d33433444
 ```
 
+### A.5 Привязка (прошивка 0.3.41, §8.8)
+
+Ключи (только для теста!) `k(b) = b, b+1, …, b+31`: `s_pc = k(0x11)`,
+`s_dev = k(0x41)`, `e_pc = k(0x71)`, `e_dev = k(0x21)`; `nonce_pc = a0..af`,
+`nonce_dev = b0..bf`, `link_id = 0x11223344`, программа `mwpc1`, устройство
+`ColdPunk 1A2B-3C4D`, ID `1A2B-3C4D`.
+
+| Что | Hex |
+| :--- | :--- |
+| S_pc | `4d27bcee3135c4944b28d27dd809b07be10c35160d20131caa7e85575498d07c` |
+| S_dev | `64b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466` |
+| E_pc | `d214723afdfe2cddbdc929b18a5e43017e44445fc5d6c8fcf88b1868c53f395c` |
+| E_dev | `5869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67b` |
+| pc_id | `7085dc15e39492ca` |
+| ISK | `827d17f9c003dc3572a60a82f3325e142a79d330773d4651b5d670f8dff1808d` |
+| th | `a8572c84ecdbf13b23d8e7b89844abdecd1bed8d9eedcc2069bedb14bccd4f6b` |
+| k_pd | `199d10738d7850cb3249d9280330c06ec4222907cee728a2bd000f25c750698b` |
+| k_dp | `a4b22c144f853030d94b7dd8074db2ebbefd223bb9531f91b3f6e98d0c00a8ec` |
+| tag_dev | `9d227be29fc3947fd35913fa426b410e` |
+| tag_pc | `f8bceae6b7d24a7c224d7a9b93fbf0c5` |
+
+HELLO, HELLO_R, CONFIRM, SEALED{CONFIRMED, возможности 0x03} (ctr 0):
+```
+0144000000020144332211a0a1a2a3a4a5a6a7a8a9aaabacadaeafd214723afd
+fe2cddbdc929b18a5e43017e44445fc5d6c8fcf88b1868c53f395c7085dc15e3
+9492ca056d77706331
+025600000002015869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5a
+d4a1a768f1a67bb0b1b2b3b4b5b6b7b8b9babbbcbdbebf9d227be29fc3947fd3
+5913fa426b410e0312436f6c6450756e6b20314132422d33433444
+0310000000f8bceae6b7d24a7c224d7a9b93fbf0c5
+102400000000000000000000002032f73bbc9034d718a879027a3dd14191d015
+bb95eb688fc76f1eb3
+```
+Внутренности SEALED: PAIR_OFFER (имя ПК `Office`) и PAIRED:
+```
+044d27bcee3135c4944b28d27dd809b07be10c35160d20131caa7e85575498d0
+7c064f6666696365
+0564b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d484
+66
+```
+
 ---
 
 ## Приложение B. Эталон на Python
@@ -1494,9 +1632,12 @@ def split_stream(data, mtu, seq0=0):
     return out
 
 HS_VERSION = 2               # 0.3.40: device-checked code (PAKE); 1 = old SAS handshake
-def info_value(name, busy=False, hs=HS_VERSION):
+INFO_BUSY, INFO_PAIR = 0x01, 0x02    # INFO byte 5 (INFO_PAIR: 0.3.41, takes paired HELLOs)
+def info_value(name, busy=False, hs=HS_VERSION, pair=None):
+    if pair is None: pair = hs >= 2
     n = name.encode()
-    return b"CPB1" + bytes([hs, 1 if busy else 0, 3]) + struct.pack("<HH", W0, 247) + bytes([len(n)]) + n
+    return (b"CPB1" + bytes([hs, (INFO_BUSY if busy else 0) | (INFO_PAIR if pair else 0), 3]) +
+            struct.pack("<HH", W0, 247) + bytes([len(n)]) + n)
 
 # ----------------------------------------------------------------- protocol 3 message
 P3_MAGIC = bytes([0x4D, 0x57, 0x50, 0x4B, 0xC7, 0x3A, 0x5E, 0x91])
@@ -1539,6 +1680,47 @@ def transcript2(hello_b, hello_r_b):
     h.update(struct.pack("<I", len(r))); h.update(r)
     return h.digest()
 def ci2(dev_name): return b"cpb2 " + dev_name.encode()
+
+# ----------------------------------------------------------------- pairing (0.3.41, §8.8)
+# Paired HELLO: 2 | 1 | link_id | nonce_pc[16] | E_pc[32] | pc_id[8] | m | prog
+# HELLO_R:      2 | 1 | E_dev[32] | nonce_dev[16] | tag_dev[16] | 3 | nn | name
+# ISK from pair.py (both static keys + ephemerals), th label "ColdPunk-ble-v2p",
+# the same key / confirm labels as the code handshake.
+HF_PAIRED = 0x01
+E_PAIR = 10
+IN_CONFIRMED, IN_LINK, IN_CLOSE, IN_PAIR_OFFER, IN_PAIRED = 1, 2, 3, 4, 5
+FEAT_PAIR, FEAT_PAIRED = 0x01, 0x02
+def hello_p_body(link_id, nonce_pc, e_pc_pub, pc_id8, prog):
+    p = prog.encode()
+    return (bytes([2, HF_PAIRED]) + struct.pack("<I", link_id) + nonce_pc + e_pc_pub + pc_id8 +
+            bytes([len(p)]) + p)
+def hello_p_parse(b):
+    if len(b) < 63 or b[0] != 2 or b[1] != HF_PAIRED or len(b) != 63 + b[62]: raise ValueError("HELLO paired")
+    return struct.unpack("<I", b[2:6])[0], bytes(b[6:22]), bytes(b[22:54]), bytes(b[54:62]), b[63:].decode()
+def hello_p_r_body(e_dev_pub, nonce_dev, tag_dev, dev_name):
+    n = dev_name.encode()
+    return bytes([2, HF_PAIRED]) + e_dev_pub + nonce_dev + tag_dev + bytes([3, len(n)]) + n
+def hello_p_r_parse(b):
+    if len(b) < 68 or b[0] != 2 or b[1] != HF_PAIRED or len(b) != 68 + b[67]: raise ValueError("HELLO_R paired")
+    return bytes(b[2:34]), bytes(b[34:50]), bytes(b[50:66]), b[66], b[68:].decode()
+def transcript2p(hello_b, hello_r_b):
+    """th = SHA-256("ColdPunk-ble-v2p" | u32 len | HELLO | u32 len | HELLO_R without tag_dev)."""
+    r = bytes(hello_r_b[:50]) + bytes(hello_r_b[66:])
+    h = hashlib.sha256(b"ColdPunk-ble-v2p")
+    h.update(struct.pack("<I", len(hello_b))); h.update(hello_b)
+    h.update(struct.pack("<I", len(r))); h.update(r)
+    return h.digest()
+def pair_offer_inner(s_pc_pub, pc_name):
+    n = pc_name.encode("ascii", "replace")[:32]
+    return bytes([IN_PAIR_OFFER]) + s_pc_pub + bytes([len(n)]) + n
+def pair_offer_parse(inner):
+    if len(inner) < 34 or inner[0] != IN_PAIR_OFFER or inner[33] > 32 or len(inner) != 34 + inner[33]:
+        raise ValueError("PAIR_OFFER")
+    return bytes(inner[1:33]), inner[34:].decode("ascii", "replace")
+def paired_inner(s_dev_pub): return bytes([IN_PAIRED]) + s_dev_pub
+def paired_parse(inner):
+    if len(inner) != 33 or inner[0] != IN_PAIRED: raise ValueError("PAIRED")
+    return bytes(inner[1:])
 def session_keys2(isk, th):
     """-> k_pd, k_dp, tag_dev (in HELLO_R), tag_pc (CONFIRM body)."""
     prk = hkdf_extract(th, isk)
@@ -1586,8 +1768,13 @@ def open_sealed(key, link_id, want_ctr, body):
     nonce, aad = _nonce_aad(link_id, ctr)
     return ChaCha20Poly1305(key).decrypt(nonce, body[8:], aad)
 
-def confirmed_inner(dev_id):
-    i = dev_id.encode(); return bytes([0x01, len(i)]) + i
+def confirmed_inner(dev_id, features=None):
+    """features (0.3.41): byte after the ID, FEAT_PAIR | FEAT_PAIRED; None = 0.3.40 form."""
+    i = dev_id.encode(); return bytes([0x01, len(i)]) + i + (b"" if features is None else bytes([features]))
+def confirmed_features(inner):
+    """The features byte after the ID; 0 for firmware before 0.3.41 (no byte)."""
+    k = 2 + inner[1]
+    return inner[k] if len(inner) > k else 0
 def confirmed_id(inner):
     if inner[0] != 0x01 or len(inner) < 2 or len(inner) < 2 + inner[1] or inner[1] > 16: raise ValueError("CONFIRMED")
     return inner[2:2 + inner[1]].decode("ascii")
@@ -1626,7 +1813,7 @@ assert confirmed_id(open_sealed(kdp,link,0,conf[5:]))=="1A2B-3C4D"
 ping=p3_message(1,0x2A,b"hi"); s1=seal(kpd,link,0,b"\x02"+ping); print("PING",H(ping)); print("SEALED_PING",H(s1))
 req=p3_message(7,3); s2=seal(kpd,link,1,b"\x02"+req); print("REQ3",H(req)); print("SEALED_REQ3",H(s2))
 cl=seal(kdp,link,1,b"\x03\x04"); print("CLOSE_dev_ctr1",H(cl))
-print("INFO",H(info_value(dev)))
+print("INFO",H(info_value(dev, hs=1)))
 fr=split_stream(record(1,hb),23); print("frames_mtu23",[H(f) for f in fr])
 print("frame_data_mtu247", H(split_stream(record(1,hb),247)[0]))
 print("CREDIT",H(frame_credit(53,32768))); print("CLOSE",H(frame_close(2)))
@@ -1887,13 +2074,93 @@ for n, v in [("g", g), ("Y_pc", Y_pc), ("Y_dev", Y_dev), ("isk", isk), ("th", th
 print("HELLO", H(record(R_HELLO, hb)))
 print("HELLO_R", H(record(R_HELLO_R, hrb)))
 print("CONFIRM", H(record(R_CONFIRM, tpc)))
-conf = seal(kdp, link, 0, confirmed_inner("1A2B-3C4D")); print("CONFIRMED", H(conf))
+conf = seal(kdp, link, 0, confirmed_inner("1A2B-3C4D", 0)); print("CONFIRMED", H(conf))
 ping = p3_message(1, 0x2A, b"hi"); print("SEALED_PING", H(seal(kpd, link, 0, b"\x02" + ping)))
 print("CLOSE_dev_ctr1", H(seal(kdp, link, 1, b"\x03\x04")))
-print("INFO", H(info_value(dev)))
+print("INFO", H(info_value(dev)))   # 0.3.41: flags byte 0x02 (pairing)
 print("frames_mtu23", [H(f) for f in split_stream(record(R_HELLO, hb), 23)])
 # wrong code: other generator -> other ISK -> tags differ
 g2 = pake.generator("000000" if code != "000000" else "000001", ci2(dev), sid)
 isk2 = pake.isk(y_pc, Y_dev, pake.share(y_pc, g2), Y_dev, sid)
 assert session_keys2(isk2, th)[2] != tdev
+```
+
+### B.6 pair.py (привязка, §8.8; тот же файл в `tools/audio_link`)
+
+```python
+"""Optional pairing of a PC with a ColdPunk device (0.3.41) - Python twin of
+src/crypto/pair.c. In a session opened with the code (PAKE) the user ticks
+"Запомнить этот ПК" on the device; the device keeps the PC's static X25519
+public key S_pc and sends its own S_dev back. Later connections of that PC
+need no code: Noise-KK-like proof of both static keys with fresh ephemerals.
+
+  ee = X25519(e_pc, E_dev)  es = X25519(e_pc, S_dev)  se = X25519(s_pc, E_dev)
+  ISK = SHA-512("ColdPunk-pair-1 isk" | lv(sid) | ee | es | se | E_pc | E_dev)[:32]
+  pc_id = SHA-256("ColdPunk pair id" | S_pc)[:8]
+
+The same file is in tools/ble_link and tools/audio_link (keep them identical).
+"""
+import hashlib, secrets
+from pake import x25519
+
+BASE = (9).to_bytes(32, "little")
+MAX_PCS = 8
+
+def pub(priv):
+    return x25519(priv, BASE)
+
+def new_key():
+    k = secrets.token_bytes(32)
+    return k, pub(k)
+
+def pc_id(pc_pub):
+    return hashlib.sha256(b"ColdPunk pair id" + bytes(pc_pub)).digest()[:8]
+
+def _isk(ee, es, se, E_pc, E_dev, sid):
+    for v in (ee, es, se):
+        if v == bytes(32):
+            raise ValueError("pairing: zero shared point")
+    return hashlib.sha512(b"ColdPunk-pair-1 isk" + bytes([len(sid)]) + bytes(sid) + ee + es + se +
+                          bytes(E_pc) + bytes(E_dev)).digest()[:32]
+
+def isk_pc(e_pc, pc_priv, E_dev, S_dev, E_pc, sid):
+    return _isk(x25519(e_pc, E_dev), x25519(e_pc, S_dev), x25519(pc_priv, E_dev), E_pc, E_dev, sid)
+
+def isk_dev(e_dev, dev_priv, E_pc, S_pc, E_dev, sid):
+    return _isk(x25519(e_dev, E_pc), x25519(dev_priv, E_pc), x25519(e_dev, S_pc), E_pc, E_dev, sid)
+```
+
+### B.7 vectors3.py (печатает A.5)
+
+```python
+# Vectors of the CPB1 pairing (ble_link.md appendix A.5, 0.3.41): paired HELLO,
+# HELLO_R, CONFIRM, CONFIRMED with features, PAIR_OFFER and PAIRED.
+# Run: python3 vectors3.py <dir of cpb1_ref.py>
+import sys, struct; sys.path.insert(0, sys.argv[1] if len(sys.argv) > 1 else ".")
+from cpb1_ref import *
+import pair
+H = lambda b: b.hex()
+k = lambda b: bytes((b + i) & 0xFF for i in range(32))
+pc_priv, dev_priv, e_pc, e_dev = k(0x11), k(0x41), k(0x71), k(0x21)
+S_pc, S_dev, E_pc, E_dev = pair.pub(pc_priv), pair.pub(dev_priv), pair.pub(e_pc), pair.pub(e_dev)
+n_pc, n_dev = bytes(range(0xA0, 0xB0)), bytes(range(0xB0, 0xC0))
+link, dev, prog, dev_id = 0x11223344, "ColdPunk 1A2B-3C4D", "mwpc1", "1A2B-3C4D"
+hb = hello_p_body(link, n_pc, E_pc, pair.pc_id(S_pc), prog)
+sid = hb[2:22]
+isk = pair.isk_pc(e_pc, pc_priv, E_dev, S_dev, E_pc, sid)
+assert isk == pair.isk_dev(e_dev, dev_priv, E_pc, S_pc, E_dev, sid)
+hr0 = hello_p_r_body(E_dev, n_dev, bytes(16), dev)
+th = transcript2p(hb, hr0)
+kpd, kdp, tdev, tpc = session_keys2(isk, th)
+hrb = hello_p_r_body(E_dev, n_dev, tdev, dev)
+for n, v in [("S_pc", S_pc), ("S_dev", S_dev), ("E_pc", E_pc), ("E_dev", E_dev), ("pc_id", pair.pc_id(S_pc)),
+             ("isk", isk), ("th", th), ("k_pd", kpd), ("k_dp", kdp), ("tag_dev", tdev), ("tag_pc", tpc)]:
+    print(n, H(v))
+print("HELLO", H(record(R_HELLO, hb)))
+print("HELLO_R", H(record(R_HELLO_R, hrb)))
+print("CONFIRM", H(record(R_CONFIRM, tpc)))
+print("CONFIRMED_paired", H(seal(kdp, link, 0, confirmed_inner(dev_id, FEAT_PAIR | FEAT_PAIRED))))
+print("PAIR_OFFER_inner", H(pair_offer_inner(S_pc, "Office")))
+print("PAIRED_inner", H(paired_inner(S_dev)))
+print("INFO", H(info_value(dev)))
 ```

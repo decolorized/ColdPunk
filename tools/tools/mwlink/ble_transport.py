@@ -12,6 +12,12 @@ A wrong code ends the connection; this side reconnects and the device shows
 a NEW code (3 tries; the device stops being visible after 3 failures).
 Handshake v1 (firmware 0.3.39): the old way - the code is compared here
 (3 tries) and the user presses "Совпадает" on the device.
+Pairing (0.3.41, optional): after a session with the code this side offers
+the device to remember this PC (pairing.py keeps the keys). When the user
+ticks "Запомнить этот ПК" on the device, later connections need no code:
+both sides prove their static keys, so neither can be swapped. A device that
+forgot this PC answers ABORT 10 and the code is asked as usual; a device that
+does not prove the key kept for it is refused (no fallback).
 From then on every protocol-3 message (PING, INFO, PUT, GET, REQ, LOG ...)
 travels sealed (ChaCha20-Poly1305) inside CPB1 records, so Wallet / Exchange
 of mwlink.py work as over USB.
@@ -35,8 +41,8 @@ if _REF not in sys.path:
 
 from cpb1_client import (Cpb1Client, Cpb1Error, E_TRANSPORT, E_ABORT,  # noqa: E402
                          E_WRONG_DEVICE, E_REJECTED, E_CRYPTO, E_TIMEOUT, E_CLOSED,
-                         E_CODE, E_CANCELLED)
-from cpb1_ref import NAME_PREFIX            # noqa: E402
+                         E_CODE, E_CANCELLED, E_UNPAIRED, E_PAIR_FAIL)
+from cpb1_ref import NAME_PREFIX, INFO_PAIR, name_id   # noqa: E402
 
 PROGRAM = "mwlink"
 SCAN_S = 6.0            # advertising every 100 ms: a few seconds find it
@@ -54,6 +60,10 @@ ERROR_TEXT = {
     E_CLOSED: "the device closed the link",
     E_CODE: "the code was typed wrong %d times - this may be a different device" % CODE_TRIES,
     E_CANCELLED: "cancelled",
+    E_UNPAIRED: "the device does not know this PC any more (pairing removed on it)",
+    E_PAIR_FAIL: ("the device did NOT prove the pairing key kept for it: this is not the paired "
+                  "device (or it was reset). Nothing was sent. If you reset the device, forget "
+                  "the pairing on this PC (mwlink --forget-pairing) and connect with the code"),
 }
 
 
@@ -148,12 +158,14 @@ class BleTransport:
                 v2: each try is a new connection, the device shows a NEW code.
     on_code     on_code("ok" | "wrong" | "format", tries_left)
     on_status   short state lines (scan, connect, progress), optional
+    pairing     pairing.PairStore or None (0.3.41): paired devices connect without
+                the code; after a code session the device is offered to remember this PC
     scan_fn / link_factory   tests: a scan coroutine and a GATT link stand-in
     """
     name = "ble"
 
     def __init__(self, device=None, timeout=30.0, ask_code=None, on_code=None, on_status=None,
-                 choose=None, scan_s=SCAN_S, scan_fn=None, link_factory=None):
+                 choose=None, scan_s=SCAN_S, scan_fn=None, link_factory=None, pairing=None):
         LinkError, _, _ = _link_errors()
         self.timeout = max(float(timeout), 30.0)    # a PUT of 256 KB takes ~10..60 s
         self.port = "ble"
@@ -166,6 +178,8 @@ class BleTransport:
         self.link = None
         self.dev_name = None
         self.device_id = None
+        self.pairing = pairing
+        self.paired = False          # this session: no code, the pairing keys
         self._lp = _Loop()
         try:
             self._open(device, scan_s, scan_fn or _default_scan, link_factory or _default_link)
@@ -209,6 +223,8 @@ class BleTransport:
                                 % (", ".join(names), "" if self._choose else " with --ble NAME"))
         self.dev_name = name
         self._wrong = 0
+        if self._paired_first(name, found[name][0], link_factory):
+            return
         for try_no in range(CODE_TRIES):
             try:
                 self._connect_once(name, found[name][0], link_factory, try_no)
@@ -222,6 +238,50 @@ class BleTransport:
                     raise LinkError("Bluetooth: %s" % describe_error(e))
                 self._status("Bluetooth: wrong code; the device shows a NEW code, reconnecting...")
 
+    def _paired_first(self, name, devobj, link_factory):
+        """0.3.41: a device this PC is paired with connects without the code.
+        True = connected; False = go on with the code."""
+        LinkError, _, _ = _link_errors()
+        if not self.pairing:
+            return False
+        try:
+            nid = name_id(name)
+        except ValueError:
+            nid = None
+        try:
+            cands = self.pairing.candidates("ble", nid)
+        except Exception:
+            cands = []
+        if not cands:
+            return False
+        try:
+            self._connect_once(name, devobj, link_factory, 0, pair_devs=cands)
+        except Cpb1Error as e:
+            self._drop_link()
+            if e.code == E_UNPAIRED:
+                if nid:
+                    try:
+                        self.pairing.forget("ble", device_id=nid)
+                    except Exception:
+                        pass
+                self._status("Bluetooth: the device does not know this PC any more; "
+                             "type the code from its screen")
+                return False
+            raise LinkError("Bluetooth: %s" % describe_error(e))
+        if self.client is not None and self.client.paired:
+            self.paired = True
+            self._status("Bluetooth: connected to the paired device %s (no code)" % name)
+            return True
+        return False        # the device cannot pair (INFO): the code as usual
+
+    def _on_paired(self, dev_pub):
+        """The user ticked "Запомнить этот ПК" on the device."""
+        try:
+            self.pairing.remember("ble", dev_pub, device_id=self.device_id, name=self.dev_name)
+            self._status("Bluetooth: the device remembered this PC - next time no code")
+        except Exception as e:
+            self._status("Bluetooth: could not save the pairing: %s" % e)
+
     def _drop_link(self):
         try:
             if self.link is not None:
@@ -231,7 +291,7 @@ class BleTransport:
         self.client = None
         self.link = None
 
-    def _connect_once(self, name, devobj, link_factory, try_no):
+    def _connect_once(self, name, devobj, link_factory, try_no, pair_devs=None):
         LinkError, _, _ = _link_errors()
         self._status("Bluetooth: connecting to %s..." % name)
         link = link_factory(devobj)
@@ -260,12 +320,32 @@ class BleTransport:
                     pass
 
         hs = getattr(link, "hs", 2)
+        can_pair = hs == 2 and bool(getattr(link, "info_flags", 0) & INFO_PAIR) and self.pairing
+        if pair_devs and not can_pair:
+            pair_devs = None
+        key = None
+        if can_pair:
+            try:
+                key = self.pairing.key()
+                from pairing import pc_name
+                pcn = pc_name()
+            except Exception as e:      # an unwritable store: no pairing, the code as usual
+                self._status("Bluetooth: pairing store not usable (%s)" % e)
+                key, pair_devs = None, None
+
+        def on_paired(dev_pub):
+            self._on_paired(dev_pub)
 
         async def make():
             return Cpb1Client(link, name, program=PROGRAM, ask_code=ask, on_code=on_code,
-                              on_progress=self._progress, hs=hs, try_no=try_no)
+                              on_progress=self._progress, hs=hs, try_no=try_no,
+                              pair_key=key, pair_devs=pair_devs, pc_name=pcn if key else None,
+                              on_paired=on_paired if key else None)
         self.client = self._lp.run(make(), 5)
-        self._status("Bluetooth: connected to %s, type the code from its screen" % name)
+        if pair_devs:
+            self._status("Bluetooth: connected to %s, checking the pairing..." % name)
+        else:
+            self._status("Bluetooth: connected to %s, type the code from its screen" % name)
         wait = (Cpb1Client.T_CODE + Cpb1Client.T_HELLO_R + Cpb1Client.T_CONFIRMED if hs == 2
                 else Cpb1Client.T_HELLO_R + Cpb1Client.T_SAS) + 15
         try:
@@ -285,7 +365,8 @@ class BleTransport:
     # ---- mwlink transport interface
     def describe(self):
         mtu = getattr(self.link, "mtu", 0)
-        return "Bluetooth %s (ID %s, MTU %d)" % (self.dev_name, self.device_id or "?", mtu)
+        return "Bluetooth %s (ID %s, MTU %d%s)" % (self.dev_name, self.device_id or "?", mtu,
+                                                  ", paired, no code" if self.paired else "")
 
     def send(self, msg):
         _, _, LinkDisconnected = _link_errors()

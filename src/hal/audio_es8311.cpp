@@ -70,6 +70,15 @@
 #define TURN_MIN_MS   100                    // §7.3 T_TURN_MIN
 #define DEAF_MS       50                     // §7.3: not listening while and 50 ms after sending
 #define TAG           "audio"
+// 2026-12-14: the owner's screen showed "chirp 7, hdr- 7, ok 0/0" at a
+// clean -30 dBFS: bursts heard, no header decoded. The decoder read I2S
+// itself, between an 8192-point FFT search per 4096 samples and the header
+// decode; whenever one of those took longer than the DMA ring (8 x 512
+// frames = 85 ms), samples were dropped right after the chirp and the
+// header no longer lined up. Now a separate reader task (higher priority,
+// same core) only moves I2S data into a 3 s PSRAM ring and the decoder
+// takes it from there; lost samples are counted ("lost" on the meter).
+#define RING_SAMPLES  (3 * CPA1_FS)
 #define DMA_DESC      8                      // I2S DMA ring: DMA_DESC x CHUNK_FRAMES x 4 B per direction
 
 namespace {
@@ -78,6 +87,11 @@ struct audio_t {
     bool               running;
     volatile bool      stop;
     TaskHandle_t       task;
+    TaskHandle_t       rtask;    // I2S reader (2026-12-14)
+    int16_t*           ring;     // microphone ring, mono, RING_SAMPLES (PSRAM)
+    int16_t*           rio;      // reader's stereo chunk
+    volatile uint32_t  rhead;    // samples written by the reader (ever)
+    volatile uint32_t  rtail;    // samples taken by the decoder (ever)
     SemaphoreHandle_t  mu;
     i2s_chan_handle_t  tx, rx;
     uint8_t            addr;
@@ -342,6 +356,7 @@ struct meter_t {
     uint8_t  louder;          // windows the other slot was louder
     uint32_t reads, rd_err;   // I2S reads with data / failed or empty
     uint32_t det, hdr_bad;    // chirps found / headers not decoded
+    uint32_t lost;            // samples the decoder fell behind and lost
     bool     win;             // a window has just closed (for agc_idle)
     // 2026-12-14: what became of the PC bursts ("no sign that it connects")
     uint32_t rx_ok, rx_bad;   // whole bursts with header decoded / not
@@ -386,20 +401,50 @@ void meter_add(const int16_t* io, size_t frames) {
     g_m.n = 0;
 }
 
-// Reads one chunk; appends the microphone slot to the capture.
-size_t read_chunk(size_t* wpos) {
-    size_t got = 0;
-    if (i2s_channel_read(g_a.rx, g_a.io, CHUNK_FRAMES * 4, &got, pdMS_TO_TICKS(100)) != ESP_OK || !got) {
-        g_m.rd_err++;
+// The reader: I2S -> meter -> ring (the microphone slot only). Nothing slow
+// here, so the DMA never overflows while the decoder computes.
+void reader_task(void*) {
+    while (!g_a.stop) {
+        size_t got = 0;
+        if (i2s_channel_read(g_a.rx, g_a.rio, CHUNK_FRAMES * 4, &got, pdMS_TO_TICKS(100)) != ESP_OK || !got) {
+            g_m.rd_err++;
+            continue;
+        }
+        g_m.reads++;
+        const size_t frames = got / 4;
+        meter_add(g_a.rio, frames);
+        const unsigned sl = g_m.slot;
+        uint32_t h = g_a.rhead;
+        for (size_t i = 0; i < frames; ++i, ++h) g_a.ring[h % RING_SAMPLES] = g_a.rio[2 * i + sl];
+        __atomic_store_n(&g_a.rhead, h, __ATOMIC_RELEASE);
+    }
+    g_a.rtask = nullptr;
+    vTaskDelete(nullptr);
+}
+
+// The decoder side: up to CHUNK_FRAMES new samples from the ring into the
+// capture. 0 when none yet (waits a little). *lost = the ring overran and
+// samples are missing before these (the burst being received is broken).
+size_t read_chunk(size_t* wpos, bool* lost) {
+    *lost = false;
+    uint32_t h = __atomic_load_n(&g_a.rhead, __ATOMIC_ACQUIRE);
+    uint32_t t = g_a.rtail;
+    if (h - t > RING_SAMPLES - CHUNK_FRAMES) {         // overran (with a chunk of margin)
+        g_m.lost += (h - t) - (RING_SAMPLES - CHUNK_FRAMES);
+        t = h - (RING_SAMPLES - CHUNK_FRAMES);
+        *lost = true;
+    }
+    size_t avail = h - t;
+    if (!avail) {
+        g_a.rtail = t;
+        vTaskDelay(pdMS_TO_TICKS(5));
         return 0;
     }
-    g_m.reads++;
-    size_t frames = got / 4;
-    meter_add(g_a.io, frames);
-    const unsigned sl = g_m.slot;
-    for (size_t i = 0; i < frames; ++i) g_a.cap[*wpos + i] = g_a.io[2 * i + sl];
-    *wpos += frames;
-    return frames;
+    if (avail > CHUNK_FRAMES) avail = CHUNK_FRAMES;
+    for (size_t i = 0; i < avail; ++i) g_a.cap[*wpos + i] = g_a.ring[(t + i) % RING_SAMPLES];
+    g_a.rtail = t + (uint32_t)avail;
+    *wpos += avail;
+    return avail;
 }
 
 void play(const int16_t* x, size_t n) {
@@ -440,6 +485,12 @@ void beep(unsigned pct) {
 
 // Discard what the microphone took while we were sending, plus DEAF_MS.
 void flush_rx() {
+    if (g_a.rtask) {
+        // the reader keeps reading: wait out the echo, then drop the ring
+        vTaskDelay(pdMS_TO_TICKS(DEAF_MS + 20));
+        g_a.rtail = __atomic_load_n(&g_a.rhead, __ATOMIC_ACQUIRE);
+        return;
+    }
     uint32_t t0 = millis();
     size_t got = 0;
     while (millis() - t0 < DEAF_MS + 20)
@@ -512,7 +563,13 @@ void audio_task(void*) {
             last_scan = last_scan > keep_from ? last_scan - keep_from : 0;
             if (found) bstart -= keep_from;
         }
-        if (!read_chunk(&wpos)) continue;
+        bool lost = false;
+        const size_t got = read_chunk(&wpos, &lost);
+        if (lost && found) {                           // samples missing inside the burst
+            found = false;
+            scan = wpos > got ? wpos - got : 0;
+        }
+        if (!got) continue;
         if (g_m.win) {
             g_m.win = false;
             if (!found) agc_idle();
@@ -602,6 +659,8 @@ void free_all() {
     if (g_a.cap) { mw_memzero(g_a.cap, CAP_SAMPLES * sizeof(int16_t)); free(g_a.cap); g_a.cap = nullptr; }
     g_a.out = nullptr;                               // points into cap
     if (g_a.io) { free(g_a.io); g_a.io = nullptr; }
+    if (g_a.rio) { free(g_a.rio); g_a.rio = nullptr; }
+    if (g_a.ring) { mw_memzero(g_a.ring, RING_SAMPLES * sizeof(int16_t)); free(g_a.ring); g_a.ring = nullptr; }
     if (g_a.work) { free(g_a.work); g_a.work = nullptr; }
     if (g_a.bd) { mw_memzero(g_a.bd, CPA1_MAX_BLOCKS * CPA1_DATA_PAYLOAD); free(g_a.bd); g_a.bd = nullptr; }
 }
@@ -620,9 +679,9 @@ void mw_audio_meter_text(char* buf, size_t cap) {
     // not decoded, whole bursts decoded / not, answered; the last one's level
     // and SNR. "ok" growing with "ans 0" = heard and decoded, but the link
     // drops it (another protocol version on the PC, other link id).
-    int n = snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, gain %d dB, %s; I2S %u/%u",
+    int n = snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, gain %d dB, %s; I2S %u/%u, lost %u",
              (int)lrintf(g_m.dbl), (int)lrintf(g_m.dbr), (int)g_m.peak, (int)g_a.gain,
-             g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err);
+             g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err, (unsigned)g_m.lost);
     if (n < 0 || (size_t)n >= cap) return;
     snprintf(buf + n, cap - (size_t)n, "\nPC: chirp %u, hdr- %u, ok %u/%u, ans %u",
              (unsigned)g_m.det, (unsigned)(g_m.hdr_bad + g_m.rx_bad), (unsigned)g_m.rx_ok,
@@ -674,9 +733,12 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
     g_a.out = g_a.cap;
     g_a.io = (int16_t*)heap_caps_malloc(CHUNK_FRAMES * 4, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     g_a.bd = (uint8_t(*)[CPA1_DATA_PAYLOAD])ps_alloc(CPA1_MAX_BLOCKS * CPA1_DATA_PAYLOAD);
-    if (!g_a.cap || !g_a.out || !g_a.io || !g_a.work || !g_a.bd || !g_a.dev) {
-        diag_set("no RAM: cap %d out %d io %d work %d blk %d dev %d", g_a.cap != nullptr, g_a.out != nullptr,
-                 g_a.io != nullptr, g_a.work != nullptr, g_a.bd != nullptr, g_a.dev != nullptr);
+    g_a.ring = (int16_t*)ps_alloc(RING_SAMPLES * sizeof(int16_t));
+    g_a.rio = (int16_t*)ps_alloc(CHUNK_FRAMES * 4);
+    if (!g_a.cap || !g_a.out || !g_a.io || !g_a.work || !g_a.bd || !g_a.dev || !g_a.ring || !g_a.rio) {
+        diag_set("no RAM: cap %d out %d io %d work %d blk %d dev %d ring %d", g_a.cap != nullptr,
+                 g_a.out != nullptr, g_a.io != nullptr, g_a.work != nullptr, g_a.bd != nullptr,
+                 g_a.dev != nullptr, g_a.ring != nullptr && g_a.rio != nullptr);
         i2s_stop();
         free_all();
         return MW_ERR_MEMORY;
@@ -700,6 +762,14 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
     g_a.any_rx = false;
     g_a.running = true;
     mw_link_set_audio(true);
+    g_a.rhead = 0;
+    g_a.rtail = 0;
+    if (xTaskCreatePinnedToCore(reader_task, "cpa1rd", 4096, nullptr, 6, &g_a.rtask, 1) != pdPASS) {
+        diag_set("no RAM for the 4 KB reader stack");
+        g_a.running = false;
+        mw_audio_stop();
+        return MW_ERR_MEMORY;
+    }
     if (xTaskCreatePinnedToCore(audio_task, "cpa1", 16384, nullptr, 3, &g_a.task, 1) != pdPASS) {
         diag_set("no RAM for the 16 KB task stack");
         g_a.running = false;
@@ -713,7 +783,7 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
 void mw_audio_stop(void) {
     if (!g_a.running && !g_a.dev) return;
     g_a.stop = true;
-    for (int i = 0; i < 300 && g_a.task; ++i) delay(10);   // the task ends within one chunk / burst
+    for (int i = 0; i < 300 && (g_a.task || g_a.rtask); ++i) delay(10);   // both end within one chunk / burst
     amp(false);
     i2s_stop();
     codec_off();
@@ -747,6 +817,21 @@ void mw_audio_keep_link(void) {
     xSemaphoreGive(g_a.mu);
 }
 
+void mw_audio_set_pairs(const mw_pair_table_t* t) {
+    if (!g_a.dev) return;
+    xSemaphoreTake(g_a.mu, portMAX_DELAY);
+    cpa1_dev_set_pairs(g_a.dev, t);
+    xSemaphoreGive(g_a.mu);
+}
+
+bool mw_audio_pair_accept(const uint8_t dev_pub[32]) {
+    if (!g_a.dev) return false;
+    xSemaphoreTake(g_a.mu, portMAX_DELAY);
+    const bool ok = cpa1_dev_pair_accept(g_a.dev, dev_pub);
+    xSemaphoreGive(g_a.mu);
+    return ok;
+}
+
 uint32_t mw_audio_idle_ms(void) {
     if (!g_a.any_rx) return UINT32_MAX;
     return millis() - g_a.last_rx_ms;
@@ -766,6 +851,8 @@ bool     mw_audio_running(void) { return false; }
 void     mw_audio_status(cpa1_status_t* st) { memset(st, 0, sizeof *st); }
 void     mw_audio_restart(void) {}
 void     mw_audio_keep_link(void) {}
+void     mw_audio_set_pairs(const mw_pair_table_t*) {}
+bool     mw_audio_pair_accept(const uint8_t*) { return false; }
 uint32_t mw_audio_idle_ms(void) { return UINT32_MAX; }
 }
 

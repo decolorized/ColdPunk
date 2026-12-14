@@ -7,6 +7,8 @@
 #include "crypto/x25519.h"
 #include "crypto/aead_chacha.h"
 #include "transfer/cpa1.h"
+#include "crypto/pair.h"
+#include "crypto/hash.h"
 
 #include <math.h>
 #include <string.h>
@@ -367,6 +369,136 @@ MW_TEST(test_cpa1_dev_wrong_code) {
     cpa1_dev_destroy(d);
 }
 
+// ---- pairing (0.3.41, audio_link.md §10.8): the paired HELLO and its CONFIRM.
+// The device's E_dev / nonce_dev come from a_random (21..40, b0..bf), so the
+// PC side is computed here without demodulating HELLO_R.
+static void akey(uint8_t* o, uint8_t b) { for (int i = 0; i < 32; ++i) o[i] = (uint8_t)(b + i); }
+static void a_put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i)); }
+static void a_dev_key(void* out, size_t n) { for (size_t i = 0; i < n; ++i) ((uint8_t*)out)[i] = (uint8_t)(0x41 + i); }
+
+// HELLO record (type 1) of a paired PC; *tag_pc = its CONFIRM if the device has s_dev.
+static size_t paired_hello(uint8_t* rec, uint32_t link, const uint8_t pc_priv[32], const uint8_t id_pub[32],
+                           const uint8_t s_dev[32], uint8_t tag_pc[16]) {
+    uint8_t e[32], *b = rec + 5;
+    akey(e, 0x71);
+    b[0] = 2; b[1] = 1;
+    a_put32(b + 2, link);
+    for (int i = 0; i < 16; ++i) b[6 + i] = (uint8_t)(0xA0 + i);
+    mw_x25519_base(b + 22, e);
+    mw_pair_pc_id(id_pub, b + 54);
+    b[62] = 5; memcpy(b + 63, "mwpc1", 5);
+    const uint32_t n = 68;
+    rec[0] = 1; a_put32(rec + 1, n);
+    // the device's answer, as it will be built
+    uint8_t edev[32], hr[52], isk[32], th[32], prk[32], l4[4];
+    akey(edev, 0x21);
+    hr[0] = 2; hr[1] = 1;
+    mw_x25519_base(hr + 2, edev);
+    for (int i = 0; i < 16; ++i) hr[34 + i] = (uint8_t)(0xB0 + i);
+    hr[50] = CPA1_MAX_PROFILE; hr[51] = 3;
+    mw_pair_isk_pc(isk, e, pc_priv, hr + 2, s_dev, b + 22, b + 2, 20);
+    mw_sha256_ctx c;
+    mw_sha256_init(&c);
+    mw_sha256_update(&c, (const uint8_t*)"ColdPunk-audio-v2p", 18);
+    a_put32(l4, link); mw_sha256_update(&c, l4, 4);
+    mw_sha256_update(&c, b, n);
+    mw_sha256_update(&c, hr, 52);
+    mw_sha256_final(&c, th);
+    mw_hkdf_extract(prk, th, 32, isk, 32);
+    mw_hkdf_expand(tag_pc, 16, prk, (const uint8_t*)"cpa2 confirm pc", 15);
+    return 5 + n;
+}
+
+static mw_pair_table_t s_at;
+
+MW_TEST(test_cpa1_dev_paired) {
+    uint8_t pc_priv[32], S_pc[32], other[32], S_o[32], tag[16], rec[128];
+    akey(pc_priv, 0x11); mw_x25519_base(S_pc, pc_priv);
+    akey(other, 0x12);   mw_x25519_base(S_o, other);
+    memset(&s_at, 0, sizeof s_at);
+    mw_pair_new_dev_key(&s_at, a_dev_key);
+    CHECK(mw_pair_add(&s_at, S_pc, (const uint8_t*)"Office", 6));
+    cpa1_status_t st;
+
+    // known PC, right keys: no code, READY, "paired", no try, code unchanged
+    cpa1_dev_t* d = new_audio_dev();
+    CHECK(d != NULL);
+    if (!d) return;
+    cpa1_dev_set_pairs(d, &s_at);
+    uint16_t idx = 0;
+    size_t n = paired_hello(rec, 0x11223344, pc_priv, S_pc, s_at.dev_pub, tag);
+    {   // appendix A.10b (vectors3.py): HELLO and tag_pc as the Python reference
+        uint8_t want[128];
+        size_t w = mw_test_hex("0144000000020144332211a0a1a2a3a4a5a6a7a8a9aaabacadaeafd214723afdfe2cddbdc929b18a5e4301"
+                               "7e44445fc5d6c8fcf88b1868c53f395c7085dc15e39492ca056d77706331", want, sizeof want);
+        CHECK_EQ_INT(n, w);
+        CHECK_EQ_MEM(rec, want, w);
+        hx("ed78d0b4416a0290d8eb71b71617fa32", want, 16);
+        CHECK_EQ_MEM(tag, want, 16);
+    }
+    CHECK(feed_record(d, 0x11223344, &idx, 0, rec, n, 1000));
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_HANDSHAKE);
+    CHECK(st.paired);
+    CHECK_EQ_STR(st.pair_name, "Office");
+    rec[0] = 3; a_put32(rec + 1, 16); memcpy(rec + 5, tag, 16);
+    CHECK(feed_record(d, 0x11223344, &idx, 1, rec, 21, 1500));
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_READY);
+    CHECK(st.paired);
+    CHECK(!st.pair_offer);
+    CHECK_EQ_INT(st.fails, 0);
+    cpa1_dev_reset(d);
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_STR(st.code, "181136");                     // a paired session uses no code
+    cpa1_dev_destroy(d);
+
+    // unknown PC: ABORT 10 sent, but the device keeps listening (no try)
+    d = new_audio_dev();
+    cpa1_dev_set_pairs(d, &s_at);
+    idx = 0;
+    n = paired_hello(rec, 0x11223344, other, S_o, s_at.dev_pub, tag);
+    CHECK(feed_record(d, 0x11223344, &idx, 0, rec, n, 1000));
+    cpa1_dev_status(d, &st);
+    CHECK(st.state != CPA1_S_ABORTED);
+    CHECK(!st.paired);
+    CHECK_EQ_INT(st.fails, 0);
+    // ...and the code HELLO that follows in the same call works
+    n = mw_test_hex(A_HELLO, rec, sizeof rec);
+    CHECK(feed_record(d, 0x11223344, &idx, 1, rec, n, 1500));
+    n = mw_test_hex(A_CONFIRM, rec, sizeof rec);
+    CHECK(feed_record(d, 0x11223344, &idx, 2, rec, n, 2000));
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_READY);
+    CHECK(!st.paired);
+    cpa1_dev_destroy(d);
+
+    // the PC's ID without its key: the CONFIRM is refused, ABORT 10, a failed try
+    d = new_audio_dev();
+    cpa1_dev_set_pairs(d, &s_at);
+    idx = 0;
+    n = paired_hello(rec, 0x11223344, other, S_pc, s_at.dev_pub, tag);
+    CHECK(feed_record(d, 0x11223344, &idx, 0, rec, n, 1000));
+    rec[0] = 3; a_put32(rec + 1, 16); memcpy(rec + 5, tag, 16);
+    CHECK(feed_record(d, 0x11223344, &idx, 1, rec, 21, 1500));
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPA1_S_ABORTED);
+    CHECK_EQ_INT(st.abort_reason, CPA1_E_PAIR);
+    CHECK_EQ_INT(st.fails, 1);
+    cpa1_dev_destroy(d);
+
+    // no pairs table (pairing off): a paired HELLO is an unknown PC
+    d = new_audio_dev();
+    idx = 0;
+    n = paired_hello(rec, 0x11223344, pc_priv, S_pc, s_at.dev_pub, tag);
+    CHECK(feed_record(d, 0x11223344, &idx, 0, rec, n, 1000));
+    cpa1_dev_status(d, &st);
+    CHECK(!st.paired);
+    CHECK(st.state != CPA1_S_ABORTED);
+    cpa1_dev_destroy(d);
+    memset(&s_at, 0, sizeof s_at);
+}
+
 int main(void) {
     printf("== test_audio ==\n");
     RUN_TEST(test_x25519_rfc7748);
@@ -382,5 +514,6 @@ int main(void) {
     RUN_TEST(test_cpa1_dev_listens_only);
     RUN_TEST(test_cpa1_dev_code_v2);
     RUN_TEST(test_cpa1_dev_wrong_code);
+    RUN_TEST(test_cpa1_dev_paired);
     return mw_test_summary();
 }

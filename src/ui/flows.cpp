@@ -75,6 +75,7 @@
 #include "../wallet/session.h"
 #include "../wallet/wallet_ops.h"
 #include "../wallet/wallet_store.h"
+#include "../wallet/pairs.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -2187,11 +2188,147 @@ static void qr_exchange(const mw_account_keys_t* keys) {
 // "Принято / Отправлено X КБ из Y КБ" (§9.1).
 static bool handle_pending(const mw_account_keys_t* keys);   // below
 
+// ===========================================================================
+//  Optional pairing of the PC (0.3.41, ble_link.md §8.8 / audio_link.md §10.8)
+// ===========================================================================
+// After a link with the code the PC program may offer to be remembered; the
+// user ticks "Запомнить этот ПК" here and the device answers with its own
+// static key. Later links of that PC need no code: both sides prove their
+// static keys (Noise-KK style), so neither the PC nor the device can be
+// swapped. Signing and exports still ask here as always. The table lives in
+// the sealed file "pairs" (wallet/pairs.c); only this UI task reads or writes
+// it, the link tasks get a RAM copy (they never touch flash).
+static mw_pair_table_t* s_pairs;            // loaded while an exchange screen is open
+
+static void pairs_open(void) {
+    if (s_pairs) return;
+    s_pairs = (mw_pair_table_t*)calloc(1, sizeof *s_pairs);
+    if (!s_pairs) return;
+    if (mw_pairs_load(s_pairs) != MW_OK) {
+        // no pairing in this opening (the PCs use the code), nothing overwritten
+        MW_LOGE("pair", "paired PCs: store unreadable");
+        mw_memzero(s_pairs, sizeof *s_pairs);
+        free(s_pairs);
+        s_pairs = NULL;
+    }
+}
+
+static void pairs_close(void) {
+    if (!s_pairs) return;
+    mw_memzero(s_pairs, sizeof *s_pairs);
+    free(s_pairs);
+    s_pairs = NULL;
+}
+
+static bool pairs_has(const uint8_t pub[32]) {
+    if (!s_pairs) return false;
+    uint8_t id[MW_PAIR_ID_LEN];
+    mw_pair_pc_id(pub, id);
+    const bool r = mw_pair_find(s_pairs, id) != NULL;
+    mw_memzero(id, sizeof id);
+    return r;
+}
+
+// Ticked: store the PC (and the device key on the first pairing). The
+// caller then hands the table to the link and sends PAIRED. false = shown why.
+static bool pairs_remember(const char* title, const uint8_t pub[32], const char* name) {
+    if (!s_pairs) { mw_ui_message(title, TX(XSTR_PAIR_SAVE_ERR)); return false; }
+    mw_pair_table_t* t = (mw_pair_table_t*)calloc(1, sizeof *t);
+    if (!t) { mw_ui_message(title, TX(XSTR_PAIR_SAVE_ERR)); return false; }
+    *t = *s_pairs;
+    if (!t->have_key) mw_pair_new_dev_key(t, NULL);
+    bool ok = mw_pair_add(t, pub, (const uint8_t*)name, strlen(name));
+    if (!ok) {
+        char msg[200];
+        snprintf(msg, sizeof msg, TX(XSTR_PAIR_FULL), (int)MW_PAIR_MAX);
+        mw_ui_message(title, msg);
+    } else if (mw_pairs_save(t) != MW_OK) {
+        ok = false;
+        mw_ui_message(title, TX(XSTR_PAIR_SAVE_ERR));
+    } else {
+        *s_pairs = *t;
+        MW_LOGI("pair", "PC remembered (%d paired)", s_pairs->n);
+    }
+    mw_memzero(t, sizeof *t);
+    free(t);
+    return ok;
+}
+
+// Unticked again: the PC is forgotten (its next paired call gets ABORT 10
+// and it falls back to the code).
+static void pairs_forget(const uint8_t pub[32]) {
+    if (!s_pairs) return;
+    uint8_t id[MW_PAIR_ID_LEN];
+    mw_pair_pc_id(pub, id);
+    if (mw_pair_remove(s_pairs, id)) {
+        if (mw_pairs_save(s_pairs) != MW_OK) MW_LOGE("pair", "paired PCs: save failed");
+        else MW_LOGI("pair", "PC forgotten (%d paired)", s_pairs->n);
+        if (s_pairs->n == 0) {
+            mw_memzero(s_pairs, sizeof *s_pairs);   // the file and the device key are gone
+        }
+    }
+    mw_memzero(id, sizeof id);
+}
+
+// "Office PC (paired, no code)" for a paired session, else the program name.
+static const char* pair_peer_text(bool paired, const char* pair_name, const char* peer,
+                                  char* buf, size_t cap) {
+    if (!paired) return (peer && peer[0]) ? peer : "?";
+    snprintf(buf, cap, TX(XSTR_PAIR_PEER), (pair_name && pair_name[0]) ? pair_name : "?");
+    return buf;
+}
+
 static unsigned au_kb(uint32_t b) { return (unsigned)((b + 1023u) / 1024u); }
 
 static void au_page(const char* text) {
     mw_ui_progress_cancellable(true);       // Cancel / Back = stop listening
     mw_ui_progress(TX(XSTR_AU_TITLE), 0, text);
+}
+
+// Text of the connected page (also the live subtitle of the pairing page).
+static int au_ready_text(const cpa1_status_t& st, char* text, size_t cap) {
+    int pm = 0;
+    if (st.rx_prog && st.rx_total) {
+        snprintf(text, cap, TX(XSTR_AU_RX_PROG), au_kb(st.rx_done), au_kb(st.rx_total));
+        pm = (int)((uint64_t)st.rx_done * 1000u / st.rx_total);
+    } else if (st.tx_prog && st.tx_total) {
+        snprintf(text, cap, TX(XSTR_AU_TX_PROG), au_kb(st.tx_done), au_kb(st.tx_total));
+        pm = (int)((uint64_t)st.tx_done * 1000u / st.tx_total);
+    } else {
+        char pb[64];
+        snprintf(text, cap, TX(XSTR_AU_READY),
+                 pair_peer_text(st.paired, st.pair_name, st.peer_name, pb, sizeof pb),
+                 (unsigned)st.prof_rx, (unsigned)st.prof_tx, (int)st.snr_db);
+    }
+    return pm;
+}
+
+// 0.3.41: while the PC's pairing offer stands the connected page is a menu
+// with the check box. Its live text leaves the menu (wake) as soon as the
+// loop has something to do: a request, a file, the end of the session.
+static uint32_t s_au_kick_ms;
+static void au_offer_live(char* buf, size_t cap, void* ctx) {
+    MW_UNUSED(ctx);
+    cpa1_status_t st;
+    mw_audio_status(&st);
+    size_t len = 0;
+    if (st.state != CPA1_S_READY || !st.pair_offer || st.new_link || mw_link_request_peek() ||
+        mw_link_inbox_any(&len) >= 0 || lock_requested()) {
+        mw_ui_wake();
+        return;
+    }
+    char t[256];
+    au_ready_text(st, t, sizeof t);
+    char pb[48];
+    snprintf(pb, sizeof pb, "%s", st.pair_offer_name[0] ? st.pair_offer_name : "?");
+    snprintf(buf, cap, "%s\n\n", t);
+    const size_t k = strlen(buf);
+    snprintf(buf + k, cap - k, TX(XSTR_PAIR_OFFER), pb);
+    const uint32_t now = mw_millis();
+    if (mw_audio_idle_ms() < 5000 && now - s_au_kick_ms >= 5000) {
+        s_au_kick_ms = now;
+        mw_ui_activity_kick();
+    }
 }
 
 static void audio_exchange(const mw_account_keys_t* keys) {
@@ -2209,6 +2346,8 @@ static void audio_exchange(const mw_account_keys_t* keys) {
         return;
     }
     MW_LOGI("audio", "sound exchange: listening, max volume %u%%", vol);
+    pairs_open();                               // 0.3.41: paired PCs, no code
+    if (s_pairs) mw_audio_set_pairs(s_pairs);
     char text[448], shown[448];
     shown[0] = 0;
     int pm_shown = -1;
@@ -2252,6 +2391,8 @@ static void audio_exchange(const mw_account_keys_t* keys) {
                 mw_ui_message_timeout(TX(XSTR_AU_TITLE), TX(XSTR_AU_CLOSED), 2500);
             } else if (st.abort_reason == CPA1_E_CODE) {
                 mw_ui_message_timeout(TX(XSTR_AU_TITLE), TX(XSTR_LINK_BAD_CODE), 2500);
+            } else if (st.abort_reason == CPA1_E_PAIR) {
+                mw_ui_message_timeout(TX(XSTR_AU_TITLE), TX(XSTR_PAIR_BAD), 4000);
             } else {
                 snprintf(text, sizeof(text), TX(XSTR_AU_ABORTED), (unsigned)st.abort_reason);
                 mw_ui_message_timeout(TX(XSTR_AU_TITLE), text, 2500);
@@ -2265,19 +2406,53 @@ static void audio_exchange(const mw_account_keys_t* keys) {
             continue;
         }
 
+        if (st.state == CPA1_S_READY && st.pair_offer && !st.new_link) {
+            // 0.3.41: the PC offers to be remembered; check box until it ends.
+            mw_ui_progress_cancellable(false);
+            mw_ui_progress_close();
+            const bool on = st.pair_sent && pairs_has(st.pair_offer_pub);
+            const char* items[2] = { on ? TX(XSTR_PAIR_REMEMBERED) : TX(XSTR_PAIR_REMEMBER),
+                                     TX(XSTR_AU_STOP) };
+            const char* icons[2] = { on ? LV_SYMBOL_OK : LV_SYMBOL_SAVE, LV_SYMBOL_STOP };
+            char sub[640];
+            au_offer_live(sub, sizeof sub, NULL);
+            mw_menu_t m;
+            memset(&m, 0, sizeof m);
+            m.title = TX(XSTR_AU_TITLE);
+            m.subtitle = sub;
+            m.items = items;
+            m.icons = icons;
+            m.count = 2;
+            m.back = true;
+            m.back_label = TX(XSTR_AU_STOP);
+            m.wake = true;
+            m.wake_seq = mw_ui_wake_seq();
+            m.with_status = true;
+            m.live = au_offer_live;
+            s_au_kick_ms = kick_ms;
+            const int r = (sub[0] && st.state == CPA1_S_READY) ? mw_ui_menu_run(&m) : MW_MENU_WAKE;
+            kick_ms = s_au_kick_ms;
+            shown[0] = 0; pm_shown = -1;
+            mw_ui_progress_cancellable(true);
+            if (r == MW_MENU_BACK || r == 1) break;
+            if (r == 0) {
+                mw_audio_status(&st);
+                if (st.state == CPA1_S_READY && st.pair_offer) {
+                    if (on) {
+                        pairs_forget(st.pair_offer_pub);
+                        mw_audio_set_pairs(s_pairs);
+                    } else if (pairs_remember(TX(XSTR_AU_TITLE), st.pair_offer_pub, st.pair_offer_name)) {
+                        mw_audio_set_pairs(s_pairs);
+                        mw_audio_pair_accept(s_pairs->dev_pub);
+                    }
+                }
+            }
+            continue;
+        }
+
         int pm = 0;
         if (st.state == CPA1_S_READY) {
-            if (st.rx_prog && st.rx_total) {
-                snprintf(text, sizeof(text), TX(XSTR_AU_RX_PROG), au_kb(st.rx_done), au_kb(st.rx_total));
-                pm = (int)((uint64_t)st.rx_done * 1000u / st.rx_total);
-            } else if (st.tx_prog && st.tx_total) {
-                snprintf(text, sizeof(text), TX(XSTR_AU_TX_PROG), au_kb(st.tx_done), au_kb(st.tx_total));
-                pm = (int)((uint64_t)st.tx_done * 1000u / st.tx_total);
-            } else {
-                snprintf(text, sizeof(text), TX(XSTR_AU_READY),
-                         st.peer_name[0] ? st.peer_name : "?", (unsigned)st.prof_rx,
-                         (unsigned)st.prof_tx, (int)st.snr_db);
-            }
+            pm = au_ready_text(st, text, sizeof text);
         } else {
             // the code stays on the page until the PC proved it (§10.2)
             char code[8], line[48];
@@ -2316,6 +2491,7 @@ static void audio_exchange(const mw_account_keys_t* keys) {
     mw_ui_progress_cancellable(false);
     mw_ui_progress_close();
     mw_audio_stop();                            // microphone and amplifier off, keys gone
+    pairs_close();
     MW_LOGI("audio", "sound exchange: stopped");
     mw_link_bump_seq();
     link_state(MW_LINK_STATE_WALLET);
@@ -2411,7 +2587,16 @@ static void ble_text(const mw_ble_status_t& st, char* buf, size_t cap) {
         } else {
             snprintf(line, sizeof line, "%s", TX(XSTR_BLE_WAIT));
         }
-        snprintf(buf, cap, TX(XSTR_BLE_SESSION), peer, s_ble.name, line);
+        char pb[64];
+        snprintf(buf, cap, TX(XSTR_BLE_SESSION),
+                 pair_peer_text(st.link.paired, st.link.pair_name, peer, pb, sizeof pb), s_ble.name, line);
+        if (st.link.pair_offer) {
+            const size_t k = strlen(buf);
+            snprintf(buf + k, cap - k, "\n\n");
+            const size_t k2 = strlen(buf);
+            snprintf(buf + k2, cap - k2, TX(XSTR_PAIR_OFFER),
+                     st.link.pair_offer_name[0] ? st.link.pair_offer_name : "?");
+        }
         break;
     }
     default:
@@ -2455,6 +2640,7 @@ static void ble_exchange(const mw_account_keys_t* keys) {
     char id[17];
     ble_make_name(s_ble.opts, s_ble.name, sizeof s_ble.name, id, &s_ble.have_id);
     mw_ble_set_notify(ble_wake);
+    pairs_open();                   // 0.3.41: paired PCs connect without the code
 
     bool on = true;                 // the user wants the radio on
     bool was_conn = false;
@@ -2481,6 +2667,7 @@ static void ble_exchange(const mw_account_keys_t* keys) {
                 }
                 break;
             }
+            if (s_pairs) mw_ble_set_pairs(s_pairs);
             MW_LOGI("ble", "bluetooth exchange: visible, power %u", mw_ble_power_of(s_ble.opts));
         }
         mw_ble_status_t st;
@@ -2489,12 +2676,16 @@ static void ble_exchange(const mw_account_keys_t* keys) {
         // A connection just ended: say why, unless the user ended it here.
         if (was_conn && st.radio != MW_BLE_RADIO_CONN) {
             const cpb1_status_t& l = st.link;
-            if (!user_end) {
-                char text[160];
+            // ABORT 10 of an unknown PC: it reconnects with the code at once,
+            // so nothing is shown (the code page comes next).
+            if (!user_end && !(l.end_reason == CPB1_E_PAIR && !l.paired)) {
+                char text[200];
                 if (l.end_reason == CPB1_E_CRYPTO && !l.end_by_peer)
                     snprintf(text, sizeof text, "%s", TX(XSTR_BLE_TAMPER));
                 else if (l.end_reason == CPB1_E_CODE)
                     snprintf(text, sizeof text, "%s", TX(XSTR_LINK_BAD_CODE));
+                else if (l.end_reason == CPB1_E_PAIR && l.paired)
+                    snprintf(text, sizeof text, "%s", TX(XSTR_PAIR_BAD));
                 else if (l.confirmed && l.end_by_peer && (l.end_reason == 0 || l.end_reason == CPB1_E_SCREEN))
                     snprintf(text, sizeof text, "%s", TX(XSTR_AU_CLOSED));
                 else
@@ -2529,11 +2720,12 @@ static void ble_exchange(const mw_account_keys_t* keys) {
         if (s_ble.kind != focus_kind) { focus = 0; focus_kind = s_ble.kind; }
         char text[512], title[48];
         ble_text(st, text, sizeof text);
-        const char* items[3];
-        const char* icons[3];
-        int acts[3];
+        const char* items[4];
+        const char* icons[4];
+        int acts[4];
         int n = 0;
-        enum { A_RADIO_OFF, A_DISCONNECT, A_SHOW };
+        enum { A_RADIO_OFF, A_DISCONNECT, A_SHOW, A_PAIR };
+        const bool pair_on = st.link.pair_offer && st.link.pair_sent && pairs_has(st.link.pair_offer_pub);
         bool back = false;
         snprintf(title, sizeof title, "%s", TX(XSTR_BLE_TITLE));
         switch (s_ble.kind) {
@@ -2545,6 +2737,11 @@ static void ble_exchange(const mw_account_keys_t* keys) {
             break;
         }
         case BLE_K_SESSION:
+            if (st.link.pair_offer) {
+                items[n] = pair_on ? TX(XSTR_PAIR_REMEMBERED) : TX(XSTR_PAIR_REMEMBER);
+                icons[n] = pair_on ? LV_SYMBOL_OK : LV_SYMBOL_SAVE;
+                acts[n++] = A_PAIR;
+            }
             items[n] = TX(XSTR_BLE_DISCONNECT); icons[n] = LV_SYMBOL_CLOSE; acts[n++] = A_DISCONNECT;
             break;
         case BLE_K_OFF:
@@ -2597,12 +2794,29 @@ static void ble_exchange(const mw_account_keys_t* keys) {
             on = true;                  // new address, T_ADV and failure count; same name
             s_ble.off_shown = 0;
             break;
+        case A_PAIR: {
+            mw_ble_status_t now_st;
+            mw_ble_status(&now_st);
+            if (now_st.radio != MW_BLE_RADIO_CONN || now_st.link.state != CPB1_S_READY ||
+                !now_st.link.pair_offer)
+                break;                  // the session ended meanwhile
+            if (pair_on) {
+                pairs_forget(now_st.link.pair_offer_pub);
+                mw_ble_set_pairs(s_pairs);
+            } else if (pairs_remember(TX(XSTR_BLE_TITLE), now_st.link.pair_offer_pub,
+                                      now_st.link.pair_offer_name)) {
+                mw_ble_set_pairs(s_pairs);
+                mw_ble_pair_accept(s_pairs->dev_pub);
+            }
+            break;
+        }
         default:
             break;
         }
     }
     mw_ble_stop();                      // controller off, memory back, keys gone
     mw_ble_set_notify(NULL);
+    pairs_close();
     MW_LOGI("ble", "bluetooth exchange: closed");
     mw_memzero(&s_ble, sizeof s_ble);
     mw_memzero(id, sizeof id);

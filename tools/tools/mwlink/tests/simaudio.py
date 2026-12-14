@@ -6,6 +6,8 @@ sleep() advances the clock, so a whole session runs in seconds of CPU.
 SimAudioIO(user="yes"|"no"|"never", chan="near"|"touch"|"silent", hs=2|1)
 hs=2 (0.3.40): the device shows `io.code` and checks it itself (user unused).
 hs=1 (0.3.38/0.3.39): the old device; `user` answers "Совпадает" / "Не совпадает".
+pair=True (0.3.41): the device takes PAIR_OFFER and paired HELLOs; tick=True: the
+user ticks "Запомнить этот ПК" as soon as the offer is on the screen.
 """
 import os
 import sys
@@ -26,7 +28,7 @@ TURN_S = 0.15
 
 
 class SimAudioIO:
-    def __init__(self, user="yes", chan="near", seed=3, user_turns=2, hs=2):
+    def __init__(self, user="yes", chan="near", seed=3, user_turns=2, hs=2, pair=False, tick=False):
         R = lambda s: np.random.default_rng(s)
         geo = {"near": (0.3, 15), "touch": (0.3, 25)}.get(chan, (0.3, 15))
         self.silent = chan == "silent"
@@ -34,6 +36,10 @@ class SimAudioIO:
         self.dp = Chan(R(seed + 9), geo, -150, 0, -50)
         self.dev = Endpoint("dev", link_id=0, rng=R(seed + 1))
         self.dev.hs = hs
+        if pair:
+            self.dev.pairs = {"dev_priv": None, "pcs": {}}
+        self.tick = tick
+        self.offers = []
         self.codes = [self.dev.code]
         self.dev.on_new_code = self.codes.append
         self.app = DeviceApp()
@@ -88,6 +94,15 @@ class SimAudioIO:
             self._wait += 1
             if self._wait >= self.user_turns:
                 s.user_answer(self.user == "yes")
+        if s and s.state == "confirmed" and s.offer and s.offer not in self.offers:
+            self.offers.append(s.offer)
+            if self.tick:
+                import pair as pk
+                pr = self.dev.pairs
+                if pr["dev_priv"] is None:
+                    pr["dev_priv"] = os.urandom(32)
+                pr["pcs"][pk.pc_id(s.offer[0])] = s.offer
+                s.accept_pair(pk.pub(pr["dev_priv"]))
         if s and s.state == "confirmed":
             for m in s.links_in:
                 for resp in self.app.handle(m):

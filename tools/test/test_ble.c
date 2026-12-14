@@ -11,6 +11,7 @@
 #include "crypto/aead_chacha.h"
 #include "crypto/hash.h"
 #include "transfer/cpb1.h"
+#include "crypto/pair.h"
 #include "transfer/link.h"
 
 #include <string.h>
@@ -298,7 +299,7 @@ static bool pc_confirm(pc_t* p) {
 MW_TEST(test_ble_helpers) {
     uint8_t out[64], want[64];
     size_t n = cpb1_info_value("ColdPunk 1A2B-3C4D", false, out, sizeof out);
-    size_t w = mw_test_hex("435042310200030010f70012436f6c6450756e6b20314132422d33433444", want, sizeof want);
+    size_t w = mw_test_hex("435042310202030010f70012436f6c6450756e6b20314132422d33433444", want, sizeof want);
     CHECK_EQ_INT(n, w);
     CHECK_EQ_MEM(out, want, w);
     n = cpb1_adv_data("ColdPunk 1A2B-3C4D", out);
@@ -382,7 +383,7 @@ MW_TEST(test_ble_vectors_mtu23) {
     CHECK(pc_send(&p, want, w));
     CHECK(pc_record(&p, &t, b, sizeof b, &bn));
     rec[0] = t; put32(rec + 1, (uint32_t)bn); memcpy(rec + 5, b, bn);
-    w = mw_test_hex("102300000000000000000000008b2bceacfb44d5cc3b605df1b5af31245fe0a3b530435fa4919ed5", want, sizeof want);
+    w = mw_test_hex("102400000000000000000000008b2bceacfb44d5cc3b605d10efcc5b603bcf0d7284a82700b2cee51c", want, sizeof want);
     CHECK_EQ_INT(5 + bn, w);
     CHECK_EQ_MEM(rec, want, w);
     cpb1_dev_status(d, &st);
@@ -619,13 +620,13 @@ MW_TEST(test_ble_refusals) {
         CHECK(!st.confirmed);
         cpb1_dev_destroy(d);
     }
-    // flags != 0 -> ABORT 3; an old v1 HELLO (39 bytes) -> ABORT 3
+    // flags not 0 / 1 (1 = paired, 0.3.41) -> ABORT 3; an old v1 HELLO (39 bytes) -> ABORT 3
     for (int k = 0; k < 2; ++k) {
         cpb1_dev_t* d = new_dev();
         pc_init(&p, d, 247);
         uint8_t hello[60] = { 2, 0 };
         size_t hn = 55;
-        if (k == 0) hello[1] = 1; else { hello[0] = 1; hn = 39; }
+        if (k == 0) hello[1] = 2; else { hello[0] = 1; hn = 39; }
         put32(hello + 2, 7);
         CHECK(pc_send_record(&p, 0x01, hello, hn));
         CHECK_EQ_INT(last_abort(&p), CPB1_E_VERSION);
@@ -645,12 +646,12 @@ MW_TEST(test_ble_refusals) {
         CHECK_EQ_INT(last_abort(&p), CPB1_E_FORMAT);
         cpb1_dev_destroy(d);
     }
-    // HELLO longer than 87 -> refused from the header, before the body
+    // HELLO longer than 95 (paired, 0.3.41) -> refused from the header, before the body
     {
         cpb1_dev_t* d = new_dev();
         pc_init(&p, d, 247);
         uint8_t hdr[5] = { 0x01 };
-        put32(hdr + 1, 88);
+        put32(hdr + 1, 96);
         CHECK(pc_send(&p, hdr, 5));
         CHECK_EQ_INT(last_abort(&p), CPB1_E_FORMAT);
         cpb1_dev_destroy(d);
@@ -856,9 +857,10 @@ MW_TEST(test_ble_no_id) {
     size_t bn, il;
     CHECK(pc_record(&p, &t, b, sizeof b, &bn));
     CHECK(pc_open(&p, b, bn, in, &il));
-    CHECK_EQ_INT(il, 2);
+    CHECK_EQ_INT(il, 3);                              // + features byte (0.3.41)
     CHECK_EQ_INT(in[0], 0x01);
     CHECK_EQ_INT(in[1], 0);
+    CHECK_EQ_INT(in[2], 0);                           // no pairs table: no pairing
     cpb1_dev_destroy(d);
 }
 
@@ -894,6 +896,243 @@ MW_TEST(test_ble_usb_busy) {
     mw_link_deinit();
 }
 
+// ------------------------------------------------------------ pairing (0.3.41, §8.8)
+static void kfill(uint8_t* o, uint8_t b) { for (int i = 0; i < 32; ++i) o[i] = (uint8_t)(b + i); }
+static void rnd_dev_key(void* out, size_t n) { for (size_t i = 0; i < n; ++i) ((uint8_t*)out)[i] = (uint8_t)(0x41 + i); }
+
+// Paired HELLO: e_pc = k(0x71), static pc_priv; the PC expects s_dev_pub.
+// Returns 1 = the device proved s_dev, 0 = it did not, 10 = ABORT 10, -1 error.
+static int pc_hello_paired(pc_t* p, const char* prog, const uint8_t pc_priv[32],
+                           const uint8_t id_of[32], const uint8_t s_dev_pub[32]) {
+    uint8_t e[32], hello[120], isk[32];
+    kfill(e, 0x71);
+    const size_t m = strlen(prog);
+    hello[0] = 2; hello[1] = 1;
+    put32(hello + 2, p->link);
+    hx(N_PC, hello + 6, 16);
+    mw_x25519_base(hello + 22, e);
+    mw_pair_pc_id(id_of, hello + 54);
+    hello[62] = (uint8_t)m;
+    memcpy(hello + 63, prog, m);
+    pc_pull(p);
+    if (!pc_send_record(p, 0x01, hello, 63 + m)) return -1;
+    uint8_t t, b[200];
+    size_t n;
+    if (!pc_record(p, &t, b, sizeof b, &n)) return -1;
+    if (t == 0x04) return n >= 1 ? b[0] : -1;
+    if (t != 0x02 || n < 68 || b[0] != 2 || b[1] != 1) return -1;
+    if (!mw_pair_isk_pc(isk, e, pc_priv, b + 2, s_dev_pub, hello + 22, hello + 2, 20)) return -1;
+    uint8_t th[32], prk[32], l4[4], tag[16];
+    mw_sha256_ctx h;
+    mw_sha256_init(&h);
+    mw_sha256_update(&h, (const uint8_t*)"ColdPunk-ble-v2p", 16);
+    put32(l4, (uint32_t)(63 + m)); mw_sha256_update(&h, l4, 4); mw_sha256_update(&h, hello, 63 + m);
+    put32(l4, (uint32_t)(n - 16)); mw_sha256_update(&h, l4, 4);
+    mw_sha256_update(&h, b, 50); mw_sha256_update(&h, b + 66, n - 66);
+    mw_sha256_final(&h, th);
+    mw_hkdf_extract(prk, th, 32, isk, 32);
+    mw_hkdf_expand(p->k_pd, 32, prk, (const uint8_t*)"cpb2 key pc->dev", 16);
+    mw_hkdf_expand(p->k_dp, 32, prk, (const uint8_t*)"cpb2 key dev->pc", 16);
+    mw_hkdf_expand(tag, 16, prk, (const uint8_t*)"cpb2 confirm dev", 16);
+    mw_hkdf_expand(p->tag_pc, 16, prk, (const uint8_t*)"cpb2 confirm pc", 15);
+    return memcmp(tag, b + 50, 16) == 0 ? 1 : 0;
+}
+
+// CONFIRM -> CONFIRMED; returns its features byte (after the ID), -1 on error.
+static int pc_confirm_feat(pc_t* p) {
+    if (!pc_send_record(p, 0x03, p->tag_pc, 16)) return -1;
+    uint8_t t, b[200], in[200];
+    size_t n, il;
+    if (!pc_record(p, &t, b, sizeof b, &n) || t != 0x10) return -1;
+    if (!pc_open(p, b, n, in, &il)) return -1;
+    if (il < 2 || in[0] != 0x01 || il < 2u + in[1]) return -1;
+    return il >= 3u + in[1] ? in[2 + in[1]] : 0;      // old firmware: no byte
+}
+
+static bool pc_offer(pc_t* p, const uint8_t S_pc[32], const char* name) {
+    uint8_t in[80];
+    const size_t m = strlen(name);
+    in[0] = 0x04;
+    memcpy(in + 1, S_pc, 32);
+    in[33] = (uint8_t)m;
+    memcpy(in + 34, name, m);
+    return pc_send_sealed(p, in, 34 + m);
+}
+
+static mw_pair_table_t s_bt;
+
+MW_TEST(test_ble_pairing) {
+    cpb1_status_t st;
+    static pc_t p;
+    uint8_t pc_priv[32], S_pc[32], other[32], S_o[32];
+    kfill(pc_priv, 0x11); mw_x25519_base(S_pc, pc_priv);
+    kfill(other, 0x12);   mw_x25519_base(S_o, other);
+    memset(&s_bt, 0, sizeof s_bt);
+
+    // without a pairs table (old screen): no FEAT_PAIR, an offer is ignored
+    {
+        cpb1_dev_t* d = new_dev();
+        pc_init(&p, d, 247);
+        pc_credit(&p);
+        CHECK(pc_handshake(&p, "mwpc1"));
+        CHECK_EQ_INT(pc_confirm_feat(&p), 0);
+        CHECK(pc_offer(&p, S_pc, "Office"));
+        cpb1_dev_status(d, &st);
+        CHECK_EQ_INT(st.state, CPB1_S_READY);
+        CHECK(!st.pair_offer);
+        cpb1_dev_destroy(d);
+    }
+    cpb1_dev_t* d = new_dev();
+    cpb1_dev_set_pairs(d, &s_bt);                    // empty table: offers taken
+    // 1) the code session, the PC offers, the user ticks -> PAIRED
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    CHECK(pc_handshake(&p, "mwpc1"));
+    CHECK_EQ_INT(pc_confirm_feat(&p), CPB1_FEAT_PAIR);
+    CHECK(!cpb1_dev_pair_accept(d, S_o));            // nothing offered yet
+    CHECK(pc_offer(&p, S_pc, "Office\x01PC"));
+    cpb1_dev_status(d, &st);
+    CHECK(st.pair_offer);
+    CHECK_EQ_MEM(st.pair_offer_pub, S_pc, 32);
+    CHECK_EQ_STR(st.pair_offer_name, "Office?PC");
+    CHECK(!st.paired);
+    mw_pair_new_dev_key(&s_bt, rnd_dev_key);
+    CHECK(mw_pair_add(&s_bt, S_pc, (const uint8_t*)"Office", 6));
+    cpb1_dev_set_pairs(d, &s_bt);
+    CHECK(cpb1_dev_pair_accept(d, s_bt.dev_pub));
+    {
+        uint8_t t, b[200], in[200];
+        size_t n, il;
+        CHECK(pc_record(&p, &t, b, sizeof b, &n));
+        CHECK_EQ_INT(t, 0x10);
+        CHECK(pc_open(&p, b, n, in, &il));
+        CHECK_EQ_INT(il, 33);
+        CHECK_EQ_INT(in[0], 0x05);
+        CHECK_EQ_MEM(in + 1, s_bt.dev_pub, 32);
+    }
+    cpb1_dev_status(d, &st);
+    CHECK(st.pair_sent);
+    cpb1_dev_disconnect(d);
+
+    // 2) next time: paired HELLO, no code, both keys proven
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    CHECK_EQ_INT(pc_hello_paired(&p, "mwpc1", pc_priv, S_pc, s_bt.dev_pub), 1);
+    cpb1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPB1_S_HELLO);
+    CHECK_EQ_INT(st.code[0], 0);                      // no code on the screen
+    CHECK_EQ_INT(pc_confirm_feat(&p), CPB1_FEAT_PAIR | CPB1_FEAT_PAIRED);
+    cpb1_dev_status(d, &st);
+    CHECK_EQ_INT(st.state, CPB1_S_READY);
+    CHECK(st.paired);
+    CHECK_EQ_STR(st.pair_name, "Office");
+    CHECK(pc_offer(&p, S_pc, "Office"));             // no offers in a paired session
+    cpb1_dev_status(d, &st);
+    CHECK(!st.pair_offer);
+    // a request works as in a code session
+    {
+        uint8_t msg[64], in[4 + MW_LINK_OVERHEAD + 64], out[400], t;
+        size_t mlen = 0, n, il;
+        CHECK(mw_link_msg_build(MW_LINK_CMD_INFO, 0, NULL, 0, msg, sizeof msg, &mlen) == MW_OK);
+        in[0] = 0x02;
+        memcpy(in + 1, msg, mlen);
+        CHECK(pc_send_sealed(&p, in, 1 + mlen));
+        uint8_t b[400];
+        CHECK(pc_record(&p, &t, b, sizeof b, &n));
+        CHECK_EQ_INT(t, 0x10);
+        CHECK(pc_open(&p, b, n, out, &il));
+        CHECK_EQ_INT(out[0], 0x02);
+    }
+    cpb1_dev_disconnect(d);
+
+    // 3) a PC the device does not know: ABORT 10, not "paired"
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    CHECK_EQ_INT(pc_hello_paired(&p, "mwpc1", other, S_o, s_bt.dev_pub), CPB1_E_PAIR);
+    cpb1_dev_status(d, &st);
+    CHECK_EQ_INT(st.end_reason, CPB1_E_PAIR);
+    CHECK(!st.paired);
+    cpb1_dev_disconnect(d);
+    cpb1_dev_status(d, &st);
+    CHECK_EQ_INT(st.end_reason, CPB1_E_PAIR);
+    CHECK(!st.paired);
+
+    // 4) the paired PC's ID without its key: the device's proof does not
+    //    check out at the PC; its CONFIRM is refused with ABORT 10
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    CHECK_EQ_INT(pc_hello_paired(&p, "mwpc1", other, S_pc, s_bt.dev_pub), 0);
+    CHECK(pc_send_record(&p, 0x03, p.tag_pc, 16));
+    CHECK_EQ_INT(last_abort(&p), CPB1_E_PAIR);
+    cpb1_dev_status(d, &st);
+    CHECK(!st.confirmed);
+    CHECK(st.paired);
+    cpb1_dev_disconnect(d);
+    cpb1_dev_status(d, &st);
+    CHECK_EQ_INT(st.end_reason, CPB1_E_PAIR);
+    CHECK(st.paired);                                 // the screen says "did not prove it"
+
+    // 5) a fake device (other static key): the PC sees the wrong proof
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    CHECK_EQ_INT(pc_hello_paired(&p, "mwpc1", pc_priv, S_pc, S_o), 0);
+    cpb1_dev_disconnect(d);
+
+    // 6) the PC forgotten on the device (table without it): ABORT 10
+    CHECK(mw_pair_remove(&s_bt, s_bt.pc[0].pc_id));
+    cpb1_dev_set_pairs(d, &s_bt);
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    CHECK_EQ_INT(pc_hello_paired(&p, "mwpc1", pc_priv, S_pc, s_bt.dev_pub), CPB1_E_PAIR);
+    cpb1_dev_disconnect(d);
+    // and then the code works as before
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    CHECK(pc_handshake(&p, "mwpc1"));
+    CHECK_EQ_INT(pc_confirm_feat(&p), CPB1_FEAT_PAIR);
+    cpb1_dev_destroy(d);
+    memset(&s_bt, 0, sizeof s_bt);
+}
+
+// Appendix A.5 (vectors3.py): the paired handshake byte for byte.
+MW_TEST(test_ble_pair_vectors) {
+    memset(&s_bt, 0, sizeof s_bt);
+    mw_pair_new_dev_key(&s_bt, rnd_dev_key);             // dev_priv = 41..60
+    uint8_t S_pc[32], want[200], rec[200], t, b[200];
+    hx("4d27bcee3135c4944b28d27dd809b07be10c35160d20131caa7e85575498d07c", S_pc, 32);
+    CHECK(mw_pair_add(&s_bt, S_pc, (const uint8_t*)"Office", 6));
+    cpb1_dev_t* d = new_dev();
+    cpb1_dev_set_pairs(d, &s_bt);
+    static pc_t p;
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    size_t w = mw_test_hex("0144000000020144332211a0a1a2a3a4a5a6a7a8a9aaabacadaeafd214723afdfe2cddbdc929b18a5e4301"
+                           "7e44445fc5d6c8fcf88b1868c53f395c7085dc15e39492ca056d77706331", want, sizeof want);
+    pc_pull(&p);
+    CHECK(pc_send(&p, want, w));
+    size_t bn;
+    CHECK(pc_record(&p, &t, b, sizeof b, &bn));
+    rec[0] = t; put32(rec + 1, (uint32_t)bn); memcpy(rec + 5, b, bn);
+    w = mw_test_hex("025600000002015869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67bb0b1b2b3b4b5b6b7"
+                    "b8b9babbbcbdbebf9d227be29fc3947fd35913fa426b410e0312436f6c6450756e6b20314132422d33433444",
+                    want, sizeof want);
+    CHECK_EQ_INT(5 + bn, w);
+    CHECK_EQ_MEM(rec, want, w);
+    w = mw_test_hex("0310000000f8bceae6b7d24a7c224d7a9b93fbf0c5", want, sizeof want);
+    CHECK(pc_send(&p, want, w));
+    CHECK(pc_record(&p, &t, b, sizeof b, &bn));
+    rec[0] = t; put32(rec + 1, (uint32_t)bn); memcpy(rec + 5, b, bn);
+    w = mw_test_hex("102400000000000000000000002032f73bbc9034d718a879027a3dd14191d015bb95eb688fc76f1eb3",
+                    want, sizeof want);
+    CHECK_EQ_INT(5 + bn, w);
+    CHECK_EQ_MEM(rec, want, w);
+    cpb1_status_t st;
+    cpb1_dev_status(d, &st);
+    CHECK(st.paired && st.state == CPB1_S_READY);
+    cpb1_dev_destroy(d);
+    memset(&s_bt, 0, sizeof s_bt);
+}
+
 int main(void) {
     printf("== test_ble ==\n");
     RUN_TEST(test_ble_helpers);
@@ -907,5 +1146,7 @@ int main(void) {
     RUN_TEST(test_ble_timeouts);
     RUN_TEST(test_ble_no_id);
     RUN_TEST(test_ble_usb_busy);
+    RUN_TEST(test_ble_pairing);
+    RUN_TEST(test_ble_pair_vectors);
     return mw_test_summary();
 }

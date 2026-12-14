@@ -28,10 +28,10 @@ for n, v in [("g", g), ("Y_pc", Y_pc), ("Y_dev", Y_dev), ("isk", isk), ("th", th
 print("HELLO", H(record(R_HELLO, hb)))
 print("HELLO_R", H(record(R_HELLO_R, hrb)))
 print("CONFIRM", H(record(R_CONFIRM, tpc)))
-conf = seal(kdp, link, 0, confirmed_inner("1A2B-3C4D")); print("CONFIRMED", H(conf))
+conf = seal(kdp, link, 0, confirmed_inner("1A2B-3C4D", 0)); print("CONFIRMED", H(conf))
 ping = p3_message(1, 0x2A, b"hi"); print("SEALED_PING", H(seal(kpd, link, 0, b"\x02" + ping)))
 print("CLOSE_dev_ctr1", H(seal(kdp, link, 1, b"\x03\x04")))
-print("INFO", H(info_value(dev)))
+print("INFO", H(info_value(dev)))   # 0.3.41: flags byte 0x02 (pairing)
 print("frames_mtu23", [H(f) for f in split_stream(record(R_HELLO, hb), 23)])
 # wrong code: other generator -> other ISK -> tags differ
 g2 = pake.generator("000000" if code != "000000" else "000001", ci2(dev), sid)

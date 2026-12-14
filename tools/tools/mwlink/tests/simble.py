@@ -8,6 +8,8 @@ No radio: SimLink passes the GATT frames in memory.
     dev = SimBleDevice(hs=1, answer=True) old firmware 0.3.39: SAS + "Совпадает"
     tr = BleTransport(scan_fn=dev.scan_fn(), link_factory=dev.link, ask_code=...)
     dev.shown    the code on the device screen (v2: new for every connection)
+    dev = SimBleDevice(pair=True, tick=True)  0.3.41: takes PAIR_OFFER, "ticks" the box
+                 (PAIRED with its static key), takes paired HELLOs of known PCs
 """
 import asyncio
 import hashlib
@@ -23,8 +25,11 @@ if REF not in sys.path:
 from cpb1_ref import (W0, F_DATA, F_CREDIT, F_CLOSE, frame_data, frame_credit,  # noqa: E402
                       record, hello_r_body, x25519_pub, x25519, commit, session_keys,
                       transcript, confirmed_inner, seal, open_sealed, p3_message,
-                      hello2_parse, hello2_sid, hello2_r_body, transcript2, ci2, session_keys2)
+                      hello2_parse, hello2_sid, hello2_r_body, transcript2, ci2, session_keys2,
+                      hello_p_parse, hello_p_r_body, transcript2p, pair_offer_parse,
+                      paired_inner, FEAT_PAIR, FEAT_PAIRED, INFO_PAIR)
 import pake                                                                      # noqa: E402
+import pair                                                                      # noqa: E402
 
 def p3_parse(m):
     n = struct.unpack("<I", m[12:16])[0]
@@ -79,7 +84,8 @@ class SimLink:
     async def open(self):
         self.dev.attach(self)
         self.hs = self.dev.hs
-        return b"CPB1" + bytes([self.dev.hs])
+        self.info_flags = INFO_PAIR if self.dev.pair else 0
+        return b"CPB1" + bytes([self.dev.hs, self.info_flags])
 
     async def write(self, f):
         if self.closed:
@@ -93,9 +99,12 @@ class SimLink:
 
 class SimBleDevice:
     def __init__(self, name="ColdPunk 1A2B-3C4D", dev_id="1A2B-3C4D", answer=True, mtu=247,
-                 window=32768, others=(), hs=2):
+                 window=32768, others=(), hs=2, pair=False, tick=False):
         self.name, self.id, self.answer, self.mtu, self.window = name, dev_id, answer, mtu, window
         self.hs = hs
+        self.pair, self.tick = pair, tick        # 0.3.41
+        self.dev_priv = None; self.pcs = {}      # pc_id -> (pc_pub, name)
+        self.paired_sessions = 0; self.offers = []
         self.others = list(others)
         self.wallet = ToyWallet()
         self.lk = None; self.close_seen = False
@@ -106,7 +115,7 @@ class SimBleDevice:
         """A new connection: fresh link state and (v2) a new code on the screen."""
         self.buf = b""; self.seq_in = self.seq_out = 0; self.consumed = 0; self.limit = W0
         self.granted_at = 0; self.ctr_in = self.ctr_out = 0
-        self.sas = None; self.closed = False
+        self.sas = None; self.closed = False; self.paired_now = False
         self.code = pake.random_code() if self.hs == 2 else None
 
     @property
@@ -185,7 +194,28 @@ class SimBleDevice:
         elif t == 0x10:
             self.on_sealed(b)
 
+    def features(self):
+        return (FEAT_PAIR if self.pair else 0) | (FEAT_PAIRED if self.paired_now else 0)
+
+    def dev_pub(self):
+        return pair.pub(self.dev_priv)
+
     def on_record2(self, t, b):
+        if t == 0x01 and b[:2] == b"\x02\x01":
+            if not self.pair:
+                self.send(record(0x04, b"\x03")); self.closed = True; return
+            self.link_id, nonce, E_pc, pid, _p = hello_p_parse(b); sid = b[2:22]
+            ent = self.pcs.get(pid) if self.dev_priv else None
+            if not ent:
+                self.aborts.append(10); self.send(record(0x04, b"\x0a")); self.closed = True; return
+            e = os.urandom(32); E_dev = pair.pub(e)
+            isk = pair.isk_dev(e, self.dev_priv, E_pc, ent[0], E_dev, sid)
+            r0 = hello_p_r_body(E_dev, os.urandom(16), bytes(16), self.name)
+            th = transcript2p(b, r0)
+            self.kpd, self.kdp, tdev, self.tpc = session_keys2(isk, th)
+            self.paired_now = True
+            self.send(record(0x02, hello_p_r_body(E_dev, r0[34:50], tdev, self.name)))
+            return
         if t == 0x01:
             if b[0] != 2:
                 self.send(record(0x04, b"\x03")); self.closed = True; return
@@ -197,10 +227,15 @@ class SimBleDevice:
             self.send(record(0x02, hello2_r_body(y_dev, r0[34:50], tdev, self.name)))
         elif t == 0x03:
             if b != self.tpc:
-                self.fails += 1; self.aborts.append(9)
-                self.send(record(0x04, b"\x09")); self.closed = True; return
-            self.fails = 0
-            self.send(seal(self.kdp, self.link_id, 0, confirmed_inner(self.id))); self.ctr_out = 1
+                r = 10 if self.paired_now else 9
+                self.fails += 1; self.aborts.append(r)
+                self.send(record(0x04, bytes([r]))); self.closed = True; return
+            if self.paired_now:
+                self.paired_sessions += 1
+            else:
+                self.fails = 0
+            inner = confirmed_inner(self.id, self.features() if self.pair else None)
+            self.send(seal(self.kdp, self.link_id, 0, inner)); self.ctr_out = 1
         elif t == 0x04:
             self.aborts.append(b[0]); self.closed = True
             if b[0] == 9:
@@ -213,6 +248,18 @@ class SimBleDevice:
             inner = open_sealed(self.kpd, self.link_id, self.ctr_in, b); self.ctr_in += 1
             if inner[0] == 0x03:
                 self.close_seen = True; self.closed = True; return
+            if inner[0] == 0x04:
+                if not self.pair or self.paired_now:
+                    return
+                pub, nm = pair_offer_parse(inner)
+                self.offers.append((pub, nm))
+                if self.tick:
+                    if self.dev_priv is None:
+                        self.dev_priv = os.urandom(32)
+                    self.pcs[pair.pc_id(pub)] = (pub, nm)
+                    self.send(seal(self.kdp, self.link_id, self.ctr_out, paired_inner(self.dev_pub())))
+                    self.ctr_out += 1
+                return
             msg = inner[1:]
             self.got.append(p3_parse(msg)[0])
             for out in self.wallet.handle(msg):

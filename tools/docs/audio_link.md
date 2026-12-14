@@ -1,6 +1,6 @@
 # ColdPunk: звуковой линк CPA1 — полная спецификация
 
-Версия документа 5.0 (2026-12-13; **код проверяет устройство** — рукопожатие версии 2 на PAKE, §10; прошивка 0.3.40). Статус: **код в прошивке есть с 0.3.38 (§15), на живом звуке не проверялся; эталон и тесты на Python — `tools/audio_link/` (§17), сквозной прогон ПК на Python ↔ устройство на C — `tools/audio_link/fw_e2e/`.**
+Версия документа 5.1 (2026-12-14; **необязательная привязка ПК без кода** — §10.8, прошивка 0.3.41; с 5.0 код проверяет устройство — рукопожатие версии 2 на PAKE, §10, прошивка 0.3.40). Статус: **код в прошивке есть с 0.3.38 (§15), на живом звуке не проверялся; эталон и тесты на Python — `tools/audio_link/` (§17), сквозной прогон ПК на Python ↔ устройство на C — `tools/audio_link/fw_e2e/`.**
 
 Этот файл — единственный источник для того, кто пишет программу на ПК (или
 телефоне) в другом проекте без доступа к исходникам прошивки. Здесь всё:
@@ -800,7 +800,7 @@ PAKE (обмен ключами по паролю, CPace на X25519, `draft-irt
 | Смещение | Размер | Поле |
 | ---: | ---: | :--- |
 | 0 | 1 | версия рукопожатия = 2 |
-| 1 | 1 | флаги, 0 |
+| 1 | 1 | флаги, 0 (1 = привязанный HELLO, §10.8) |
 | 2 | 4 | `link_id` (как в заголовках пачек; иначе ABORT(7)) |
 | 6 | 16 | `nonce_pc` (случайный) |
 | 22 | 32 | `Y_pc` — доля ПК в PAKE (§10.3) |
@@ -836,6 +836,7 @@ PAKE (обмен ключами по паролю, CPace на X25519, `draft-irt
 | 6 | ошибка проверки шифра, нарушен счётчик, нулевая доля PAKE |
 | 7 | неверная запись или порядок |
 | 9 | **неверный код**: ПК — `tag_dev` не сошёлся; устройство — `tag_pc` не сошёлся |
+| 10 | **привязка** (0.3.41, §10.8): устройство не знает этот ПК (попытка не тратится) или привязанный ПК не доказал ключ; ПК — `tag_dev` не сошёлся ни с одним сохранённым ключом |
 
 Устройство берёт `y_dev`, `nonce_dev` и код из своего ГСЧ (аппаратный
 TRNG + ChaCha20-DRBG); ПК — из ГСЧ ОС (`secrets`/`os.urandom`,
@@ -955,9 +956,11 @@ ct‖tag = ChaCha20-Poly1305-Encrypt(key, nonce, plaintext = inner, aad)
 
 | Первый байт | Имя | Кто | Остаток |
 | ---: | :--- | :--- | :--- |
-| `0x01` | CONFIRMED | устройство (первая SEALED) | пусто |
+| `0x01` | CONFIRMED | устройство (первая SEALED) | 0.3.41: 2 байта `{1, feat}` — бит 0 `FEAT_PAIR` (устройство умеет запоминать ПК), бит 1 `FEAT_PAIRED` (сессия привязанная, §10.8); до 0.3.41 — пусто (ПК ДОЛЖЕН принимать оба вида, лишние байты пропускать) |
 | `0x02` | LINK | оба | одно целое сообщение протокола 3 (§11.1) |
 | `0x03` | CLOSE | оба | причина (1 байт, коды как ABORT) |
+| `0x04` | PAIR_OFFER | ПК (0.3.41, §10.8) | `S_pc`[32] ‖ `n` ‖ имя ПК[n ≤ 32] |
+| `0x05` | PAIRED | устройство (0.3.41, §10.8) | `S_dev`[32] |
 
 Длина зашифрованного не скрывается (посторонний видит примерный объём
 обмена, как и по длительности звука).
@@ -1034,6 +1037,71 @@ HELLO_R (версия 1 — REVEAL), — поэтому ACK в пачке с CON
   и CONFIRMED, и верный ввод.
 - Векторы — приложение A.10, эталон — `commit`, `session_keys` в
   `cpa1_ref.py`, `Session(hs=1)` в `cpa1_proto.py`.
+
+### 10.8 Привязка ПК без кода (прошивка 0.3.41, необязательная)
+
+Решение владельца (2026-12-14): «Сделай необязательную привязку. На устройстве
+нужно поставить галочку». После одного подключения с кодом следующие
+подключения этого ПК идут **без кода**, и ни ПК, ни устройство нельзя
+подменить. Подписи и выдача ключей по-прежнему подтверждаются на устройстве.
+Схема та же, что у BLE (`ble_link.md` §8.8), ключи и список ПК общие для BLE и
+звука.
+
+**Ключи.** У ПК — постоянный X25519 `s_pc` / `S_pc` (один на все устройства),
+у устройства — `s_dev` / `S_dev` (создаётся случайно при первой привязке, один
+на все ПК). `pc_id = SHA-256("ColdPunk pair id" ‖ S_pc)[0..8)`. Устройство
+хранит до 8 ПК (`S_pc`, имя) и `s_dev` в файле `pairs`, зашифрованном
+AES-256-GCM ключом от eFuse HMAC чипа; сброс устройства удаляет его. ПК хранит
+`s_pc` и список `S_dev` (по звуку у устройства нет ID в CONFIRMED, поэтому ПК
+держит все `S_dev` вида «audio» и проверяет `tag_dev` каждым).
+
+**Как привязать.** Обычная сессия с кодом (§10.4). CONFIRMED несёт `FEAT_PAIR`.
+ПК (если привязка не выключена) сразу шлёт SEALED{PAIR_OFFER: `S_pc`, имя ПК}.
+На экране обмена появляется пункт «[  ] Запомнить этот ПК» (с именем ПК).
+Галочка → устройство сохраняет ПК и шлёт SEALED{PAIRED: `S_dev`} со
+следующей своей пачкой. ПК ДОЛЖЕН принимать PAIRED в любом месте потока, в
+том числе в ответ на пустые пачки опроса (`IDLE_POLL`), и сохранить `S_dev`.
+Сняли галочку в той же сессии — устройство забывает ПК. PAIR_OFFER в
+привязанной сессии, без `FEAT_PAIR` или неправильной длины устройство молча
+игнорирует. Прошивке 0.3.40 (CONFIRMED пустой) PAIR_OFFER не слать.
+
+**Привязанное подключение.** Порядок у ПК: пробная HELLO версии 1 (§10.4) →
+если есть сохранённые `S_dev` — привязанная HELLO → иначе или после ABORT(10)
+/ ABORT(3) — код (§10.4). Записи (типы 0x01/0x02/0x03 те же):
+
+```
+HELLO   = 2 | 1 | link_id u32 | nonce_pc[16] | E_pc[32] | pc_id[8] | m | имя программы[m]   (63..95 байт)
+HELLO_R = 2 | 1 | E_dev[32] | nonce_dev[16] | макс. профиль | 3 | tag_dev[16]               (68 байт)
+sid     = link_id ‖ nonce_pc
+ПК:   ee = X25519(e_pc, E_dev)   es = X25519(e_pc, S_dev)   se = X25519(s_pc, E_dev)
+Устр: ee = X25519(e_dev, E_pc)   es = X25519(s_dev, E_pc)   se = X25519(e_dev, S_pc)
+ISK = SHA-512("ColdPunk-pair-1 isk" ‖ len(sid) ‖ sid ‖ ee ‖ es ‖ se ‖ E_pc ‖ E_dev)[0..32)
+th  = SHA-256("ColdPunk-audio-v2p" ‖ link_id(u32 LE) ‖ HELLO ‖ HELLO_R[0..52))
+```
+
+Дальше как в §10.3: `prk = HKDF-Extract(th, ISK)`, те же метки `cpa2 …` для
+ключей, тегов ACK и `tag_dev` / `tag_pc`; CONFIRM (0x03) = `tag_pc`; CONFIRMED
+`{1, FEAT_PAIR | FEAT_PAIRED}`. Нулевой `ee`/`es`/`se` — ABORT(6). `e_pc`,
+`e_dev` — свежие на каждое подключение (прямая секретность).
+
+- Устройство не знает `pc_id` (или привязка выключена) → ABORT(10) и
+  **продолжает слушать**; попытка не тратится, код не меняется, на экране
+  ничего. ПК переходит на код. Записи `S_dev` ПК не удаляет: рядом может быть
+  другое устройство.
+- `tag_dev` не сошёлся ни с одним `S_dev` → ПК шлёт ABORT(10) и **не**
+  переходит на код молча: «Устройство не подтвердило привязку — это не то
+  устройство или его сбросили». Забыть привязку на ПК — решение пользователя
+  (`mwlink --forget-pairing`).
+- Неверный CONFIRM в привязанной сессии → ABORT(10), на экране «ПК назвался
+  привязанным, но не доказал это»; считается неудачей (`fails`, после 3 —
+  устройство молчит, §10.4).
+- Удалить привязку на устройстве: Настройки → Система → «Привязанные ПК».
+- Правила тега ACK (§10.6) те же: момент «верный CONFIRM» наступает и в
+  привязанной сессии.
+
+Угрозы: украденный с ПК `s_pc` позволяет подключиться без кода, пока экран
+«Обмен звуком» открыт; подписать или получить ключи он не даёт (подтверждение
+на устройстве). `pc_id` идёт открыто — слушающий видит, что это тот же ПК.
 
 ---
 
@@ -1280,6 +1348,8 @@ Feather: загрузить подписанную, отправить в сет
 | Посредник (свой телефон между ПК и устройством) | PAKE с кодом с экрана (§10.1): одна онлайн-догадка 10⁻⁶ на код, после неудачи код новый, после 3 — устройство молчит; офлайн-перебора нет |
 | Поддельное устройство (чужой динамик без настоящего устройства) | `tag_dev` без кода с настоящего экрана не посчитать — ПК: «Код неверный», CONFIRM не уходит, команд нет |
 | Чужой ПК рядом с устройством | не знает кода: ABORT(9) от устройства, ни одной команды не выполнено |
+| Привязанный ПК (0.3.41, §10.8) подменили | чужое устройство не посчитает `tag_dev` без `s_dev`, чужой ПК — `tag_pc` без `s_pc`; ПК при неверном `tag_dev` не уходит на код молча |
+| Украли `s_pc` с ПК | подключение без кода, пока открыт экран; подписи и ключи — только с подтверждением на устройстве; удалить ПК в «Привязанные ПК» |
 | Повтор старой записанной сессии | эфемерные ключи каждого подключения, строгий счётчик `ctr` |
 | Подделка ACK (сбить скорость, выкрутить громкость) | после сессии — HMAC-тег; до сессии — пределы (§10.6) |
 | Глушение шумом | канал падает до A0, при `N_LOST` отменяется; outbox сохраняется |
@@ -1304,6 +1374,10 @@ Feather: загрузить подписанную, отправить в сет
   ненулевым тегом, который нечем или не удалось проверить, отбрасывать
   целиком (§10.6).
 - Не принимать SEALED с `ctr` ≠ ожидаемому.
+- Привязка (§10.8): отклонять нулевые `ee`/`es`/`se`; неизвестный `pc_id` —
+  ABORT(10) без траты попытки; неверный привязанный CONFIRM — неудача;
+  PAIR_OFFER принимать только в сессии с кодом и с `FEAT_PAIR`; хранить `s_dev`
+  и список ПК только зашифрованными; `s_pc` на ПК — файл с правами 0600.
 - Не показывать и не логировать ключи сессии, view key, содержимое файлов.
 - Новые `y` (версия 1: `sk`), `nonce` на каждое подключение, из криптостойкого ГСЧ.
 
@@ -1330,6 +1404,10 @@ Feather: загрузить подписанную, отправить в сет
    3)». Без открытого CONFIRMED — никаких команд. Со старой прошивкой —
    версия 1 (§10.7): ввод кода, «Код верный. Нажмите „Совпадает“ на
    устройстве».
+   Привязка (0.3.41, §10.8, необязательная): если есть сохранённые `S_dev` —
+   после пробной HELLO версии 1 сначала привязанная HELLO, на ABORT(10)/(3) —
+   код; после сессии с кодом и `FEAT_PAIR` — PAIR_OFFER, принимать PAIRED в
+   любой момент; дать пользователю выключить привязку и забыть её.
 6. Протокол 3 §11: как USB-клиент: PUT с 0xFE, опрос STATUS, GET, CLEAR,
    REQ 1/2/3, вывод LOG.
 7. Папка обмена Feather (как USB-фронтенд): наблюдение за папкой, отправка
@@ -1346,7 +1424,16 @@ Feather: загрузить подписанную, отправить в сет
 
 ---
 
-## 15. Что есть в прошивке (0.3.38, рукопожатие версии 2 — 0.3.40)
+## 15. Что есть в прошивке (0.3.38, рукопожатие версии 2 — 0.3.40, привязка — 0.3.41)
+
+- **0.3.41** (2026-12-14): `src/crypto/pair.c/.h` (ISK привязки, `pc_id`),
+  `src/wallet/pairs.c/.h` (файл `pairs`, AES-GCM от eFuse HMAC, до 8 ПК);
+  `cpa1_link.c`: привязанная HELLO, ABORT(10), CONFIRMED `{1, feat}`,
+  PAIR_OFFER/PAIRED; `audio.h`: `mw_audio_set_pairs`, `mw_audio_pair_accept`;
+  `flows.cpp`: пункт «Запомнить этот ПК», «Подключён ПК: имя (без кода)»;
+  Настройки → Система → «Привязанные ПК» (список, удалить один/все).
+  Тесты: `test_pair.c`, `test_audio.c` (`test_cpa1_dev_paired`),
+  `fw_e2e/sim_c.py pair`.
 
 - **0.3.40** (2026-12-13): `src/crypto/pake.c/.h` (CPace: генератор
   Elligator2, доли, ISK, случайный код), `mw_x25519_map` в `x25519.c`;
@@ -1511,7 +1598,7 @@ ACK не отброшен: счётчик отброшенных по тегу �
 708-й секунде, дальше обмен за 900 с не успевает: на таком канале звук не
 годится.
 
-### 17.4 Безопасность и протокол (`test_security.py`, 40 тестов)
+### 17.4 Безопасность и протокол (`test_security.py`, 44 теста; привязка — `TestPairing`)
 
 Версия 2 (0.3.40):
 
@@ -1625,6 +1712,16 @@ v5.0 (2026-12-13, решение владельца: «устройство до
   программа работает и со старыми прошивками.
 - §10.6: правила тега ACK привязаны к верному CONFIRM вместо «Совпадает».
 - Приложение A.10a — векторы версии 2, B.3 — `pake.py`.
+
+v5.1 (2026-12-14, решение владельца: «Сделай необязательную привязку. На
+устройстве нужно поставить галочку»):
+
+- §10.8: привязка ПК без кода (ключи `s_pc`/`s_dev`, привязанная HELLO с
+  флагом 1, ISK из ee/es/se), галочка «Запомнить этот ПК», ABORT(10).
+- §10.5: CONFIRMED несёт байты `{1, feat}`; новые PAIR_OFFER (0x04) и
+  PAIRED (0x05).
+- §13.2/§13.3 дополнены; A.10a — новый вектор CONFIRMED; A.10b — векторы
+  привязки; B.4 `pair.py`, B.5 `vectors3.py`.
 
 
 ## Приложение A. Тест-векторы
@@ -1825,13 +1922,57 @@ CONFIRM:
 ```
 03100000009a9741f8acd36771c1d59f7d9b2e8766
 ```
-SEALED{CONFIRMED} от устройства, ctr = 0 (ключ `k_dp` версии 2):
+SEALED{CONFIRMED `{1, 0}`} от устройства, ctr = 0 (ключ `k_dp` версии 2; 0.3.40 слала
+пустой CONFIRMED — `1019000000000000000000000071f4e5663595584b9693872ffd9d95621f`):
 ```
-1019000000000000000000000071f4e5663595584b9693872ffd9d95621f
+101a000000000000000000000071a569f848bb6d387bfdf6d5345f47b76b75
 ```
 
 Векторы A.10 выше — версии 1 (0.3.38–0.3.39). Тег ACK (A.11) считается так же,
 только ключом `a_dp` своей версии.
+
+### A.10b Привязанное подключение (0.3.41)
+
+Те же `link_id`, `nonce_pc`, `nonce_dev`, имя `"mwpc1"`. Ключи (только для
+теста): `s_pc` = 11 12 … 30, `s_dev` = 41 42 … 60, `e_pc` = 71 72 … 90,
+`e_dev` = 21 22 … 40 (по 32 байта подряд). Печатает `vectors3.py` (B.5).
+
+| Что | Hex |
+| :--- | :--- |
+| pc_id | `7085dc15e39492ca` |
+| E_dev | `5869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5ad4a1a768f1a67b` |
+| ISK | `827d17f9c003dc3572a60a82f3325e142a79d330773d4651b5d670f8dff1808d` |
+| th | `3f968674dc0e1ca64ffbda7328984b16c351e0e512184bc56a1a94a87f71ed67` |
+| k_pd (key pc->dev) | `b4a3b80986e25f80a59ee6d1125a669f909068a127c152a9478547bda5f005ed` |
+| k_dp (key dev->pc) | `d34bbb3a58927fe35e6dffe31b032d572b6e827f1ab509129d7812dab8e14c98` |
+| tag_dev | `c0dba73c984d6347422ae0d487c42e08` |
+| tag_pc | `ed78d0b4416a0290d8eb71b71617fa32` |
+
+HELLO (флаг 1):
+```
+0144000000020144332211a0a1a2a3a4a5a6a7a8a9aaabacadaeafd214723afd
+fe2cddbdc929b18a5e43017e44445fc5d6c8fcf88b1868c53f395c7085dc15e3
+9492ca056d77706331
+```
+HELLO_R:
+```
+024400000002015869aff450549732cbaaed5e5df9b30a6da31cb0e5742bad5a
+d4a1a768f1a67bb0b1b2b3b4b5b6b7b8b9babbbcbdbebf0903c0dba73c984d63
+47422ae0d487c42e08
+```
+CONFIRM:
+```
+0310000000ed78d0b4416a0290d8eb71b71617fa32
+```
+SEALED{CONFIRMED `{1, 3}`}, ctr = 0:
+```
+101a000000000000000000000025edabf87938d415a6ed555e4ba507499b02
+```
+inner PAIR_OFFER (`S_pc`, имя `"Office"`) и PAIRED (`S_dev`):
+```
+044d27bcee3135c4944b28d27dd809b07be10c35160d20131caa7e85575498d07c064f6666696365
+0564b101b1d0be5a8704bd078f9895001fc03e8e9f9522f188dd128d9846d48466
+```
 
 ### A.11 Управляющий блок с тегом
 
@@ -2171,6 +2312,42 @@ def session_keys2(isk, th):
          for n in ("key pc->dev", "key dev->pc", "ack pc->dev", "ack dev->pc")}
     return k, hkdf_expand(prk, b"cpa2 confirm dev", 16), hkdf_expand(prk, b"cpa2 confirm pc", 16)
 
+# --- pairing (0.3.41, audio_link.md §10.8): a PC the device remembered needs no code.
+# HELLO   2 | 1 | link_id u32 | nonce_pc[16] | E_pc[32] | pc_id[8] | m | name[m]
+# HELLO_R 2 | 1 | E_dev[32] | nonce_dev[16] | max_profile | 3 | tag_dev[16]
+# ISK = pair.py (both static keys + fresh ephemerals); th label "ColdPunk-audio-v2p".
+HF_PAIRED = 0x01
+E_PAIR = 10                    # ABORT: unknown PC (keeps listening) / failed proof
+IN_PAIR_OFFER, IN_PAIRED = 4, 5
+FEAT_PAIR, FEAT_PAIRED = 0x01, 0x02     # CONFIRMED byte 1 (0.3.41)
+def hello_p_body(link_id, nonce_pc, e_pc_pub, pc_id8, name):
+    return (bytes([2, HF_PAIRED]) + struct.pack("<I", link_id) + nonce_pc + e_pc_pub + pc_id8 +
+            bytes([len(name)]) + name)
+def hello_p_parse(b):
+    if len(b) < 63 or b[0] != 2 or b[1] != HF_PAIRED: raise ValueError("HELLO paired")
+    m = min(b[62], 32, len(b) - 63)
+    return struct.unpack("<I", b[2:6])[0], bytes(b[6:22]), bytes(b[22:54]), bytes(b[54:62]), bytes(b[63:63 + m])
+def hello_p_r_body(e_dev_pub, nonce_dev, max_profile, tag_dev):
+    return bytes([2, HF_PAIRED]) + e_dev_pub + nonce_dev + bytes([max_profile, 3]) + tag_dev
+def hello_p_r_parse(b):
+    if len(b) < 68 or b[0] != 2 or b[1] != HF_PAIRED: raise ValueError("HELLO_R paired")
+    return bytes(b[2:34]), bytes(b[34:50]), b[50], b[51], bytes(b[52:68])
+def transcript2p(link_id, hello_b, hello_r_b):
+    """th = SHA-256("ColdPunk-audio-v2p" | link_id u32 | HELLO | HELLO_R[0..52))."""
+    return hashlib.sha256(b"ColdPunk-audio-v2p" + struct.pack("<I", link_id) + bytes(hello_b) +
+                          bytes(hello_r_b[:52])).digest()
+def pair_offer_inner(s_pc_pub, pc_name):
+    n = pc_name.encode("ascii", "replace")[:32] if isinstance(pc_name, str) else bytes(pc_name)[:32]
+    return bytes([IN_PAIR_OFFER]) + s_pc_pub + bytes([len(n)]) + n
+def pair_offer_parse(inner):
+    if len(inner) < 34 or inner[0] != IN_PAIR_OFFER or inner[33] > 32 or len(inner) != 34 + inner[33]:
+        raise ValueError("PAIR_OFFER")
+    return bytes(inner[1:33]), inner[34:].decode("ascii", "replace")
+def paired_inner(s_dev_pub): return bytes([IN_PAIRED]) + s_dev_pub
+def confirmed_features(inner):
+    """CONFIRMED byte 1 (0.3.41); 0 for older firmware (CONFIRMED is 1 byte)."""
+    return inner[1] if len(inner) > 1 else 0
+
 def seal(key, link_id, ctr, inner):
     nonce = b"\0\0\0\0" + struct.pack("<Q", ctr)
     aad = b"CPA1" + struct.pack("<I", link_id) + b"\x10" + struct.pack("<Q", ctr)
@@ -2280,7 +2457,7 @@ print("P tag_dev", H(tdev)); print("P tag_pc", H(tpc))
 print("P HELLO", H(record(0x01, hb)))
 print("P HELLO_R", H(record(0x02, r0[:52] + tdev)))
 print("P CONFIRM", H(record(0x03, tpc)))
-print("P CONFIRMED", H(seal(k2["key dev->pc"], link, 0, b"\x01")))
+print("P CONFIRMED", H(seal(k2["key dev->pc"], link, 0, b"\x01\x00")))   # 0.3.41: + features byte (0 = no pairing table)
 ```
 
 Приёмник, движок протокола, модель канала и тесты — в `tools/audio_link/` (§17).
@@ -2378,6 +2555,85 @@ def code_from_random(take):
     while True:
         v = int.from_bytes(take(4), "little")
         if v < 4294000000: return "%06d" % (v % 1000000)
+```
+
+### B.4 pair.py (ISK привязки, общий с BLE, 0.3.41)
+
+```python
+"""Optional pairing of a PC with a ColdPunk device (0.3.41) - Python twin of
+src/crypto/pair.c. In a session opened with the code (PAKE) the user ticks
+"Запомнить этот ПК" on the device; the device keeps the PC's static X25519
+public key S_pc and sends its own S_dev back. Later connections of that PC
+need no code: Noise-KK-like proof of both static keys with fresh ephemerals.
+
+  ee = X25519(e_pc, E_dev)  es = X25519(e_pc, S_dev)  se = X25519(s_pc, E_dev)
+  ISK = SHA-512("ColdPunk-pair-1 isk" | lv(sid) | ee | es | se | E_pc | E_dev)[:32]
+  pc_id = SHA-256("ColdPunk pair id" | S_pc)[:8]
+
+The same file is in tools/ble_link and tools/audio_link (keep them identical).
+"""
+import hashlib, secrets
+from pake import x25519
+
+BASE = (9).to_bytes(32, "little")
+MAX_PCS = 8
+
+def pub(priv):
+    return x25519(priv, BASE)
+
+def new_key():
+    k = secrets.token_bytes(32)
+    return k, pub(k)
+
+def pc_id(pc_pub):
+    return hashlib.sha256(b"ColdPunk pair id" + bytes(pc_pub)).digest()[:8]
+
+def _isk(ee, es, se, E_pc, E_dev, sid):
+    for v in (ee, es, se):
+        if v == bytes(32):
+            raise ValueError("pairing: zero shared point")
+    return hashlib.sha512(b"ColdPunk-pair-1 isk" + bytes([len(sid)]) + bytes(sid) + ee + es + se +
+                          bytes(E_pc) + bytes(E_dev)).digest()[:32]
+
+def isk_pc(e_pc, pc_priv, E_dev, S_dev, E_pc, sid):
+    return _isk(x25519(e_pc, E_dev), x25519(e_pc, S_dev), x25519(pc_priv, E_dev), E_pc, E_dev, sid)
+
+def isk_dev(e_dev, dev_priv, E_pc, S_pc, E_dev, sid):
+    return _isk(x25519(e_dev, E_pc), x25519(dev_priv, E_pc), x25519(e_dev, S_pc), E_pc, E_dev, sid)
+```
+
+### B.5 vectors3.py (печатает приложение A.10b)
+
+```python
+# Vectors of the CPA1 pairing (audio_link.md appendix A.10b, 0.3.41): paired
+# HELLO, HELLO_R, CONFIRM, CONFIRMED with features, PAIR_OFFER, PAIRED.
+# Run: python3 vectors3.py
+import sys, os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from cpa1_ref import *
+import pair
+H = lambda b: b.hex()
+k = lambda b: bytes((b + i) & 0xFF for i in range(32))
+pc_priv, dev_priv, e_pc, e_dev = k(0x11), k(0x41), k(0x71), k(0x21)
+S_pc, S_dev, E_pc, E_dev = pair.pub(pc_priv), pair.pub(dev_priv), pair.pub(e_pc), pair.pub(e_dev)
+n_pc, n_dev = bytes(range(0xA0, 0xB0)), bytes(range(0xB0, 0xC0))
+link, name = 0x11223344, b"mwpc1"
+hb = hello_p_body(link, n_pc, E_pc, pair.pc_id(S_pc), name)
+sid = hb[2:22]
+isk = pair.isk_pc(e_pc, pc_priv, E_dev, S_dev, E_pc, sid)
+assert isk == pair.isk_dev(e_dev, dev_priv, E_pc, S_pc, E_dev, sid)
+hr0 = hello_p_r_body(E_dev, n_dev, 9, bytes(16))
+th = transcript2p(link, hb, hr0)
+keys, tdev, tpc = session_keys2(isk, th)
+hrb = hello_p_r_body(E_dev, n_dev, 9, tdev)
+for n, v in [("E_dev", E_dev), ("isk", isk), ("th", th), ("key pc->dev", keys["key pc->dev"]),
+             ("key dev->pc", keys["key dev->pc"]), ("tag_dev", tdev), ("tag_pc", tpc)]:
+    print(n, H(v))
+print("HELLO", H(record(1, hb)))
+print("HELLO_R", H(record(2, hrb)))
+print("CONFIRM", H(record(3, tpc)))
+print("CONFIRMED_paired", H(seal(keys["key dev->pc"], link, 0, bytes([1, FEAT_PAIR | FEAT_PAIRED]))))
+print("PAIR_OFFER_inner", H(pair_offer_inner(S_pc, "Office")))
+print("PAIRED_inner", H(paired_inner(S_dev)))
 ```
 
 ## Приложение C. Рекомендации по приёмнику (не нормативно)

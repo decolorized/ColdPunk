@@ -64,6 +64,15 @@ reconnects and the device shows a NEW code. Firmware 0.3.39: then press
 "Совпадает" on the device. `--ble NAME` picks the device by its name ("ColdPunk 1A2B-3C4D") or
 ID when several are near; `--ble-list` lists them. Needs bleak cryptography.
 
+0.3.41: optional PAIRING over sound and Bluetooth. After a session with the
+code the device shows "[ ] Запомнить этот ПК"; tick it and the next
+connections of this PC need no code (both sides prove their stored keys, so
+neither the PC nor the device can be swapped; signing and exports are still
+confirmed on the device). The keys are in pairing.json (%APPDATA%\ColdPunk or
+~/.coldpunk; whoever copies it can connect without the code, not sign).
+`--pairs` lists the paired devices, `--forget-pairing` forgets them all,
+`--no-pair` uses the code this time. On the device: Settings -> Paired PCs.
+
 If the device resets in the middle of a command (it says "read error" or the
 port vanishes), the tool waits up to 10 s for it to come back and prints why it
 restarted (INFO "last reset").
@@ -557,6 +566,9 @@ def code_event_text(ev, left, lang="ru"):
 def open_transport(kind="auto", port=None, timeout=10.0, **audio):
     """kind: 'auto' | 'serial' | 'hid' | 'audio' | 'ble'.
 
+    audio / ble, 0.3.41: a device paired with this PC (pairing.py) connects
+    without the code; pairing=None turns that off (and no offer is made).
+
     ble (0.3.39): the CPB1 Bluetooth link (ble_transport.py); `port` is the
     device name or ID (None = scan). It returns only after the user typed the
     code from the device screen and confirmed it there. Keyword arguments go
@@ -569,6 +581,14 @@ def open_transport(kind="auto", port=None, timeout=10.0, **audio):
     auto: the port given is tried first, falling back to HID when it cannot
     be opened (held by another program); without a port the wallet's HID
     interface is preferred, then its serial port (found by VID/PID)."""
+    if kind in ("audio", "ble"):
+        # 0.3.41: paired devices connect without the code (pairing.py);
+        # pairing=None / False turns it off for this connection.
+        if "pairing" not in audio:
+            from pairing import default_store
+            audio["pairing"] = default_store()
+        elif audio["pairing"] is False:
+            audio["pairing"] = None
     if kind == "audio":
         from audio_transport import AudioTransport
         return AudioTransport(timeout=timeout, **audio)
@@ -1150,6 +1170,11 @@ def main(argv=None):
     ap.add_argument("--audio-out", metavar="DEV", help="speaker: sound device id or name")
     ap.add_argument("--max-volume", type=int, default=70, metavar="PCT",
                     help="sound: speaker limit, 10..100 %% (default 70)")
+    ap.add_argument("--no-pair", action="store_true",
+                    help="wireless: do not use or offer the pairing (always the code)")
+    ap.add_argument("--forget-pairing", action="store_true",
+                    help="forget every paired device and this PC's pairing key, then exit")
+    ap.add_argument("--pairs", action="store_true", help="list the paired devices and exit")
     ap.add_argument("--timeout", type=float, default=10.0, help="response timeout, seconds")
     ap.add_argument("--quiet", action="store_true", help="do not print device log lines")
     sub = ap.add_subparsers(dest="cmd")
@@ -1173,6 +1198,23 @@ def main(argv=None):
         if a == "--ble" and argv[i + 1] in sub.choices:
             argv[i] = "--ble="
     args = ap.parse_args(argv)
+    if args.forget_pairing or args.pairs:
+        from pairing import default_store
+        st = default_store()
+        if st is None:
+            print("pairing is turned off (COLDPUNK_PAIRING=off)", file=sys.stderr)
+            return 0
+        if args.pairs:
+            devs = st.devices()
+            for r in devs:
+                print("%-5s %-28s ID %-10s key %s..." % (r.get("kind"), r.get("name") or "-",
+                                                         r.get("device_id") or "-", r["dev_pub"][:16]))
+            if not devs:
+                print("no paired devices (%s)" % st.path)
+            return 0
+        print("pairing forgotten (%s)" % st.path if st.forget_all() else "nothing to forget")
+        print("remove this PC on the device too: Settings -> Paired PCs", file=sys.stderr)
+        return 0
     if args.audio_list:
         try:
             from audio_transport import list_sound_devices
@@ -1210,12 +1252,16 @@ def main(argv=None):
     if ble:
         extra = dict(on_code=on_code,
                      on_status=None if args.quiet else (lambda s: print("  " + s, file=sys.stderr)))
+        if args.no_pair:
+            extra["pairing"] = None
     if args.audio:
         def dev(v):
             return int(v) if v is not None and v.isdigit() else v
         extra = dict(input=dev(args.audio_in), output=dev(args.audio_out),
                      max_volume_pct=max(10, min(100, args.max_volume)), on_code=on_code,
                      on_status=None if args.quiet else (lambda s: print("  " + s, file=sys.stderr)))
+        if args.no_pair:
+            extra["pairing"] = None
         print("sound: listening for the device; 'Обмен звуком' must be open on it", file=sys.stderr)
     try:
         t = open_transport(kind, port, args.timeout, **extra)

@@ -33,9 +33,12 @@ def split_stream(data, mtu, seq0=0):
     return out
 
 HS_VERSION = 2               # 0.3.40: device-checked code (PAKE); 1 = old SAS handshake
-def info_value(name, busy=False, hs=HS_VERSION):
+INFO_BUSY, INFO_PAIR = 0x01, 0x02    # INFO byte 5 (INFO_PAIR: 0.3.41, takes paired HELLOs)
+def info_value(name, busy=False, hs=HS_VERSION, pair=None):
+    if pair is None: pair = hs >= 2
     n = name.encode()
-    return b"CPB1" + bytes([hs, 1 if busy else 0, 3]) + struct.pack("<HH", W0, 247) + bytes([len(n)]) + n
+    return (b"CPB1" + bytes([hs, (INFO_BUSY if busy else 0) | (INFO_PAIR if pair else 0), 3]) +
+            struct.pack("<HH", W0, 247) + bytes([len(n)]) + n)
 
 # ----------------------------------------------------------------- protocol 3 message
 P3_MAGIC = bytes([0x4D, 0x57, 0x50, 0x4B, 0xC7, 0x3A, 0x5E, 0x91])
@@ -78,6 +81,47 @@ def transcript2(hello_b, hello_r_b):
     h.update(struct.pack("<I", len(r))); h.update(r)
     return h.digest()
 def ci2(dev_name): return b"cpb2 " + dev_name.encode()
+
+# ----------------------------------------------------------------- pairing (0.3.41, §8.8)
+# Paired HELLO: 2 | 1 | link_id | nonce_pc[16] | E_pc[32] | pc_id[8] | m | prog
+# HELLO_R:      2 | 1 | E_dev[32] | nonce_dev[16] | tag_dev[16] | 3 | nn | name
+# ISK from pair.py (both static keys + ephemerals), th label "ColdPunk-ble-v2p",
+# the same key / confirm labels as the code handshake.
+HF_PAIRED = 0x01
+E_PAIR = 10
+IN_CONFIRMED, IN_LINK, IN_CLOSE, IN_PAIR_OFFER, IN_PAIRED = 1, 2, 3, 4, 5
+FEAT_PAIR, FEAT_PAIRED = 0x01, 0x02
+def hello_p_body(link_id, nonce_pc, e_pc_pub, pc_id8, prog):
+    p = prog.encode()
+    return (bytes([2, HF_PAIRED]) + struct.pack("<I", link_id) + nonce_pc + e_pc_pub + pc_id8 +
+            bytes([len(p)]) + p)
+def hello_p_parse(b):
+    if len(b) < 63 or b[0] != 2 or b[1] != HF_PAIRED or len(b) != 63 + b[62]: raise ValueError("HELLO paired")
+    return struct.unpack("<I", b[2:6])[0], bytes(b[6:22]), bytes(b[22:54]), bytes(b[54:62]), b[63:].decode()
+def hello_p_r_body(e_dev_pub, nonce_dev, tag_dev, dev_name):
+    n = dev_name.encode()
+    return bytes([2, HF_PAIRED]) + e_dev_pub + nonce_dev + tag_dev + bytes([3, len(n)]) + n
+def hello_p_r_parse(b):
+    if len(b) < 68 or b[0] != 2 or b[1] != HF_PAIRED or len(b) != 68 + b[67]: raise ValueError("HELLO_R paired")
+    return bytes(b[2:34]), bytes(b[34:50]), bytes(b[50:66]), b[66], b[68:].decode()
+def transcript2p(hello_b, hello_r_b):
+    """th = SHA-256("ColdPunk-ble-v2p" | u32 len | HELLO | u32 len | HELLO_R without tag_dev)."""
+    r = bytes(hello_r_b[:50]) + bytes(hello_r_b[66:])
+    h = hashlib.sha256(b"ColdPunk-ble-v2p")
+    h.update(struct.pack("<I", len(hello_b))); h.update(hello_b)
+    h.update(struct.pack("<I", len(r))); h.update(r)
+    return h.digest()
+def pair_offer_inner(s_pc_pub, pc_name):
+    n = pc_name.encode("ascii", "replace")[:32]
+    return bytes([IN_PAIR_OFFER]) + s_pc_pub + bytes([len(n)]) + n
+def pair_offer_parse(inner):
+    if len(inner) < 34 or inner[0] != IN_PAIR_OFFER or inner[33] > 32 or len(inner) != 34 + inner[33]:
+        raise ValueError("PAIR_OFFER")
+    return bytes(inner[1:33]), inner[34:].decode("ascii", "replace")
+def paired_inner(s_dev_pub): return bytes([IN_PAIRED]) + s_dev_pub
+def paired_parse(inner):
+    if len(inner) != 33 or inner[0] != IN_PAIRED: raise ValueError("PAIRED")
+    return bytes(inner[1:])
 def session_keys2(isk, th):
     """-> k_pd, k_dp, tag_dev (in HELLO_R), tag_pc (CONFIRM body)."""
     prk = hkdf_extract(th, isk)
@@ -125,8 +169,13 @@ def open_sealed(key, link_id, want_ctr, body):
     nonce, aad = _nonce_aad(link_id, ctr)
     return ChaCha20Poly1305(key).decrypt(nonce, body[8:], aad)
 
-def confirmed_inner(dev_id):
-    i = dev_id.encode(); return bytes([0x01, len(i)]) + i
+def confirmed_inner(dev_id, features=None):
+    """features (0.3.41): byte after the ID, FEAT_PAIR | FEAT_PAIRED; None = 0.3.40 form."""
+    i = dev_id.encode(); return bytes([0x01, len(i)]) + i + (b"" if features is None else bytes([features]))
+def confirmed_features(inner):
+    """The features byte after the ID; 0 for firmware before 0.3.41 (no byte)."""
+    k = 2 + inner[1]
+    return inner[k] if len(inner) > k else 0
 def confirmed_id(inner):
     if inner[0] != 0x01 or len(inner) < 2 or len(inner) < 2 + inner[1] or inner[1] > 16: raise ValueError("CONFIRMED")
     return inner[2:2 + inner[1]].decode("ascii")

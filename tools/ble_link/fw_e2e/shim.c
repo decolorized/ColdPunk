@@ -39,3 +39,27 @@ int  shim_confirmed(void) { cpb1_status_t st; cpb1_dev_status(d, &st); return st
 int  shim_state(void) { cpb1_status_t st; cpb1_dev_status(d, &st); return st.state; }
 int  shim_drop(void) { return cpb1_dev_drop_wanted(d); }
 void shim_tick(unsigned ms) { cpb1_dev_tick(d, ms); }
+
+// ---- pairing (0.3.41): the device's table survives shim_open (like the store)
+#include "crypto/pair.h"
+static mw_pair_table_t s_pt;
+static void det_rnd(void* out, size_t n) { for (size_t i = 0; i < n; ++i) ((unsigned char*)out)[i] = (unsigned char)(0x41 + i); }
+void shim_pairs_on(void) { cpb1_dev_set_pairs(d, &s_pt); }
+void shim_pairs_clear(void) { memset(&s_pt, 0, sizeof s_pt); if (d) cpb1_dev_set_pairs(d, &s_pt); }
+// The offer on the screen: 1 + pub / name, else 0.
+int  shim_offer(uint8_t pub[32], char name[40]) {
+    cpb1_status_t st; cpb1_dev_status(d, &st);
+    if (!st.pair_offer) return 0;
+    memcpy(pub, st.pair_offer_pub, 32); memcpy(name, st.pair_offer_name, sizeof st.pair_offer_name); return 1;
+}
+// The user ticks "Запомнить этот ПК".
+int  shim_accept(void) {
+    cpb1_status_t st; cpb1_dev_status(d, &st);
+    if (!st.pair_offer) return -1;
+    if (!s_pt.have_key) mw_pair_new_dev_key(&s_pt, det_rnd);
+    if (!mw_pair_add(&s_pt, st.pair_offer_pub, (const uint8_t*)st.pair_offer_name, strlen(st.pair_offer_name))) return -2;
+    cpb1_dev_set_pairs(d, &s_pt);
+    return cpb1_dev_pair_accept(d, s_pt.dev_pub) ? 0 : -3;
+}
+int  shim_paired(char name[40]) { cpb1_status_t st; cpb1_dev_status(d, &st); memcpy(name, st.pair_name, sizeof st.pair_name); return st.paired; }
+void shim_dev_pub(uint8_t out[32]) { memcpy(out, s_pt.dev_pub, 32); }

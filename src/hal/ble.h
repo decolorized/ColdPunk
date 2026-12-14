@@ -78,6 +78,11 @@ uint32_t mw_ble_idle_ms(void);
 // Internal RAM now (free, largest block) and what mw_ble_start() needs, bytes;
 // shown with "not enough memory". Zeros when BLE is not built.
 void     mw_ble_mem(uint32_t* free_b, uint32_t* largest_b, uint32_t* need_b);
+// 0.3.41 pairing (ble_link.md §8.8): the paired PCs for the endpoint (UI task,
+// after mw_ble_start and after every change of the store), and "Запомнить
+// этот ПК" ticked: PAIRED(dev_pub) to the PC of the current session.
+void     mw_ble_set_pairs(const mw_pair_table_t* t);
+bool     mw_ble_pair_accept(const uint8_t dev_pub[32]);
 
 #ifdef __cplusplus
 }

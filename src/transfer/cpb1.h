@@ -30,6 +30,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "../crypto/pair.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -80,6 +82,23 @@ extern const uint8_t cpb1_uuid_info[16];
 #define CPB1_E_FORMAT   7
 #define CPB1_E_NAME     8
 #define CPB1_E_CODE     9            // v2: the PC's confirmation does not match the code
+#define CPB1_E_PAIR     10           // 0.3.41: paired HELLO of a PC this device does not
+                                     // know, or its proof is wrong (§8.8)
+
+// HELLO / HELLO_R flags (byte 1), 0.3.41
+#define CPB1_HF_PAIRED  0x01         // paired handshake: static keys instead of the code
+// INFO flags (byte 5)
+#define CPB1_INFO_BUSY  0x01
+#define CPB1_INFO_PAIR  0x02         // 0.3.41: the device can pair / take paired HELLOs
+// SEALED inner types
+#define CPB1_IN_CONFIRMED  0x01
+#define CPB1_IN_LINK       0x02
+#define CPB1_IN_CLOSE      0x03
+#define CPB1_IN_PAIR_OFFER 0x04      // PC -> device: S_pc | n | PC name (code sessions only)
+#define CPB1_IN_PAIRED     0x05      // device -> PC: S_dev (the user ticked "Запомнить")
+// CONFIRMED features byte (after the ID), 0.3.41
+#define CPB1_FEAT_PAIR     0x01      // the device takes PAIR_OFFER
+#define CPB1_FEAT_PAIRED   0x02      // this session was opened with the pairing keys
 
 // ---------------------------------------------------------------- helpers
 // "ColdPunk XXXX-XXXX" / "ColdPunk XXXX" / "ColdPunk ?XXXX" (§4.2).
@@ -88,7 +107,7 @@ bool   cpb1_name_valid(const char* name);
 // service UUID), §4.3. Return the length, 0 when the name does not fit.
 size_t cpb1_adv_data(const char* name, uint8_t out[31]);
 size_t cpb1_scan_rsp(uint8_t out[31]);
-// Value of the INFO characteristic (§5.3).
+// Value of the INFO characteristic (§5.3); flags: busy, and pairing (0.3.41).
 size_t cpb1_info_value(const char* name, bool busy, uint8_t* out, size_t cap);
 // The program name of HELLO (§8.2): valid UTF-8, none of the forbidden
 // control / invisible code points. `shown` (may be NULL) gets the name for
@@ -126,6 +145,13 @@ typedef struct {
     bool     rx_prog;  uint32_t rx_done, rx_total;    // §7.2, bytes
     bool     tx_prog;  uint32_t tx_done, tx_total;
     uint32_t last_rx_ms;         // last whole record from the PC
+    // 0.3.41 pairing (§8.8)
+    bool     paired;             // this session: a paired PC, no code
+    char     pair_name[MW_PAIR_NAME_MAX + 1];   // its name as stored
+    bool     pair_offer;         // a code session whose PC offers to be remembered
+    uint8_t  pair_offer_pub[32];
+    char     pair_offer_name[MW_PAIR_NAME_MAX + 1];
+    bool     pair_sent;          // PAIRED went out in this session
 } cpb1_status_t;
 
 typedef struct cpb1_dev cpb1_dev_t;
@@ -155,6 +181,12 @@ void        cpb1_dev_tick(cpb1_dev_t* d, uint32_t now_ms);
 // confirmed, ABORT(reason) before, then drop.
 void        cpb1_dev_close(cpb1_dev_t* d, uint8_t reason);
 void        cpb1_dev_status(const cpb1_dev_t* d, cpb1_status_t* st);
+// 0.3.41 pairing (§8.8). The table of paired PCs (a copy is kept; NULL or
+// no key: paired HELLOs get ABORT 10, but PAIR_OFFER is still taken).
+void        cpb1_dev_set_pairs(cpb1_dev_t* d, const mw_pair_table_t* t);
+// The user ticked "Запомнить этот ПК" and the store took the offered key:
+// SEALED{PAIRED(dev_pub)} to the PC. false when there is no pending offer.
+bool        cpb1_dev_pair_accept(cpb1_dev_t* d, const uint8_t dev_pub[32]);
 
 #ifdef __cplusplus
 }

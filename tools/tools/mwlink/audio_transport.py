@@ -17,6 +17,14 @@ with handshake v1: the device shows the code after the key exchange, the user ty
 "Совпадает" on the device (a wrong code 3 times or "cancel": ABORT 2, or a
 sealed CLOSE if the device had already confirmed).
 
+Pairing (0.3.41, optional, §10.8): after a session with the code this side
+offers the device to remember this PC (pairing.py keeps the keys); when the
+user ticks "Запомнить этот ПК" on the device, the next calls need no code:
+after the v1 probe the PC sends a paired HELLO, both sides prove their static
+keys. A device that forgot this PC answers ABORT 10 and keeps listening, so
+the code follows in the same call; a device that does not prove the key kept
+for it is refused (no fallback).
+
 From then on every protocol-3 message (PING, INFO, PUT, GET, REQ, LOG ...)
 travels sealed (ChaCha20-Poly1305) inside CPA1 bursts, so Wallet / Exchange
 of mwlink.py work as over USB, only slower.
@@ -49,7 +57,7 @@ if _REF not in sys.path:
 from cpa1_ref import FS, CHIRP_UP_LEN, record          # noqa: E402
 from cpa1_rx import find_bursts, receive               # noqa: E402
 from cpa1_proto import (Endpoint, Session, max_level_dbfs,  # noqa: E402
-                        IN_CLOSE, REC_ABORT, MAX_VOL_DEFAULT_PCT)
+                        IN_CLOSE, REC_ABORT, MAX_VOL_DEFAULT_PCT, FEAT_PAIR)
 
 REPLY_WAIT_S = 2.0      # §7.3 T_REPLY 1.5 s + sound card latency
 MAX_BURST_S = 11.0      # 8 s of data + header, chirps, ctrl
@@ -60,7 +68,10 @@ CLOSE_TURNS = 4         # turns spent delivering our ABORT / CLOSE before giving
 ABORT_NAMES = {1: "commitment mismatch", 2: "the user said the code does not match",
                3: "protocol version", 4: "the screen was closed on the device",
                5: "timeout", 6: "crypto / counter error", 7: "bad record or order",
-               9: "wrong code"}
+               9: "wrong code", 10: "pairing not accepted"}
+PAIR_FAIL = ("the device did NOT prove the pairing key kept for it: this is not the paired device "
+             "(or it was reset). If you reset the device, forget the pairing on this PC "
+             "(mwlink --forget-pairing) and connect with the code")
 WRONG_3 = "the code was typed wrong %d times - this may be a different device" % CODE_TRIES
 
 
@@ -155,11 +166,14 @@ class AudioTransport:
     on_status(text)  short state lines (volume, profile, progress), optional
     max_volume_pct   upper limit of the PC speaker (§8.3), default 70 %
     io               SoundDeviceIO or a test stand-in (tests: SimAudioIO)
+    pairing          pairing.PairStore or None (0.3.41): a paired device needs no code;
+                     after a code session the device is offered to remember this PC
     """
     name = "audio"
 
     def __init__(self, timeout=120.0, ask_code=None, on_code=None, on_status=None,
-                 max_volume_pct=None, io=None, input=None, output=None, handshake_s=HANDSHAKE_S):
+                 max_volume_pct=None, io=None, input=None, output=None, handshake_s=HANDSHAKE_S,
+                 pairing=None):
         LinkError, _, _ = _link_errors()
         self.timeout = max(float(timeout), 120.0)   # a PUT of 20 KB takes 15..60 s
         self.port = "audio"
@@ -173,6 +187,10 @@ class AudioTransport:
         self._thread = None
         self.hs = 2
         self.turns = 0
+        self.pairing = pairing
+        self.paired = False          # this session: no code, the pairing keys
+        self._offered = False
+        self._pair_saved = False
         try:
             self._open(handshake_s)
         except LinkError:
@@ -193,6 +211,9 @@ class AudioTransport:
             raise LinkError("sound link: %s" % out)
         self.hs = 2
         level = self.ep.level                    # the device heard us at this level
+        if self._paired_first(handshake_s, level):
+            return
+        level = self.ep.level
         wrong = 0
         while True:
             code = self._ask6(wrong)
@@ -204,6 +225,7 @@ class AudioTransport:
                                 handshake_s)
             if out == "ok":
                 self._notify_code("ok", CODE_TRIES - wrong)
+                self._offer()
                 return
             if out == "wrong":
                 wrong += 1
@@ -213,6 +235,63 @@ class AudioTransport:
                 level = self.ep.level
                 continue
             raise LinkError("sound link: %s" % out)
+
+    def _paired_first(self, handshake_s, level):
+        """0.3.41: a paired device without the code. True = connected."""
+        LinkError, _, _ = _link_errors()
+        if not self.pairing:
+            return False
+        try:
+            cands = self.pairing.candidates("audio")
+            key = self.pairing.key(create=False) if cands else None
+        except Exception:
+            cands, key = [], None
+        if not cands or not key:
+            return False
+        self._status("sound: checking the pairing with the device...")
+        sess = Session("pc", self._new_link(level), name=b"mwlink",
+                       pair=dict(priv=key[0], pub=key[1], devs=cands))
+        out = self._attempt(sess, handshake_s)
+        if out == "ok":
+            self.paired = True
+            self._status("sound: connected to the paired device (no code)")
+            return True
+        if out == "unpaired":
+            self._status("sound: the device does not know this PC any more; type the code")
+            return False
+        if out == "pairfail":
+            raise LinkError("sound link: " + PAIR_FAIL)
+        raise LinkError("sound link: %s" % out)
+
+    def _offer(self):
+        """After a code session with a device that pairs: "remember this PC"."""
+        s = self.ep.session
+        if not self.pairing or not (s.features & FEAT_PAIR):
+            return
+        try:
+            from pairing import pc_name
+            key = self.pairing.key()
+            name = pc_name()
+        except Exception as e:
+            self._status("sound: pairing store not usable (%s)" % e)
+            return
+        with self._cv:
+            if s.state == "confirmed":
+                s.offer_pair(key[1], name)
+                self.ep._flush_session()
+                self._offered = True
+                self._cv.notify_all()
+
+    def _take_paired(self, s):
+        """Called under _cv after each turn: the user ticked the box on the device."""
+        if not self._offered or self._pair_saved or not s.paired_reply:
+            return
+        self._pair_saved = True
+        try:
+            self.pairing.remember("audio", s.paired_reply)
+            self._status("sound: the device remembered this PC - next time no code")
+        except Exception as e:
+            self._status("sound: could not save the pairing: %s" % e)
 
     def _new_link(self, level=None):
         self.ep = Endpoint("pc")
@@ -274,6 +353,13 @@ class AudioTransport:
                     why = self._code
                     self._end_handshake()
                     return why
+                if st in ("aborted", "closed") and session.paired_try:
+                    if session.pair_fail:
+                        self._finish_attempt()     # the ABORT 10 goes out first
+                        return "pairfail"
+                    if session.abort_reason in (3, 10) and st == "aborted":
+                        self._finish_attempt()
+                        return "unpaired"          # 0.3.40 / forgotten: the code follows
                 if st in ("aborted", "closed") and session.hs == 2:
                     r = session.abort_reason
                     if session.wrong_code or r == 9:
@@ -380,7 +466,8 @@ class AudioTransport:
 
     # ---- mwlink transport interface
     def describe(self):
-        return self.io.describe() if hasattr(self.io, "describe") else "sound"
+        d = self.io.describe() if hasattr(self.io, "describe") else "sound"
+        return d + (" (paired, no code)" if self.paired else "")
 
     def send(self, msg):
         _, _, LinkDisconnected = _link_errors()
@@ -470,7 +557,7 @@ class AudioTransport:
                         return
                 st = self.ep.session.state
                 s = self.ep.session
-                if st == "aborted" and s.wrong_code and self.ep.tx.has_data() and \
+                if st == "aborted" and (s.wrong_code or s.pair_fail) and self.ep.tx.has_data() and \
                         self._close_turns < CLOSE_TURNS:
                     self._close_turns += 1      # v2: carry ABORT 9 so the device shows a new code
                     continue
@@ -503,6 +590,7 @@ class AudioTransport:
             s = ep.session
             if s.sas and self._code is None and s.state in ("wait_confirm", "confirmed"):
                 self._start_code_entry()
+            self._take_paired(s)
             if s.links_in:
                 self._inq.extend(s.links_in)
                 self._awaiting = max(0, self._awaiting - sum(

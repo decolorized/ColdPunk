@@ -53,6 +53,7 @@
 #include "../wallet/fw_update.h"
 #include "../wallet/dev_backup.h"
 #include "../wallet/efuse_counter.h"
+#include "../wallet/pairs.h"
 #include "../wallet/session.h"
 #include "../crypto/random.h"
 #include "../crypto/memzero.h"
@@ -79,7 +80,8 @@ enum {
     SET_EFC,                                           // 0.3.28
     SET_AUDIO_VOL,                                     // 0.3.38
     SET_BLE_PWR,                                       // 0.3.39
-    SET_BLE_NAME                                       // 0.3.39
+    SET_BLE_NAME,                                      // 0.3.39
+    SET_PAIRS                                          // 0.3.41
 };
 
 // 0.3.20: the logos of the progress page, in the order Settings lists them.
@@ -306,6 +308,9 @@ static void settings_build(void* arg) {
         add(LV_SYMBOL_BLUETOOTH, TX(XSTR_BLE_NAME),
             mw_ble_no_id(c->s.ble_opts) ? TX(XSTR_BLE_NAME_NOID) : TX(XSTR_BLE_NAME_ID), SET_BLE_NAME);
     }
+    // 0.3.41: PCs remembered by the wireless links (no code for them).
+    if (mw_ble_available() || (mw_hal_caps()->has_audio && mw_audio_available()))
+        add(LV_SYMBOL_LIST, TX(XSTR_PAIRS_TITLE), NULL, SET_PAIRS);
 
     add(LV_SYMBOL_LIST,     TX(XSTR_DEBUG_LOG),
         c->s.debug_log ? TX(XSTR_ON) : TX(XSTR_OFF), SET_DEBUG);
@@ -1224,6 +1229,61 @@ static bool delete_user(void) {
     mw_memzero(pw, sizeof(pw));
     mw_session_wipe_input();
     return gone;
+}
+
+// 0.3.41: the paired PCs (wallet/pairs.c). A row removes one PC after a
+// question; "Remove all" also drops the device's pairing key (the file goes).
+static void pairs_page(void) {
+    mw_pair_table_t* t = (mw_pair_table_t*)calloc(1, sizeof *t);
+    if (!t) return;
+    int focus = 0;
+    for (;;) {
+        if (mw_pairs_load(t) != MW_OK) {
+            mw_ui_message(TX(XSTR_PAIRS_TITLE), TX(XSTR_PAIRS_LOAD_ERR));
+            break;
+        }
+        if (t->n <= 0) {
+            mw_ui_message(TX(XSTR_PAIRS_TITLE), TX(XSTR_PAIRS_NONE));
+            break;
+        }
+        char labels[MW_PAIR_MAX][MW_PAIR_NAME_MAX + 24];
+        const char* items[MW_PAIR_MAX + 1];
+        int n = 0;
+        for (int i = 0; i < t->n && i < MW_PAIR_MAX; i++) {
+            const uint8_t* id = t->pc[i].pc_id;
+            snprintf(labels[i], sizeof labels[i], "%s  %02x%02x%02x%02x",
+                     t->pc[i].name[0] ? t->pc[i].name : "?", id[0], id[1], id[2], id[3]);
+            items[n++] = labels[i];
+        }
+        items[n++] = TX(XSTR_PAIRS_DEL_ALL);
+        const int i = mw_ui_choose(TX(XSTR_PAIRS_TITLE), items, n, focus < n ? focus : 0);
+        if (i < 0) break;
+        focus = i;
+        char q[256];
+        if (i == n - 1) {
+            snprintf(q, sizeof q, TX(XSTR_PAIRS_DEL_ALL_Q), t->n);
+            if (!mw_ui_confirm(TX(XSTR_PAIRS_TITLE), q, TX(XSTR_YES), TX(XSTR_NO))) continue;
+            t->n = 0;
+        } else {
+            char hex[20];
+            const uint8_t* id = t->pc[i].pc_id;
+            snprintf(hex, sizeof hex, "%02x%02x%02x%02x%02x%02x%02x%02x",
+                     id[0], id[1], id[2], id[3], id[4], id[5], id[6], id[7]);
+            snprintf(q, sizeof q, TX(XSTR_PAIRS_DEL_Q), t->pc[i].name[0] ? t->pc[i].name : "?", hex);
+            if (!mw_ui_confirm(TX(XSTR_PAIRS_TITLE), q, TX(XSTR_YES), TX(XSTR_NO))) continue;
+            uint8_t idc[MW_PAIR_ID_LEN];
+            memcpy(idc, id, sizeof idc);
+            mw_pair_remove(t, idc);
+        }
+        if (mw_pairs_save(t) != MW_OK) {
+            mw_ui_message(TX(XSTR_PAIRS_TITLE), TX(XSTR_PAIR_SAVE_ERR));
+            break;
+        }
+        MW_LOGI("settings", "paired PCs: %d left", t->n);
+        focus = 0;
+    }
+    mw_memzero(t, sizeof *t);
+    free(t);
 }
 
 // Balance tracking of this account (v0.3): off erases what was gathered.
@@ -2428,6 +2488,10 @@ void mw_screen_settings_run(void) {
             }
             break;
         }
+
+        case SET_PAIRS:
+            pairs_page();
+            break;
 
         case SET_BLE_NAME: {
             const char* items[2] = { TX(XSTR_BLE_NAME_ID), TX(XSTR_BLE_NAME_NOID) };

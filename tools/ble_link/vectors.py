@@ -17,7 +17,7 @@ assert confirmed_id(open_sealed(kdp,link,0,conf[5:]))=="1A2B-3C4D"
 ping=p3_message(1,0x2A,b"hi"); s1=seal(kpd,link,0,b"\x02"+ping); print("PING",H(ping)); print("SEALED_PING",H(s1))
 req=p3_message(7,3); s2=seal(kpd,link,1,b"\x02"+req); print("REQ3",H(req)); print("SEALED_REQ3",H(s2))
 cl=seal(kdp,link,1,b"\x03\x04"); print("CLOSE_dev_ctr1",H(cl))
-print("INFO",H(info_value(dev)))
+print("INFO",H(info_value(dev, hs=1)))
 fr=split_stream(record(1,hb),23); print("frames_mtu23",[H(f) for f in fr])
 print("frame_data_mtu247", H(split_stream(record(1,hb),247)[0]))
 print("CREDIT",H(frame_credit(53,32768))); print("CLOSE",H(frame_close(2)))

@@ -986,6 +986,19 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_BLE_NAME_NOID] = "без ID",
     [XSTR_BLE_KB] = "%u,%u КБ",
     [XSTR_BLE_KB_INT] = "%u КБ",
+    [XSTR_PAIR_REMEMBER] = "[  ] Запомнить этот ПК",
+    [XSTR_PAIR_REMEMBERED] = "[x] ПК запомнен",
+    [XSTR_PAIR_FULL] = "Привязано уже %d ПК, больше нельзя.\nУдалите ненужный: Настройки ->\nСистема -> Привязанные ПК.",
+    [XSTR_PAIR_SAVE_ERR] = "Не удалось сохранить привязку.\nПодключение работает как обычно\n(с кодом).",
+    [XSTR_PAIR_PEER] = "%s (привязан, без кода)",
+    [XSTR_PAIR_BAD] = "ПК назвался привязанным, но не\nдоказал это. Соединение разорвано.\nЕсли это ваш ПК, удалите привязку\nи подключитесь с кодом.",
+    [XSTR_PAIR_OFFER] = "Программа \"%s\" предлагает\nзапомнить этот ПК: дальше\nподключение без кода.",
+    [XSTR_PAIRS_TITLE] = "Привязанные ПК",
+    [XSTR_PAIRS_NONE] = "Привязанных ПК нет.\nПривязка: галочка \"Запомнить этот ПК\"\nпосле подключения с кодом.",
+    [XSTR_PAIRS_DEL_Q] = "Удалить привязку ПК \"%s\" (%s)?\nДальше он будет подключаться\nтолько с кодом.",
+    [XSTR_PAIRS_DEL_ALL] = "Удалить все",
+    [XSTR_PAIRS_DEL_ALL_Q] = "Удалить все привязки (%d)?\nКлюч привязки устройства тоже\nбудет удалён.",
+    [XSTR_PAIRS_LOAD_ERR] = "Не удалось прочитать список\nпривязанных ПК.",
 };
 
 static const char* const X_EN[XSTR_COUNT] = {
@@ -1806,6 +1819,19 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_BLE_NAME_NOID] = "without ID",
     [XSTR_BLE_KB] = "%u.%u KB",
     [XSTR_BLE_KB_INT] = "%u KB",
+    [XSTR_PAIR_REMEMBER] = "[  ] Remember this PC",
+    [XSTR_PAIR_REMEMBERED] = "[x] PC remembered",
+    [XSTR_PAIR_FULL] = "%d PCs are paired already, no more.\nRemove one: Settings -> System ->\nPaired PCs.",
+    [XSTR_PAIR_SAVE_ERR] = "Could not save the pairing.\nThe link works as usual\n(with the code).",
+    [XSTR_PAIR_PEER] = "%s (paired, no code)",
+    [XSTR_PAIR_BAD] = "The PC claimed to be paired but\ndid not prove it. Link dropped.\nIf it is your PC, remove the\npairing and connect with the code.",
+    [XSTR_PAIR_OFFER] = "The program \"%s\" offers to\nremember this PC: later links\nneed no code.",
+    [XSTR_PAIRS_TITLE] = "Paired PCs",
+    [XSTR_PAIRS_NONE] = "No paired PCs.\nTo pair, tick \"Remember this PC\"\nafter a link with the code.",
+    [XSTR_PAIRS_DEL_Q] = "Remove the pairing of \"%s\" (%s)?\nIt will need the code again.",
+    [XSTR_PAIRS_DEL_ALL] = "Remove all",
+    [XSTR_PAIRS_DEL_ALL_Q] = "Remove all pairings (%d)?\nThe device pairing key goes too.",
+    [XSTR_PAIRS_LOAD_ERR] = "Could not read the list of\npaired PCs.",
 };
 
 /* ------------------------------------------------------------------ */

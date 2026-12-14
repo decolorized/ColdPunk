@@ -27,6 +27,9 @@ sys.path.insert(0, os.path.join(HERE, "tests"))
 import mwlink                      # noqa: E402
 import audio_transport             # noqa: E402
 from simaudio import SimAudioIO    # noqa: E402
+import pairing                     # noqa: E402
+
+os.environ["COLDPUNK_PAIRING"] = "off"   # the tests never touch the real pairing file
 
 FAILS = []
 
@@ -220,6 +223,60 @@ def test_cli():
     check(mwlink.REQ_NAMES["pubkeys"] == 3, "request pubkeys")
 
 
+def test_pairing():
+    print("pairing (0.3.41): offer, tick, then no code; forgotten on the device; fake device")
+    tmp = tempfile.mkdtemp(prefix="mwapair-")
+    try:
+        store = pairing.PairStore(os.path.join(tmp, "pairing.json"))
+        io = SimAudioIO(chan="near", pair=True, tick=True)
+        asked, status = [], []
+        tr = mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("right",), asked),
+                                   on_status=status.append, pairing=store)
+        check(len(asked) == 1 and not tr.paired, "first call: the code")
+        w = mwlink.Wallet(tr)
+        check(w.info()["wallet"] == "borya", "INFO after the offer")
+        for _ in range(40):                  # idle polls bring PAIRED
+            if store.devices("audio"):
+                break
+            w.pump(0.2)
+        w.close()
+        check(len(io.offers) == 1 and io.offers[0][0] == store.key()[1], "offer with this PC's key")
+        recs = store.devices("audio")
+        check(len(recs) == 1 and bytes.fromhex(recs[0]["dev_pub"]) ==
+              pairing.pair.pub(io.dev.pairs["dev_priv"]), "PAIRED kept %r" % recs)
+        check(any("remembered" in x for x in status), "status says remembered")
+        # 2: next call, no code
+        asked2 = []
+        tr = mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("right",), asked2),
+                                   pairing=store)
+        check(asked2 == [] and tr.paired and tr.ep.session.paired, "paired: no code asked")
+        check("paired" in tr.describe(), tr.describe())
+        w = mwlink.Wallet(tr)
+        check(w.info()["wallet"] == "borya", "INFO in a paired session")
+        w.close()
+        check(len(io.offers) == 1, "no offer in a paired session")
+        # 3: the device forgot this PC: ABORT 10, the code in the same call
+        io.dev.pairs["pcs"].clear()
+        io.tick = False
+        asked3 = []
+        tr = mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("right",), asked3),
+                                   pairing=store)
+        check(len(asked3) == 1 and not tr.paired and io.dev.fails == 0, "forgotten: code, no try spent")
+        tr.close()
+        # 4: a device with another key: refused, no code asked
+        io.dev.pairs["pcs"][pairing.pair.pc_id(store.key()[1])] = (store.key()[1], "x")
+        io.dev.pairs["dev_priv"] = os.urandom(32)
+        asked4 = []
+        try:
+            mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("right",), asked4),
+                                  pairing=store)
+            check(False, "fake device must be refused")
+        except mwlink.LinkError as e:
+            check("NOT prove" in str(e) and asked4 == [], "fake device: %s" % e)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_cli()
     test_max_volume()
@@ -229,6 +286,7 @@ def main():
     test_code_refusals_v2()
     test_code_refusals()
     test_session_and_exchange()
+    test_pairing()
     print("%d failures" % len(FAILS))
     return 1 if FAILS else 0
 

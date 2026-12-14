@@ -290,7 +290,10 @@ void handle_item(const uint8_t* it, size_t n, uint32_t now) {
         if (g_b.connected) {
             cpb1_status_t st;
             cpb1_dev_status(g_b.dev, &st);
-            const bool fail = !st.confirmed && !g_b.user_drop;
+            // a paired HELLO of an unknown PC (ABORT 10) guesses nothing; a
+            // failed pairing proof counts like a wrong code
+            const bool fail = !st.confirmed && !g_b.user_drop &&
+                              (st.end_reason != CPB1_E_PAIR || st.paired);
             cpb1_dev_disconnect(g_b.dev);
             if (st.confirmed) g_b.fails = 0;
             else if (fail) g_b.fails++;
@@ -620,6 +623,22 @@ void mw_ble_disconnect(void) {
     if (g_b.worker) xTaskNotifyGive(g_b.worker);
 }
 
+void mw_ble_set_pairs(const mw_pair_table_t* t) {
+    if (!g_b.dev || !g_b.mu) return;
+    xSemaphoreTake(g_b.mu, portMAX_DELAY);
+    cpb1_dev_set_pairs(g_b.dev, t);
+    xSemaphoreGive(g_b.mu);
+}
+
+bool mw_ble_pair_accept(const uint8_t dev_pub[32]) {
+    if (!g_b.dev || !g_b.mu) return false;
+    xSemaphoreTake(g_b.mu, portMAX_DELAY);
+    const bool ok = cpb1_dev_pair_accept(g_b.dev, dev_pub);
+    xSemaphoreGive(g_b.mu);
+    if (ok && g_b.worker) xTaskNotifyGive(g_b.worker);
+    return ok;
+}
+
 uint32_t mw_ble_idle_ms(void) {
     if (!g_b.dev || !g_b.connected) return UINT32_MAX;
     mw_ble_status_t st;
@@ -641,6 +660,8 @@ bool     mw_ble_running(void) { return false; }
 void     mw_ble_status(mw_ble_status_t* st) { memset(st, 0, sizeof *st); }
 void     mw_ble_disconnect(void) {}
 uint32_t mw_ble_idle_ms(void) { return UINT32_MAX; }
+void     mw_ble_set_pairs(const mw_pair_table_t*) {}
+bool     mw_ble_pair_accept(const uint8_t*) { return false; }
 void     mw_ble_mem(uint32_t* f, uint32_t* l, uint32_t* n) {
     if (f) *f = 0;
     if (l) *l = 0;

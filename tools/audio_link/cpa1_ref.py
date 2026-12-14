@@ -298,6 +298,42 @@ def session_keys2(isk, th):
          for n in ("key pc->dev", "key dev->pc", "ack pc->dev", "ack dev->pc")}
     return k, hkdf_expand(prk, b"cpa2 confirm dev", 16), hkdf_expand(prk, b"cpa2 confirm pc", 16)
 
+# --- pairing (0.3.41, audio_link.md §10.8): a PC the device remembered needs no code.
+# HELLO   2 | 1 | link_id u32 | nonce_pc[16] | E_pc[32] | pc_id[8] | m | name[m]
+# HELLO_R 2 | 1 | E_dev[32] | nonce_dev[16] | max_profile | 3 | tag_dev[16]
+# ISK = pair.py (both static keys + fresh ephemerals); th label "ColdPunk-audio-v2p".
+HF_PAIRED = 0x01
+E_PAIR = 10                    # ABORT: unknown PC (keeps listening) / failed proof
+IN_PAIR_OFFER, IN_PAIRED = 4, 5
+FEAT_PAIR, FEAT_PAIRED = 0x01, 0x02     # CONFIRMED byte 1 (0.3.41)
+def hello_p_body(link_id, nonce_pc, e_pc_pub, pc_id8, name):
+    return (bytes([2, HF_PAIRED]) + struct.pack("<I", link_id) + nonce_pc + e_pc_pub + pc_id8 +
+            bytes([len(name)]) + name)
+def hello_p_parse(b):
+    if len(b) < 63 or b[0] != 2 or b[1] != HF_PAIRED: raise ValueError("HELLO paired")
+    m = min(b[62], 32, len(b) - 63)
+    return struct.unpack("<I", b[2:6])[0], bytes(b[6:22]), bytes(b[22:54]), bytes(b[54:62]), bytes(b[63:63 + m])
+def hello_p_r_body(e_dev_pub, nonce_dev, max_profile, tag_dev):
+    return bytes([2, HF_PAIRED]) + e_dev_pub + nonce_dev + bytes([max_profile, 3]) + tag_dev
+def hello_p_r_parse(b):
+    if len(b) < 68 or b[0] != 2 or b[1] != HF_PAIRED: raise ValueError("HELLO_R paired")
+    return bytes(b[2:34]), bytes(b[34:50]), b[50], b[51], bytes(b[52:68])
+def transcript2p(link_id, hello_b, hello_r_b):
+    """th = SHA-256("ColdPunk-audio-v2p" | link_id u32 | HELLO | HELLO_R[0..52))."""
+    return hashlib.sha256(b"ColdPunk-audio-v2p" + struct.pack("<I", link_id) + bytes(hello_b) +
+                          bytes(hello_r_b[:52])).digest()
+def pair_offer_inner(s_pc_pub, pc_name):
+    n = pc_name.encode("ascii", "replace")[:32] if isinstance(pc_name, str) else bytes(pc_name)[:32]
+    return bytes([IN_PAIR_OFFER]) + s_pc_pub + bytes([len(n)]) + n
+def pair_offer_parse(inner):
+    if len(inner) < 34 or inner[0] != IN_PAIR_OFFER or inner[33] > 32 or len(inner) != 34 + inner[33]:
+        raise ValueError("PAIR_OFFER")
+    return bytes(inner[1:33]), inner[34:].decode("ascii", "replace")
+def paired_inner(s_dev_pub): return bytes([IN_PAIRED]) + s_dev_pub
+def confirmed_features(inner):
+    """CONFIRMED byte 1 (0.3.41); 0 for older firmware (CONFIRMED is 1 byte)."""
+    return inner[1] if len(inner) > 1 else 0
+
 def seal(key, link_id, ctr, inner):
     nonce = b"\0\0\0\0" + struct.pack("<Q", ctr)
     aad = b"CPA1" + struct.pack("<I", link_id) + b"\x10" + struct.pack("<Q", ctr)

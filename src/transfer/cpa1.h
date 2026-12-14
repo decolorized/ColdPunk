@@ -33,6 +33,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#include "../crypto/pair.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -250,6 +252,12 @@ void cpa1_receive(const int16_t* x, size_t n, size_t start,
 #define CPA1_T_CONFIRM_MS  60000u         // HELLO_R sent, waiting for the PC's CONFIRM
 #define CPA1_N_FAIL          3            // wrong codes before the device stops answering
 #define CPA1_E_CODE          9            // ABORT reason: the code typed on the PC is wrong
+#define CPA1_E_PAIR          10           // 0.3.41: paired HELLO not taken (unknown PC / bad proof)
+#define CPA1_HF_PAIRED       0x01         // HELLO / HELLO_R flags: paired handshake (§10.8)
+#define CPA1_IN_PAIR_OFFER   0x04         // SEALED inner, PC -> device: S_pc | n | name
+#define CPA1_IN_PAIRED       0x05         // SEALED inner, device -> PC: S_dev
+#define CPA1_FEAT_PAIR       0x01         // CONFIRMED byte 1: the device takes PAIR_OFFER
+#define CPA1_FEAT_PAIRED     0x02         //                   this session is a paired one
 #define CPA1_T_IDLE_MS     600000u
 #define CPA1_REC_MAX       300000u        // longest record accepted
 #define CPA1_PROGRESS_MIN  1024u
@@ -292,6 +300,13 @@ typedef struct {
     bool     rx_prog;  uint32_t rx_done, rx_total;    // §9.1, bytes
     bool     tx_prog;  uint32_t tx_done, tx_total;
     uint32_t acks_bad_tag;
+    // 0.3.41 pairing (§10.8)
+    bool     paired;          // this session: a paired PC, no code
+    char     pair_name[MW_PAIR_NAME_MAX + 1];
+    bool     pair_offer;      // code session, the PC offers to be remembered
+    uint8_t  pair_offer_pub[32];
+    char     pair_offer_name[MW_PAIR_NAME_MAX + 1];
+    bool     pair_sent;
 } cpa1_status_t;
 
 typedef struct cpa1_dev cpa1_dev_t;
@@ -315,6 +330,10 @@ size_t      cpa1_dev_build(cpa1_dev_t* d, int16_t* out, size_t cap);
 // Upper bound of the answer length in samples (for the output buffer).
 size_t      cpa1_dev_max_burst(void);
 void        cpa1_dev_status(const cpa1_dev_t* d, cpa1_status_t* st);
+// 0.3.41 pairing (§10.8): the paired PCs (copied; NULL = none, offers are
+// still taken), and "Запомнить этот ПК" ticked: SEALED{PAIRED(dev_pub)}.
+void        cpa1_dev_set_pairs(cpa1_dev_t* d, const mw_pair_table_t* t);
+bool        cpa1_dev_pair_accept(cpa1_dev_t* d, const uint8_t dev_pub[32]);
 
 #ifdef __cplusplus
 }

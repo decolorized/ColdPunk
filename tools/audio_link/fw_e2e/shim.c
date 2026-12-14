@@ -23,3 +23,18 @@ size_t dev_max(void) { return cpa1_dev_max_burst(); }
 void dev_tick(uint32_t now) { cpa1_dev_tick(D, now); }
 void dev_status(cpa1_status_t* s) { cpa1_dev_status(D, s); }
 size_t status_size(void) { return sizeof(cpa1_status_t); }
+// ---- pairing (0.3.41): the device's table survives dev_create (like the sealed store)
+#include "crypto/pair.h"
+static mw_pair_table_t PT;
+static void det_rnd(void* out, size_t n) { for (size_t i = 0; i < n; ++i) ((unsigned char*)out)[i] = (unsigned char)(0x41 + i); }
+void dev_pairs_on(void) { cpa1_dev_set_pairs(D, &PT); }
+void dev_pairs_clear(void) { memset(&PT, 0, sizeof PT); if (D) cpa1_dev_set_pairs(D, &PT); }
+int  dev_accept(void) {                       // the user ticks "Запомнить этот ПК"
+  cpa1_status_t st; cpa1_dev_status(D, &st);
+  if (!st.pair_offer || st.pair_sent) return -1;
+  if (!PT.have_key) mw_pair_new_dev_key(&PT, det_rnd);
+  if (!mw_pair_add(&PT, st.pair_offer_pub, (const uint8_t*)st.pair_offer_name, strlen(st.pair_offer_name))) return -2;
+  cpa1_dev_set_pairs(D, &PT);
+  return cpa1_dev_pair_accept(D, PT.dev_pub) ? 0 : -3;
+}
+void dev_pub(uint8_t out[32]) { memcpy(out, PT.dev_pub, 32); }

@@ -1,7 +1,7 @@
 # ColdPunk: клиент обмена по Bluetooth LE (CPB1) — спецификация программы на ПК
 
-Версия документа 2.0 (2026-12-13). Для протокола CPB1, рукопожатие версии 2
-(`ble_link.md` v2.0, прошивка 0.3.40) и версии 1 (прошивка 0.3.39). В 2.0
+Версия документа 2.1 (2026-12-14). Для протокола CPB1, рукопожатие версии 2
+(`ble_link.md` v2.1, прошивка 0.3.40; привязка без кода — 0.3.41, §7.5) и версии 1 (прошивка 0.3.39). В 2.0
 (решение владельца 2026-12-13): **код проверяет устройство** (PAKE), ПК
 спрашивает код до HELLO, кнопки «Совпадает» на устройстве больше нет (§7).
 Статус: эталонный клиент на Python (приложение A) проверен против модели
@@ -550,7 +550,45 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 
 Закрытие по кнопке «Отключить» или при выходе из программы: SEALED{CLOSE(0)},
 подождать до 300 мс, чтобы запись ушла, затем разрыв. Ключи сессии
-затереть.
+затереть. Перед закрытием открыть уже пришедшие записи: среди них может
+быть PAIRED (§7.5).
+
+### 7.5 Привязка ПК без кода (прошивка 0.3.41)
+
+Протокол — Л§8.8. Что делает программа:
+
+1. **Ключ ПК.** Один постоянный X25519 `s_pc` на программу (на все устройства),
+   создаётся при первой привязке. Хранится вместе со списком устройств в
+   файле пользователя с правами 0600 (Windows — `%APPDATA%\ColdPunk`,
+   иначе `~/.coldpunk`; рекомендация — или в защищённом хранилище ОС).
+   Запись об устройстве: `S_dev`, ID из CONFIRMED (если был), имя из эфира,
+   дата.
+2. **Предложение.** После сессии с кодом, если в CONFIRMED стоит
+   `FEAT_PAIR` и привязка не выключена в настройках (§13): сразу
+   SEALED{PAIR_OFFER: `S_pc`, имя ПК (имя компьютера, ASCII ≤ 32)}.
+   Показать: «Чтобы дальше подключаться без кода, поставьте на устройстве
+   галочку „Запомнить этот ПК“». Прошивке без `FEAT_PAIR` (0.3.40) НЕ слать.
+3. **PAIRED** (внутренний тип 0x05, `S_dev`) может прийти в любой момент
+   сессии, между ответами на запросы. Его ДОЛЖЕН принять приём SEALED
+   (не путать с ответом протокола 3), сохранить `S_dev` с ID этого
+   устройства (запись того же ID / того же ключа заменить) и сказать
+   «Устройство запомнило этот ПК — дальше без кода».
+4. **Подключение.** INFO бит 1 = 1 и есть записи для этого устройства (по ID
+   из имени; имя «без ID» — все записи) → вместо вопроса о коде
+   привязанный HELLO. HELLO_R проверить каждым сохранённым `S_dev`.
+   - Сошлось → CONFIRM, CONFIRMED с `FEAT_PAIRED` → READY, в заголовке
+     «Привязано, без кода». Код не спрашивается.
+   - ABORT(10) или ABORT(3) на HELLO → устройство этот ПК не знает (привязку
+     удалили на нём / прошивка 0.3.40): забыть запись этого ID, сказать
+     «Устройство больше не знает этот ПК — введите код» и подключиться
+     заново обычным путём (§7.1).
+   - Ни один ключ не сошёлся → ABORT(10), разрыв, ошибка `pair_fail`
+     (§8). На код **не** переходить: это может быть подделка. Пользователь
+     сам решает «Забыть привязку».
+5. **Забыть.** Кнопка/команда «Забыть привязанные устройства» удаляет файл
+   (ключ ПК и все записи); удалить одно устройство — его запись. Подсказать,
+   что на устройстве ПК удаляется в Настройки → «Привязанные ПК».
+6. Код и ключи никогда не пишутся в журнал; `pc_id` (первые байты) можно.
 
 ---
 
@@ -573,6 +611,8 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 | Сбой проверки | тег AEAD, `ctr`, CRC протокола 3, незашифрованная запись после CONFIRMED | «Сбой проверки: помеха или попытка подмены. Подключитесь заново» | разрыв |
 | Ошибка транспорта | §6.3 | «Ошибка связи (кадр). Подключитесь заново» | разрыв |
 | Обрыв | `on_disconnect` | «Связь прервалась» | §9.5 |
+| Устройство не знает этот ПК (0.3.41) | ABORT(10) / ABORT(3) на привязанный HELLO | «Устройство больше не знает этот ПК. Введите код с экрана» | забыть запись, новое соединение с кодом (§7.5) |
+| Привязанное устройство не доказало ключ | `tag_dev` не сошёлся ни с одним `S_dev` (§7.5 п. 4) | «Устройство не подтвердило ключ привязки: это не то устройство (или его сбросили). Если сбрасывали — забудьте привязку и подключитесь с кодом» | ABORT(10), разрыв, на код не переходить |
 | Ошибка устройства на команду | ERROR протокола 3 (Л§9.2) | по коду: «Кошелёк не открыт», «Файл не распознан», «Устройство занято» и т. д. | остаёмся в `READY` |
 
 Тексты на английском — §11.3. Технические подробности (код ABORT, `seq`)
@@ -806,6 +846,7 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 | Имя программы в HELLO | `mwpc <версия>` | то, что увидит устройство; до 32 байт |
 | Папка обмена Feather | — | §9.4 |
 | Не запоминать устройства | выкл. | §4.3 |
+| Привязка без кода (0.3.41) | вкл. | §7.5: предлагать устройству запомнить ПК и подключаться без кода; кнопка «Забыть привязанные устройства» |
 | Автопереподключение (одна попытка) | вкл. | §9.5 |
 | Адаптер Bluetooth | системный | если их несколько (Linux) |
 | Журнал отладки | выкл. | §12 |
@@ -866,13 +907,22 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 - Протокол команд — 3 (INFO байт 6, HELLO_R байт 66 в версии 2 / 50 в
   версии 1). Тот же, что по USB и звуку.
 - Поля, которые программа ДОЛЖНА пропускать, если они появятся: байты INFO
-  после имени, байты CONFIRMED после ID, байты ABORT после причины (текст).
+  после имени, байты CONFIRMED после байта возможностей (0.3.41; у 0.3.40
+  после ID ничего нет), байты ABORT после причины (текст).
+- Привязка (0.3.41): только при INFO бит 1 и `FEAT_PAIR`; с 0.3.40 и 0.3.39
+  программа работает как раньше (код).
 - Новые типы кадров в CPB1 не появятся. Новые записи — только вместе с
   новой версией рукопожатия.
 
 ---
 
 ## 16. Изменения
+
+- **2.1** (2026-12-14, прошивка 0.3.41, решение владельца «Сделай
+  необязательную привязку. На устройстве нужно поставить галочку»): §7.5 —
+  привязка ПК без кода (PAIR_OFFER, PAIRED, привязанный HELLO, ABORT 10);
+  ошибки §8; настройка §13; совместимость §15; эталон (`pair_key`,
+  `pair_devs`, `on_paired`, `E_UNPAIRED`, `E_PAIR_FAIL`, `poll_paired`).
 
 - **2.0** (2026-12-13, решение владельца «устройство должно проверять код,
   введённый на компьютере; компьютер не должен получать код по радио»):
@@ -891,7 +941,7 @@ SEALED (Л§8.5): свой `ctr` с 0 (первое моё SEALED — `ctr` 0), 
 
 ## Приложение A. Эталонный клиент (Python, asyncio)
 
-Нормативен вместе с текстом. Нужны `cpb1_ref.py` и `pake.py` из
+Нормативен вместе с текстом. Нужны `cpb1_ref.py`, `pake.py` и `pair.py` (0.3.41) из
 `ble_link.md` (приложение B) и `cryptography`. Для настоящего радио — `bleak` ≥ 0.22
 (адаптер `BleakLink` и `scan()` внизу; **на живом радио не проверялись**).
 
@@ -931,12 +981,19 @@ asyncio.run(main())
 import asyncio, hmac, os, secrets, struct
 from cpb1_ref import *
 import pake
+import pair
 
 class Cpb1Error(Exception):
     def __init__(s, code, text): super().__init__(text); s.code = code
 
 # error codes of the client (what the UI shows, ble_client.md §8)
 E_TRANSPORT, E_ABORT, E_WRONG_DEVICE, E_REJECTED, E_CRYPTO, E_TIMEOUT, E_CLOSED, E_CODE, E_CANCELLED = range(1, 10)
+# 0.3.41 pairing (ble_link.md §8.8):
+#   E_UNPAIRED   the device does not know this PC (ABORT 10 to a paired HELLO):
+#                the caller reconnects with the code
+#   E_PAIR_FAIL  the device answered a paired HELLO but did not prove the key
+#                kept for it: NOT the paired device, no fallback to the code
+E_UNPAIRED, E_PAIR_FAIL = 10, 11
 E_CODE_REASON = 9           # ABORT reason on the wire: wrong code (cpb1_ref ABORT_CODE)
 
 class Cpb1Client:
@@ -949,7 +1006,8 @@ class Cpb1Client:
     RX_WINDOW = MAX_BODY + 64
 
     def __init__(s, link, chosen_name, program="mwpc 1.0", ask_code=None, on_code=None,
-                 on_progress=None, on_log=None, hs=None, try_no=0):
+                 on_progress=None, on_log=None, hs=None, try_no=0,
+                 pair_key=None, pair_devs=None, pc_name=None, on_paired=None):
         # ask_code(try_no) -> awaitable str (6 digits typed from the DEVICE screen) or None = cancel.
         # on_code(event): "ok" (v2: the device checked the code), "ok_press" (v1: right,
         #   now "Совпадает" on the device), "wrong", "format" (not 6 digits, asked again).
@@ -958,6 +1016,15 @@ class Cpb1Client:
         #     code ends this connection with E_CODE, the caller reconnects (new code).
         #   1 (0.3.39): old SAS handshake; the PC compares the typed code (3 tries).
         # try_no: which try this connection is (v2), passed to ask_code.
+        # Pairing (0.3.41, §8.8), all optional:
+        #   pair_key   (priv, pub) of this PC's static X25519 key
+        #   pair_devs  the device static keys kept for this device: when given
+        #              (and INFO says the device pairs) connect() tries the
+        #              paired handshake, no code; E_UNPAIRED / E_PAIR_FAIL
+        #   pc_name    shown on the device in the offer ("Запомнить этот ПК")
+        #   on_paired(dev_pub)  the user ticked the box on the device
+        # After a code session with a device that pairs, the offer is sent
+        # when pair_key is given.
         s.link, s.chosen, s.program = link, chosen_name, program.encode()[:32].decode("utf-8", "ignore")
         s.ask_code, s.on_code, s.on_progress, s.on_log = ask_code, on_code, on_progress, on_log
         s.tx_seq = 0; s.rx_seq = 0
@@ -967,6 +1034,9 @@ class Cpb1Client:
         s.ctr_tx = s.ctr_rx = 0; s.k_pd = s.k_dp = None; s.link_id = 0
         s.device_id = None; s.failed = None; s.cur_in = None
         s.hs = hs if hs is not None else getattr(link, "hs", HS_VERSION); s.try_no = try_no
+        s.pair_key, s.pair_devs, s.on_paired = pair_key, list(pair_devs or []), on_paired
+        s.pc_name = (pc_name or "PC")[:32]
+        s.paired = False; s.paired_dev = None; s.features = 0; s.offered = False
         link.on_notify = s._on_frame
         if hasattr(link, "on_lost"):            # the radio link dropped (out of range, device off)
             link.on_lost = lambda: s._fail(E_CLOSED, "the Bluetooth connection was lost")
@@ -1049,6 +1119,8 @@ class Cpb1Client:
     async def connect(s):
         if s.hs == 1: return await s._connect_v1()
         if s.hs != 2: raise Cpb1Error(E_TRANSPORT, "unknown handshake version %d" % s.hs)
+        if s.pair_key and s.pair_devs and (getattr(s.link, "info_flags", 0) & INFO_PAIR):
+            return await s._connect_paired()
         await s.link.write(frame_credit(0, s.RX_WINDOW))
         # 1. The code from the device screen, before anything is sent: the device
         #    only checks it (PAKE), it never travels over the radio in any form
@@ -1096,8 +1168,73 @@ class Cpb1Client:
         nid = name_id(name)
         if nid is not None and nid != s.device_id:
             await s.link.disconnect(); raise Cpb1Error(E_WRONG_DEVICE, "ID mismatch")
+        s.features = confirmed_features(inner)
+        s.ctr_rx = 1
+        if s.pair_key and (s.features & FEAT_PAIR):
+            # §8.8: the device may remember this PC; it shows the check box now
+            await s._send_stream(seal(s.k_pd, s.link_id, s.ctr_tx,
+                                      pair_offer_inner(s.pair_key[1], s.pc_name)))
+            s.ctr_tx += 1; s.offered = True
+        return s.device_id
+
+    async def _connect_paired(s):
+        """§8.8: paired HELLO with this PC's static key, no code. The device's
+        proof is checked against every key kept for it (one round trip)."""
+        await s.link.write(frame_credit(0, s.RX_WINDOW))
+        s.link_id = 0
+        while s.link_id == 0: s.link_id = struct.unpack("<I", secrets.token_bytes(4))[0]
+        nonce = secrets.token_bytes(16); sid = struct.pack("<I", s.link_id) + nonce
+        e = secrets.token_bytes(32); E_pc = pair.pub(e)
+        priv, pub = s.pair_key
+        hb = hello_p_body(s.link_id, nonce, E_pc, pair.pc_id(pub), s.program)
+        await s._send_stream(record(R_HELLO, hb))
+        t, hrb = await s._record(s.T_HELLO_R)
+        if t == R_ABORT:
+            r = hrb[0] if hrb else 0
+            if r in (E_PAIR, 3):        # 3: a device that cannot pair (0.3.40)
+                raise Cpb1Error(E_UNPAIRED, "the device does not know this PC (%d)" % r)
+            raise Cpb1Error(E_ABORT, "device refused (%d)" % r)
+        try: E_dev, _n, tag_dev, proto, name = hello_p_r_parse(hrb)
+        except (ValueError, UnicodeDecodeError):
+            await s._abort(7); raise Cpb1Error(E_TRANSPORT, "bad HELLO_R")
+        if name != s.chosen:
+            await s._abort(8); raise Cpb1Error(E_WRONG_DEVICE, "another device answered: " + name)
+        th = transcript2p(hb, hrb); found = None
+        for S_dev in s.pair_devs:
+            try: isk = pair.isk_pc(e, priv, E_dev, S_dev, E_pc, sid)
+            except ValueError: continue
+            k = session_keys2(isk, th); isk = None
+            if hmac.compare_digest(k[2], tag_dev): found = (S_dev, k); break
+        e = None
+        if not found:
+            await s._abort(E_PAIR)
+            raise Cpb1Error(E_PAIR_FAIL, "the device did not prove the paired key")
+        s.paired_dev, (s.k_pd, s.k_dp, _tdev, tpc) = found
+        await s._send_stream(record(R_CONFIRM, tpc))
+        t, body = await s._record(s.T_CONFIRMED)
+        if t == R_ABORT:
+            r = body[0] if body else 0
+            if r == E_PAIR: raise Cpb1Error(E_UNPAIRED, "the device did not accept this PC")
+            raise Cpb1Error(E_ABORT, "device aborted (%d)" % r)
+        if t != R_SEALED: await s._abort(7); raise Cpb1Error(E_TRANSPORT, "unexpected record")
+        try: inner = open_sealed(s.k_dp, s.link_id, 0, body); s.device_id = confirmed_id(inner)
+        except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
+        nid = name_id(name)
+        if nid is not None and nid != s.device_id:
+            await s.link.disconnect(); raise Cpb1Error(E_WRONG_DEVICE, "ID mismatch")
+        s.features = confirmed_features(inner)
+        s.paired = True
         s.ctr_rx = 1
         return s.device_id
+
+    def _take_paired(s, inner):
+        """SEALED PAIRED from the device: the user ticked the box (§8.8)."""
+        try: S_dev = paired_parse(inner)
+        except ValueError: return
+        if S_dev == bytes(32) or not s.offered: return
+        if s.on_paired:
+            try: s.on_paired(S_dev)
+            except Exception: pass
 
     async def _ask6(s):
         """Six digits typed by the user; anything else is asked again (not a try)."""
@@ -1175,13 +1312,23 @@ class Cpb1Client:
         ctr = s.ctr_tx; s.ctr_tx += 1                     # reserved before the first await
         await s._send_stream(seal(s.k_pd, s.link_id, ctr, b"\x02" + bytes(msg)))
 
+    def _open_next(s, t, body):
+        if t != 0x10: raise Cpb1Error(E_CRYPTO, "plain record after CONFIRMED")
+        try: inner = open_sealed(s.k_dp, s.link_id, s.ctr_rx, body)
+        except Exception: raise Cpb1Error(E_CRYPTO, "check failed")
+        s.ctr_rx += 1
+        return inner
+
     async def recv_link(s, timeout=None):
         """The next protocol 3 message from the device (LOG events included), raw."""
-        t, body = await s._record(timeout or s.T_REPLY)
-        if t != 0x10: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "plain record after CONFIRMED")
-        try: inner = open_sealed(s.k_dp, s.link_id, s.ctr_rx, body)
-        except Exception: await s.link.disconnect(); raise Cpb1Error(E_CRYPTO, "check failed")
-        s.ctr_rx += 1
+        loop = asyncio.get_running_loop()
+        end = loop.time() + (timeout or s.T_REPLY)
+        while True:
+            t, body = await s._record(max(0.01, end - loop.time()))
+            try: inner = s._open_next(t, body)
+            except Cpb1Error: await s.link.disconnect(); raise
+            if inner[0] == IN_PAIRED: s._take_paired(inner); continue
+            break
         if inner[0] == 0x03:
             s.k_pd = None; await s.link.disconnect()
             raise Cpb1Error(E_CLOSED, "device closed the session (%d)" % (inner[1] if len(inner) > 1 else 0))
@@ -1198,7 +1345,30 @@ class Cpb1Client:
                 continue
             return rc, ra, rp
 
+    def poll_paired(s):
+        """Opens what already arrived while no request runs; a PAIRED is taken,
+        anything else stays queued in order for recv_link()."""
+        if not s.k_dp or not s.offered: return
+        keep = []
+        while not s.records.empty():
+            r = s.records.get_nowait()
+            if r is None or keep: keep.append(r); continue
+            t, body = r
+            if t == 0x10:
+                try:
+                    ctr = struct.unpack("<Q", body[:8])[0]
+                    if ctr == s.ctr_rx:
+                        inner = open_sealed(s.k_dp, s.link_id, ctr, body)
+                        if inner[:1] == bytes([IN_PAIRED]):
+                            s.ctr_rx += 1; s._take_paired(inner); continue
+                except Exception: pass
+            keep.append(r)
+        for r in keep: s.records.put_nowait(r)
+
     async def close(s):
+        try:
+            s.poll_paired()
+        except Exception: pass
         try:
             if s.k_pd and not s.failed:
                 await s._send_stream(seal(s.k_pd, s.link_id, s.ctr_tx, b"\x03\x00")); s.ctr_tx += 1
@@ -1233,7 +1403,7 @@ class BleakLink:
         from bleak import BleakClient
         import threading
         s._cb = None; s._early = []; s._mu = threading.Lock(); s._loop = None
-        s.on_lost = None; s.mtu = 23; s.closing = False; s.hs = HS_VERSION
+        s.on_lost = None; s.mtu = 23; s.closing = False; s.hs = HS_VERSION; s.info_flags = 0
         # No services= filter: it makes Windows 11 use Find By Type Value, and
         # NimBLE answers it with end handle 0xFFFF for the last service (legal
         # per spec), which Windows 11 rejects: "[WinError -2147024874] the
@@ -1273,6 +1443,7 @@ class BleakLink:
         if info[:4] != b"CPB1" or info[4] not in (1, 2):
             raise Cpb1Error(E_TRANSPORT, "not a CPB1 device this program knows (update it)")
         s.hs = info[4]                          # 2: device-checked code, 1: firmware 0.3.39
+        s.info_flags = info[5] if len(info) > 5 else 0      # bit 1: pairs (0.3.41)
         await s.cl.start_notify(TX_UUID, s._rx)
         return info
     async def write(s, frame):

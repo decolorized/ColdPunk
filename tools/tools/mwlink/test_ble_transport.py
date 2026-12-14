@@ -26,6 +26,9 @@ sys.path.insert(0, os.path.join(HERE, "tests"))
 import mwlink                      # noqa: E402
 import ble_transport               # noqa: E402
 from simble import SimBleDevice    # noqa: E402
+import pairing                     # noqa: E402
+
+os.environ["COLDPUNK_PAIRING"] = "off"   # the tests never touch the real pairing file
 
 FAILS = []
 
@@ -265,6 +268,65 @@ def test_gui():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_pairing():
+    print("pairing (0.3.41): offer, tick on the device, then no code; forgotten; fake device")
+    tmp = tempfile.mkdtemp(prefix="mwpair-")
+    try:
+        store = pairing.PairStore(os.path.join(tmp, "p", "pairing.json"))
+        dev = SimBleDevice(pair=True, tick=True)
+        status = []
+        tr, asked = open_ble(dev, pairing=store, on_status=status.append)
+        check(len(asked) == 1 and not tr.paired, "first time: the code")
+        check(len(dev.offers) == 1 and dev.offers[0][0] == store.key()[1], "offer with this PC's key")
+        w = mwlink.Wallet(tr)
+        check(w.info()["wallet"] == "borya", "INFO after the offer")
+        w.close()
+        recs = store.devices("ble")
+        check(len(recs) == 1 and recs[0]["device_id"] == "1A2B-3C4D" and
+              bytes.fromhex(recs[0]["dev_pub"]) == dev.dev_pub(), "PAIRED kept: %r" % recs)
+        check(any("remembered" in x for x in status), "status says remembered")
+        if os.name != "nt":
+            check(os.stat(store.path).st_mode & 0o077 == 0, "pairing file is private (0600)")
+        # 2: paired, no code
+        tr, asked = open_ble(dev, pairing=store)
+        check(asked == [] and tr.paired and dev.paired_sessions == 1, "paired: no code asked")
+        check("paired" in tr.describe(), tr.describe())
+        w = mwlink.Wallet(tr)
+        check(w.info()["wallet"] == "borya", "INFO in a paired session")
+        w.close()
+        check(len(dev.offers) == 1, "no offer in a paired session")
+        # 3: the device forgot this PC (Settings -> Paired PCs): ABORT 10 -> code
+        dev.pcs.clear()
+        dev.tick = False
+        tr, asked = open_ble(dev, pairing=store)
+        check(len(asked) == 1 and not tr.paired and 10 in dev.aborts, "forgotten: the code again")
+        tr.close()
+        check(store.devices("ble") == [], "the stale record is dropped")
+        # 4: a device that does not prove the kept key: refused, no code asked
+        store.remember("ble", pairing.pair.pub(os.urandom(32)), device_id="1A2B-3C4D",
+                       name=dev.name)
+        dev.tick = True
+        dev.pcs[pairing.pair.pc_id(store.key()[1])] = (store.key()[1], "x")
+        dev.dev_priv = os.urandom(32)
+        asked = []
+        try:
+            open_ble(dev, pairing=store)
+            check(False, "fake device must be refused")
+        except mwlink.LinkError as e:
+            check("NOT prove" in str(e), "fake device: %s" % e)
+        # 5: no pairing (old firmware 0.3.40: INFO without the flag): code, no offer
+        dev2 = SimBleDevice()
+        store2 = pairing.PairStore(os.path.join(tmp, "q.json"))
+        tr, asked = open_ble(dev2, pairing=store2)
+        check(len(asked) == 1, "0.3.40 device: code")
+        tr.close()
+        check(not os.path.exists(store2.path), "no key file made for a device that cannot pair")
+        # 6: forget all
+        check(store.forget_all() and not os.path.exists(store.path), "forget_all removes the file")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_cli()
     test_session_and_exchange()
@@ -273,6 +335,7 @@ def main():
     test_choose_device()
     test_winrt_hint()
     test_link_lost()
+    test_pairing()
     test_gui()
     print("%s: %d failure(s)" % ("FAIL" if FAILS else "OK", len(FAILS)))
     return 1 if FAILS else 0

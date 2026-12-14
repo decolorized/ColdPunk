@@ -37,7 +37,7 @@ VEC2 = {
     "HELLO": "013c000000020044332211a0a1a2a3a4a5a6a7a8a9aaabacadaeaffb0f6053f1911bcefa04e3ab62978082eacf2b74fcabe4898961dbf9f4c5cc76056d77706331",
     "HELLO_R": "024400000002000c951475e10b90d370df7a8ac4826931b3a25bed7f5a49560fefee5d5936e670b0b1b2b3b4b5b6b7b8b9babbbcbdbebf090330060ceac9e3a25662b43625ad66d371",
     "CONFIRM": "03100000009a9741f8acd36771c1d59f7d9b2e8766",
-    "CONFIRMED": "1019000000000000000000000071f4e5663595584b9693872ffd9d95621f",
+    "CONFIRMED": "101a000000000000000000000071a569f848bb6d387bfdf6d5345f47b76b75",
 }
 def pair(link=0x11223344, code=CODE, pc_code=None):
     """v2 up to the PC's CONFIRM: pc 'wait_confirm' (CONFIRM queued), dev 'wait_pc_confirm'."""
@@ -370,6 +370,87 @@ class TestPhyLink(unittest.TestCase):
         self.assertTrue(r["ok"]); self.assertFalse(dev.on_burst(r))
         self.assertEqual(dev.stats.get("foreign"), 1)
         self.assertEqual(dev.session.state, "confirmed")
+
+import pair as pairk
+from cpa1_ref import FEAT_PAIR, FEAT_PAIRED
+
+class TestPairing(unittest.TestCase):
+    """0.3.41 (§10.8): the optional pairing, both ends in Python."""
+    def setUp(self):
+        self.pc_priv, self.pc_pub = pairk.new_key()
+        self.dev_priv, self.dev_pub = pairk.new_key()
+        self.pairs = {"dev_priv": None, "pcs": {}}
+
+    def code_session(self, link=7):
+        pc = Session("pc", link, code=CODE); dev = Session("dev", link, code=CODE, pairs=self.pairs)
+        pump(pc, dev)
+        return pc, dev
+
+    def test_offer_tick_then_no_code(self):
+        pc, dev = self.code_session()
+        self.assertEqual((pc.state, dev.state), ("confirmed", "confirmed"))
+        self.assertEqual(pc.features, FEAT_PAIR)
+        pc.offer_pair(self.pc_pub, "Office"); move(pc, dev)
+        self.assertEqual(dev.offer, (self.pc_pub, "Office"))
+        # the user ticks the box: the device keeps the PC and answers PAIRED
+        self.pairs["dev_priv"] = self.dev_priv
+        self.pairs["pcs"][pairk.pc_id(self.pc_pub)] = (self.pc_pub, "Office")
+        dev.accept_pair(self.dev_pub); move(dev, pc)
+        self.assertEqual(pc.paired_reply, self.dev_pub)
+        # next session: no code at all
+        pc = Session("pc", 8, pair=dict(priv=self.pc_priv, pub=self.pc_pub, devs=[os.urandom(32), self.dev_pub]))
+        dev = Session("dev", 8, code=None, pairs=self.pairs)
+        pump(pc, dev)
+        self.assertEqual((pc.state, dev.state), ("confirmed", "confirmed"))
+        self.assertTrue(pc.paired and dev.paired and pc.paired_dev == self.dev_pub)
+        self.assertEqual(pc.features, FEAT_PAIR | FEAT_PAIRED)
+        self.assertEqual(dev.pair_name, "Office")
+        pc.send_link(b"hello"); move(pc, dev)
+        self.assertEqual(dev.links_in, [b"hello"])
+        # no offers inside a paired session
+        pc.offer_pair(self.pc_pub, "Office"); move(pc, dev)
+        self.assertIsNone(dev.offer)
+
+    def test_unknown_pc_keeps_listening(self):
+        pc = Session("pc", 9, pair=dict(priv=self.pc_priv, pub=self.pc_pub, devs=[self.dev_pub]))
+        dev = Session("dev", 9, code=CODE, pairs=self.pairs)
+        move(pc, dev)
+        self.assertEqual(dev.state, "idle")                  # ABORT 10 out, still listening
+        move(dev, pc)
+        self.assertEqual((pc.state, pc.abort_reason), ("aborted", 10))
+        self.assertFalse(pc.pair_fail)
+        pc2 = Session("pc", 9, code=CODE); pump(pc2, dev)    # the code in the same call
+        self.assertEqual(dev.state, "confirmed")
+
+    def test_fake_device_and_stolen_id(self):
+        self.pairs["dev_priv"] = self.dev_priv
+        self.pairs["pcs"][pairk.pc_id(self.pc_pub)] = (self.pc_pub, "Office")
+        # a device with another static key: the PC refuses (ABORT 10, pair_fail)
+        other_priv, other_pub = pairk.new_key()
+        fake = {"dev_priv": other_priv, "pcs": dict(self.pairs["pcs"])}
+        pc = Session("pc", 10, pair=dict(priv=self.pc_priv, pub=self.pc_pub, devs=[self.dev_pub]))
+        dev = Session("dev", 10, code=CODE, pairs=fake)
+        pump(pc, dev)
+        self.assertTrue(pc.pair_fail); self.assertEqual(pc.state, "aborted")
+        self.assertNotEqual(dev.state, "confirmed")
+        # a PC with this PC's ID but not its key: the device refuses its CONFIRM
+        pc = Session("pc", 11, pair=dict(priv=other_priv, pub=self.pc_pub, devs=[self.dev_pub]))
+        dev = Session("dev", 11, code=CODE, pairs=self.pairs)
+        move(pc, dev); move(dev, pc)
+        self.assertTrue(pc.pair_fail)                         # its own check fails first
+        pc.out.clear()
+        pc.out.append(record(REC_CONFIRM, os.urandom(16))); move(pc, dev)
+        self.assertEqual((dev.state, dev.abort_reason), ("aborted", 10))
+        self.assertTrue(dev.pair_bad)
+
+    def test_no_pairing_table(self):
+        pc = Session("pc", 12, code=CODE); dev = Session("dev", 12, code=CODE)
+        pump(pc, dev)
+        self.assertEqual(pc.features, 0)
+        pc.offer_pair(self.pc_pub, "x"); move(pc, dev)
+        self.assertIsNone(dev.offer)
+        self.assertEqual(dev.state, "confirmed")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
