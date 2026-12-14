@@ -89,6 +89,8 @@ struct audio_t {
     uint8_t          (*bd)[CPA1_DATA_PAYLOAD];
     cpa1_dev_t*        dev;
     uint8_t            pga;      // ES8311 reg 0x14 PGA step 0..10 (3 dB)
+    uint8_t            gain;     // total input gain, dB: PGA (0..30) + ADC scale (0..42)
+    uint32_t           agc_hold; // millis() before which the idle AGC does not act
     uint32_t           last_rx_ms;
     bool               any_rx;
 };
@@ -179,10 +181,29 @@ bool codec_probe() {
     return false;
 }
 
-void codec_set_pga(uint8_t step) {
-    if (step > 10) step = 10;
-    g_a.pga = step;
-    es_write(0x14, (uint8_t)(0x10 | step));        // MIC1P/MIC1N, PGA step * 3 dB
+// 2026-12-14 ("the microphone hears, but only a few dB"): the input gain is
+// one number in 3 dB steps, 0..72 dB = analog PGA 0..30 dB (reg 0x14, 3 dB
+// steps) + ADC digital scale 0..42 dB (reg 0x16 bits 2:0, 6 dB steps), PGA
+// first. Espressif's esp_codec_dev uses PGA 30 dB + 24..42 dB scale; ours
+// was 24 + 12 = 36 dB and only moved after a DECODED burst, so a signal too
+// weak to decode never got louder. Start: GAIN_START; then the idle AGC
+// below (agc_idle) and adjust_gain() after each decoded burst.
+#define GAIN_MAX    72
+#define GAIN_START  54                              // PGA 30 dB + scale 24 dB, as Espressif
+
+void codec_set_gain(int db) {
+    if (db < 0) db = 0;
+    if (db > GAIN_MAX) db = GAIN_MAX;
+    db -= db % 3;
+    int scale = db > 30 ? (db - 30 + 5) / 6 : 0;   // 6 dB steps, the rest on the PGA
+    if (scale > 7) scale = 7;
+    int pga = (db - 6 * scale) / 3;
+    if (pga > 10) pga = 10;
+    if (pga < 0) pga = 0;
+    g_a.pga = (uint8_t)pga;
+    g_a.gain = (uint8_t)(3 * pga + 6 * scale);
+    es_write(0x14, (uint8_t)(0x10 | pga));          // MIC1P/MIC1N, PGA step * 3 dB
+    es_write(0x16, (uint8_t)(0x20 | scale));        // ADC scale step * 6 dB
 }
 
 int g_init_fail_reg = -1;
@@ -222,12 +243,11 @@ bool codec_init() {
     ok &= es_write(0x0E, 0x02);
     ok &= es_write(0x12, 0x00);
     ok &= es_write(0x13, 0x10);
-    codec_set_pga(8);                               // +24 dB, adjusted between bursts
     // 2026-12-13, after "the device does not hear": aligned with Espressif's
-    // esp_codec_dev es8311.c (open/start): ADC digital scale +12 dB (they use
-    // 0x24), ADC ramp 0x15 = 0x40, GPIO 0x44 = 0x08 (I2C noise immunity, ADC
-    // data on ASDOUT as is). Was 0x16 = 0, no 0x15, 0x44 = 0.
-    ok &= es_write(0x16, 0x22);                     // ADC scale +12 dB
+    // esp_codec_dev es8311.c (open/start): ADC ramp 0x15 = 0x40, GPIO 0x44 =
+    // 0x08 (I2C noise immunity, ADC data on ASDOUT as is). Was no 0x15,
+    // 0x44 = 0. 2026-12-14: gain PGA 30 + scale 24 dB (codec_set_gain).
+    codec_set_gain(GAIN_START);
     ok &= es_write(0x15, 0x40);
     ok &= es_write(0x17, 0xBF);                     // ADC volume 0 dB
     ok &= es_write(0x1B, 0x0A);
@@ -322,6 +342,7 @@ struct meter_t {
     uint8_t  louder;          // windows the other slot was louder
     uint32_t reads, rd_err;   // I2S reads with data / failed or empty
     uint32_t det, hdr_bad;    // chirps found / headers not decoded
+    bool     win;             // a window has just closed (for agc_idle)
 };
 meter_t g_m;
 
@@ -342,6 +363,7 @@ void meter_add(const int16_t* io, size_t frames) {
     }
     g_m.n += (uint32_t)frames;
     if (g_m.n < CPA1_FS / 2) return;
+    g_m.win = true;
     g_m.dbl = to_db(g_m.sl, g_m.n);
     g_m.dbr = to_db(g_m.sr, g_m.n);
     g_m.peak = g_m.pk;
@@ -425,12 +447,28 @@ bool port_log_pop(uint8_t* level, char* line, size_t cap) {
 }
 
 // Input gain between bursts only (§8.3): keep the training RMS near -20 dBFS.
-void adjust_pga(const cpa1_rx_t& r) {
+void adjust_gain(const cpa1_rx_t& r) {
     size_t span = r.end > r.start ? r.end - r.start : 1;
     if ((r.clip > span / 2000 && r.sig_dbfs > -16.0f) || r.sig_dbfs > -8.0f) {
-        if (g_a.pga >= 2) codec_set_pga((uint8_t)(g_a.pga - 2));
-    } else if (r.sig_dbfs < -36.0f && g_a.pga <= 8) {
-        codec_set_pga((uint8_t)(g_a.pga + 2));
+        codec_set_gain((int)g_a.gain - 6);
+    } else if (r.sig_dbfs < -36.0f) {
+        codec_set_gain((int)g_a.gain + 6);
+    }
+}
+
+// Idle AGC, once per 0.5 s meter window, only while no burst is being
+// received and not within 2 s after one: the gain never moves inside a
+// burst. Near clipping (peak > -3 dBFS): -6 dB. Quiet (window RMS below
+// -50 dBFS and peak below -20 dBFS): +3 dB, up to GAIN_MAX. So with nothing
+// to hear it climbs until the room noise is about -50 dBFS, and a loud PC
+// burst pulls it back before the next one.
+void agc_idle() {
+    if ((int32_t)(millis() - g_a.agc_hold) < 0) return;
+    const float mine = g_m.slot ? g_m.dbr : g_m.dbl;
+    if (g_m.peak > 23000) {
+        codec_set_gain((int)g_a.gain - 6);
+    } else if (g_m.peak < 3300 && mine < -50.0f && g_a.gain < GAIN_MAX) {
+        codec_set_gain((int)g_a.gain + 3);
     }
 }
 
@@ -451,6 +489,10 @@ void audio_task(void*) {
             if (found) bstart -= keep_from;
         }
         if (!read_chunk(&wpos)) continue;
+        if (g_m.win) {
+            g_m.win = false;
+            if (!found) agc_idle();
+        }
         xSemaphoreTake(g_a.mu, portMAX_DELAY);
         cpa1_dev_tick(g_a.dev, millis());
         xSemaphoreGive(g_a.mu);
@@ -497,7 +539,8 @@ void audio_task(void*) {
         size_t n = answer ? cpa1_dev_build(g_a.dev, g_a.out, g_a.out_cap) : 0;
         if (answer) { g_a.last_rx_ms = millis(); g_a.any_rx = true; }
         xSemaphoreGive(g_a.mu);
-        if (r.ok) adjust_pga(r);
+        if (r.ok) adjust_gain(r);
+        g_a.agc_hold = millis() + 2000;
         if (n) {
             uint32_t el = millis() - t_end;
             if (el < TURN_MIN_MS) vTaskDelay(pdMS_TO_TICKS(TURN_MIN_MS - el));
@@ -538,8 +581,8 @@ const char* mw_audio_diag(void) { return g_diag; }
 void mw_audio_meter_text(char* buf, size_t cap) {
     if (!cap) return;
     if (!g_a.running) { buf[0] = 0; return; }
-    snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, PGA %d dB, %s; I2S %u/%u; chirp %u, hdr- %u",
-             (int)lrintf(g_m.dbl), (int)lrintf(g_m.dbr), (int)g_m.peak, 3 * (int)g_a.pga,
+    snprintf(buf, cap, "MIC L %d R %d dBFS, pk %d, gain %d dB, %s; I2S %u/%u; chirp %u, hdr- %u",
+             (int)lrintf(g_m.dbl), (int)lrintf(g_m.dbr), (int)g_m.peak, (int)g_a.gain,
              g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err,
              (unsigned)g_m.det, (unsigned)g_m.hdr_bad);
 }
@@ -596,6 +639,7 @@ mw_err_t mw_audio_start(unsigned max_vol_pct) {
         return MW_ERR_IO;
     }
     memset(&g_m, 0, sizeof g_m);
+    g_a.agc_hold = millis() + 1000;                  // let the ADC settle first
     g_m.dbl = g_m.dbr = -120.0f;
     g_a.stop = false;
     g_a.any_rx = false;
