@@ -18,6 +18,7 @@
 #include <string.h>
 
 #include "display_drivers.h"   // board_config.h + HAS_AUDIO
+#include "hal.h"               // mw_sd_* (debug recordings)
 
 #if HAS_AUDIO
 
@@ -357,6 +358,7 @@ struct meter_t {
     uint32_t reads, rd_err;   // I2S reads with data / failed or empty
     uint32_t det, hdr_bad;    // chirps found / headers not decoded
     uint32_t lost;            // samples the decoder fell behind and lost
+    uint32_t wav;             // debug recordings written to the SD card
     bool     win;             // a window has just closed (for agc_idle)
     // 2026-12-14: what became of the PC bursts ("no sign that it connects")
     uint32_t rx_ok, rx_bad;   // whole bursts with header decoded / not
@@ -483,6 +485,41 @@ void beep(unsigned pct) {
     MW_LOGI(TAG, "test beep played");
 }
 
+// 2026-12-14 ("the device does not recognise the sound"): a burst whose
+// header did not decode is saved to the SD card as cpa1_dbg_N.wav (48 kHz
+// mono 16-bit, from 0.1 s before the chirp to 0.1 s after the header), at
+// most 3 per screen visit, so it can be decoded offline with the Python
+// reference (tools/audio_link/cpa1_rx.py). Handshake bursts only carry
+// public values (HELLO, PAKE messages); never anything decrypted.
+#define WAV_MAX_PER_VISIT 3
+void dump_wav(const int16_t* x, size_t n) {
+    if (g_m.wav >= WAV_MAX_PER_VISIT || !n || !mw_sd_present()) return;
+    char name[32];
+    int k = 1;
+    for (; k <= 99; ++k) {
+        snprintf(name, sizeof name, "cpa1_dbg_%d.wav", k);
+        if (!mw_sd_exists(name)) break;
+    }
+    if (k > 99) return;
+    const size_t bytes = 44 + n * 2;
+    uint8_t* b = (uint8_t*)ps_alloc(bytes);
+    if (!b) return;
+    auto le32 = [](uint8_t* p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; };
+    auto le16 = [](uint8_t* p, uint16_t v) { p[0] = v; p[1] = v >> 8; };
+    memcpy(b, "RIFF", 4); le32(b + 4, (uint32_t)(bytes - 8)); memcpy(b + 8, "WAVEfmt ", 8);
+    le32(b + 16, 16); le16(b + 20, 1); le16(b + 22, 1); le32(b + 24, CPA1_FS);
+    le32(b + 28, CPA1_FS * 2); le16(b + 32, 2); le16(b + 34, 16);
+    memcpy(b + 36, "data", 4); le32(b + 40, (uint32_t)(n * 2));
+    for (size_t i = 0; i < n; ++i) le16(b + 44 + 2 * i, (uint16_t)x[i]);
+    const mw_err_t e = mw_sd_write_file(name, b, bytes);
+    free(b);
+    mw_sd_release();
+    if (e == MW_OK) {
+        g_m.wav++;
+        MW_LOGI(TAG, "debug recording %s (%u samples)", name, (unsigned)n);
+    }
+}
+
 // Discard what the microphone took while we were sending, plus DEAF_MS.
 void flush_rx() {
     if (g_a.rtask) {
@@ -605,6 +642,10 @@ void audio_task(void*) {
                     for (size_t i = bstart; i < e0; ++i) ss += (double)g_a.cap[i] * g_a.cap[i];
                     g_m.last_sig = to_db(ss, (uint32_t)(e0 - bstart));
                     g_m.last_snr = -99.0f;
+                    const size_t pre = CPA1_FS / 10;
+                    const size_t d0 = bstart > pre ? bstart - pre : 0;
+                    const size_t d1 = e0 + pre < wpos ? e0 + pre : wpos;
+                    dump_wav(g_a.cap + d0, d1 - d0);
                 }
                 g_m.hdr_bad++;
                 xSemaphoreTake(g_a.mu, portMAX_DELAY);
@@ -683,9 +724,9 @@ void mw_audio_meter_text(char* buf, size_t cap) {
              (int)lrintf(g_m.dbl), (int)lrintf(g_m.dbr), (int)g_m.peak, (int)g_a.gain,
              g_m.slot ? "R" : "L", (unsigned)g_m.reads, (unsigned)g_m.rd_err, (unsigned)g_m.lost);
     if (n < 0 || (size_t)n >= cap) return;
-    snprintf(buf + n, cap - (size_t)n, "\nPC: chirp %u, hdr- %u, ok %u/%u, ans %u",
+    snprintf(buf + n, cap - (size_t)n, "\nPC: chirp %u, hdr- %u, ok %u/%u, ans %u%s",
              (unsigned)g_m.det, (unsigned)(g_m.hdr_bad + g_m.rx_bad), (unsigned)g_m.rx_ok,
-             (unsigned)(g_m.rx_ok + g_m.rx_bad), (unsigned)g_m.answered);
+             (unsigned)(g_m.rx_ok + g_m.rx_bad), (unsigned)g_m.answered, g_m.wav ? ", wav" : "");
     if (g_m.det) {
         size_t m = strlen(buf);
         if (g_m.last_snr > -90.0f)
