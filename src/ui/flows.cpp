@@ -2283,21 +2283,21 @@ static void audio_exchange(const mw_account_keys_t* keys) {
             char code[8], line[48];
             snprintf(code, sizeof(code), "%.3s %.3s", st.code, st.code + 3);
             snprintf(line, sizeof(line), TX(XSTR_AU_SAS_Q), code);
-            if (st.state == CPA1_S_HANDSHAKE || st.bursts_rx) {
-                char heard[96];
-                snprintf(heard, sizeof(heard), TX(XSTR_AU_HEARD), (unsigned)st.prof_rx, (int)st.snr_db);
-                snprintf(text, sizeof(text), "%s\n\n%s", line, heard);
-            } else {
-                snprintf(text, sizeof(text), "%s\n\n%s", line, TX(XSTR_AU_LISTEN));
-            }
-            // 2026-12-13: microphone meter until the link is up, so "it does
-            // not hear" shows whether any sound reaches it (mw_audio_meter_text).
+            // 2026-12-13: microphone meter right under the code (until the link
+            // is up), so "it does not hear" shows whether any sound reaches
+            // it (mw_audio_meter_text); the instructions follow and may end in
+            // "..." on a small screen.
             char meter[128];
             mw_audio_meter_text(meter, sizeof meter);
-            if (meter[0]) {
-                const size_t tl = strlen(text);
-                snprintf(text + tl, sizeof(text) - tl, "\n\n%s", meter);
+            const char* rest;
+            char heard[96];
+            if (st.state == CPA1_S_HANDSHAKE || st.bursts_rx) {
+                snprintf(heard, sizeof(heard), TX(XSTR_AU_HEARD), (unsigned)st.prof_rx, (int)st.snr_db);
+                rest = heard;
+            } else {
+                rest = TX(XSTR_AU_LISTEN);
             }
+            snprintf(text, sizeof(text), "%s\n%s%s%s", line, meter, meter[0] ? "\n" : "", rest);
         }
         if (pm > 1000) pm = 1000;
         if (strcmp(text, shown) != 0 || pm != pm_shown) {

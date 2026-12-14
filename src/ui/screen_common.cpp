@@ -13,6 +13,7 @@
 #include "heart_raster.h"
 #include "lz4_block.h"
 #include "../wallet/dev_logo.h"
+#include "../hal/psram_static.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -826,9 +827,15 @@ void mw_ui_message_timeout(const char* title, const char* body,
 // ---------------- progress -------------------------------------------------
 typedef struct {
     char      title[48];
-    char      detail[64];
+    // 2026-12-13: was char[64] on one line, which cut the sound-exchange page
+    // to "Code for the PC: ..." (no instructions, no microphone meter). Now
+    // up to PROGRESS_DETAIL_MAX in PSRAM; a detail with '\n' gets the room of
+    // the logo and wraps (progress_job).
+    char*     detail;
     int       permille;
     mw_page_t page;
+    lv_obj_t* area;            // the logo's room
+    bool      multi;           // detail is shown on several lines
     lv_obj_t* bar;
     lv_obj_t* lbl_detail;
     lv_obj_t* lbl_pct;
@@ -840,6 +847,7 @@ typedef struct {
     volatile bool  cancelled;
 } progress_ctx_t;
 
+#define PROGRESS_DETAIL_MAX 512
 static progress_ctx_t s_progress;
 
 // ---- the logo on the progress page ----------------------------------------
@@ -1098,6 +1106,8 @@ static void progress_job(void* arg) {
         lv_obj_add_event_cb(c->page.scr, progress_del_cb, LV_EVENT_DELETE, NULL);
 
         lv_obj_t* area = lv_obj_create(c->page.body);
+        c->area = area;
+        c->multi = false;
         lv_obj_remove_style_all(area);
         lv_obj_set_width(area, lv_pct(100));
         lv_obj_set_flex_grow(area, 1);
@@ -1168,7 +1178,24 @@ static void progress_job(void* arg) {
 
     if (c->bar)        lv_bar_set_value(c->bar, c->permille, LV_ANIM_OFF);
     if (c->lbl_pct)    lv_label_set_text_fmt(c->lbl_pct, "%d%%", c->permille / 10);
-    if (c->lbl_detail) lv_label_set_text(c->lbl_detail, c->detail);
+    if (c->lbl_detail) {
+        const bool multi = strchr(c->detail, '\n') != NULL;
+        if (multi != c->multi) {
+            c->multi = multi;
+            if (multi) {
+                // several lines: they take the logo's room, "..." if still too long
+                if (c->area) lv_obj_add_flag(c->area, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_width(c->lbl_detail, lv_pct(100));
+                lv_obj_set_flex_grow(c->lbl_detail, 1);
+            } else {
+                if (c->area) MW_OBJ_CLEAR_FLAG(c->area, LV_OBJ_FLAG_HIDDEN);
+                lv_obj_set_flex_grow(c->lbl_detail, 0);
+                lv_obj_set_height(c->lbl_detail,
+                                  (lv_coord_t)lv_font_get_line_height(mw_metrics()->font_small));
+            }
+        }
+        lv_label_set_text(c->lbl_detail, c->detail);
+    }
 }
 
 void mw_ui_progress(const char* title, int permille, const char* detail) {
@@ -1176,7 +1203,8 @@ void mw_ui_progress(const char* title, int permille, const char* detail) {
     if (permille > 1000) permille = 1000;
     snprintf(s_progress.title, sizeof(s_progress.title), "%s",
              title ? title : TX(XSTR_PROCESSING));
-    snprintf(s_progress.detail, sizeof(s_progress.detail), "%s",
+    if (!s_progress.detail) s_progress.detail = (char*)mw_psram_static(PROGRESS_DETAIL_MAX);
+    snprintf(s_progress.detail, PROGRESS_DETAIL_MAX, "%s",
              detail ? detail : "");
     s_progress.permille = permille;
     mw_ui_async_call(progress_job, &s_progress);
