@@ -3,8 +3,8 @@ import sys, struct, time, json
 sys.path.insert(0, '.')
 import numpy as np
 from cpa1_ref import FS
-from cpa1_rx import find_bursts, receive
-from cpa1_proto import Endpoint, Session, DeviceApp, p3_parse, p3_message
+from cpa1_rx import find_bursts, receive, r_receive
+from cpa1_proto import Endpoint, Session, DeviceApp, p3_parse, p3_message, R_TRIES
 import channel as ch
 
 GAP, T_REPLY = 0.15, 1.5
@@ -59,7 +59,28 @@ class PCApp:
         self.ops.pop(0)
     def done(self): return not self.ops and not self.wait
 
-def run(name, chan_pd, chan_dp, ops, seed=1, limit_s=900, user_delay=2, verbose=False, switch=None):
+def r_rx(y):
+    st = find_bursts(y)
+    return r_receive(y, st[0]) if st else {"ok": False}
+
+def call(pc, dev, chan_pd, chan_dp, t, stats, verbose=False):
+    """§7.1 v6.0: the "R2-D2" call before the first OFDM burst. Returns the time."""
+    for k in range(R_TRIES):
+        x, lv = pc.call_burst(k); y, _ = chan_pd(x); t += len(x) / FS + GAP
+        stats["calls"] = k + 1
+        ans = dev.on_call(r_rx(y), t)
+        if ans is None:
+            t += T_REPLY; continue
+        y2, _ = chan_dp(ans); t += len(ans) / FS + GAP
+        r2 = r_rx(y2)
+        if verbose: print("call", k, lv, "answer" if r2.get("ok") else "not heard", r2.get("snr"))
+        if r2.get("ok") and r2["type"] == 0x72 and r2["link_id"] == pc.link_id:
+            stats["call_level"] = lv; stats["answer_snr"] = round(r2["snr"], 1)
+            return t
+        t += 0 if r2.get("ok") else 0
+    return t
+
+def run(name, chan_pd, chan_dp, ops, seed=1, limit_s=900, user_delay=2, verbose=False, switch=None, do_call=True):
     """switch = (ops_left, chan_pd2, chan_dp2): the user moves the device once
     only `ops_left` operations remain (e.g. right after PUT of the tx to sign)."""
     rng = np.random.default_rng(seed)
@@ -71,6 +92,7 @@ def run(name, chan_pd, chan_dp, ops, seed=1, limit_s=900, user_delay=2, verbose=
     hist = []
     stats = dict(bursts=0, lost=0, timeouts=0)
     first_heard = None; prog = []
+    if do_call: t = call(pc, dev, chan_pd, chan_dp, t, stats, verbose)
     while t < limit_s and not app.done():
         if switch and len(app.ops) <= switch[0]:
             chan_pd, chan_dp = switch[1], switch[2]; stats["moved_at"] = round(t, 1); switch = None

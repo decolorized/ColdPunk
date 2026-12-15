@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Tests of the sound transport (audio_transport.py, 0.3.40) without a sound
+"""Tests of the sound transport (audio_transport.py, 0.3.42) without a sound
 card: tests/simaudio.py puts the reference CPA1 device of tools/audio_link
 (protocol 3, toy wallet) behind the channel model, in virtual time.
 
     python test_audio_transport.py          (about a minute of CPU)
 
 Needs numpy scipy cryptography reedsolo (the reference of tools/audio_link).
-Checks (handshake v2, the device checks the code): the code TYPED before
+Checks (v6.0: the "R2-D2" CALL answered first, then handshake v2 at A0/C0;
+firmware 0.3.40/0.3.41 without the call: fallback to the v1 probe; the device checks the code): the code TYPED before
 the call (a typo -> ABORT 9, a NEW code on the device, then right; never
 sent over the sound), quiet start, INFO / PING / STATUS, a request of the
 public keys saved by Exchange, a file sent with Exchange and its result
@@ -92,6 +93,10 @@ def test_session_and_exchange():
           % io.codes)
     check(tr.timeout >= 120, "long timeout over sound")
     check(any("-36 dBFS" in s for s in status), "quiet start at -36 dBFS")
+    check(io.calls >= 1 and any("answered the call" in s for s in status),
+          "R2-D2 call answered first (%d)" % io.calls)
+    check(not any("older firmware" in s for s in status), "no v1 probe after an answer")
+    check(any("A0/C0" in s for s in status), "the handshake starts at A0/C0")
     check(not any(c in s for s in status for c in io.codes), "the PC never shows a code")
     w = mwlink.Wallet(tr)
     tmp = tempfile.mkdtemp(prefix="mwaudio-")
@@ -119,6 +124,21 @@ def test_session_and_exchange():
     check(io.closed, "sound card closed")
     check(io.dev.session.state == "closed", "device got CLOSE")
     print("    virtual time %.0f s, %d PC bursts" % (io.t, io.played))
+
+
+def test_firmware_041():
+    print("firmware 0.3.40/0.3.41: no answer to the call -> v1 probe, ABORT 3, v2")
+    io = SimAudioIO(chan="near", call=False)
+    status = []
+    tr = mwlink.open_transport("audio", None, 10.0, io=io, ask_code=typer(io, ("right",)),
+                               on_status=status.append)
+    check(tr.hs == 2 and tr.ep.session.state == "confirmed", "v2 session after the fallback")
+    check(sum("calling the device" in s for s in status) == audio_transport.R_TRIES,
+          "%d calls before the fallback" % audio_transport.R_TRIES)
+    check(any("older firmware" in s for s in status), "fallback reported")
+    w = mwlink.Wallet(tr)
+    check(w.info()["wallet"] == "borya", "INFO after the fallback")
+    w.close()
 
 
 def test_old_firmware():
@@ -280,6 +300,7 @@ def test_pairing():
 def main():
     test_cli()
     test_max_volume()
+    test_firmware_041()
     test_old_firmware()
     test_user_says_no()
     test_no_device()

@@ -341,3 +341,62 @@ def seal(key, link_id, ctr, inner):
 
 def ack_tag(akey, header16, ack52):
     return hmac.new(akey, header16[:14] + ack52[:44], hashlib.sha256).digest()[:8]
+
+
+# ----------------------------------------------------------------- R frames ("R2-D2" call / answer)
+# audio_link.md §6.7 (2026-12-15, doc v6.0): before the first OFDM burst the PC
+# CALLs and the device ANSWERs with slow, whistling 16-tone FSK frames (~45 bit/s):
+# the same up-chirp for sync, then 51 symbols of 40 ms, each a tone that glides
+# for 5 ms from the previous tone, then the down-chirp.
+R_TONES     = 16
+R_F0        = 1500.0               # tone k = R_F0 + R_DF*k (+ R_DF/2 on odd symbols)
+R_DF        = 375.0
+R_SYM       = 1920                 # 40 ms
+R_GLIDE     = 240                  # 5 ms frequency glide at the start of a symbol
+R_GUARD     = 480                  # receiver skips the first 10 ms (glide + echo)
+R_INFO      = 10                   # bytes before CRC-16
+R_LEN       = R_INFO + 2           # 12 bytes
+R_NBITS     = 2 * (8 * R_LEN + 6)  # 204 coded bits (conv K=7 r1/2 with tail)
+R_NSYM      = R_NBITS // 4         # 51 symbols
+R_SEED      = 0x2B                 # whitening of the coded bits (x^7+x^4+1)
+R_CALL, R_ANSWER, R_VER = 0x52, 0x72, 1
+R_BURST_LEN = CHIRP_UP_LEN + SYNC_GAP + R_NSYM * R_SYM + CHIRP_DOWN_LEN     # 104320 = 2.17 s
+
+def r_tone(k, s):  return R_F0 + R_DF * k + (R_DF / 2 if s & 1 else 0.0)
+
+def r_frame(ftype, link_id, try_no, level_dbfs, b8, b9=0):
+    """CALL (PC): b8 = features (bit0: starts at A0/C0, smooth rate), b9 = 0.
+    ANSWER (device): b8 = SNR of the CALL x2 (int8), b9 = max data profile."""
+    lv = int(max(-128, min(127, round(level_dbfs))))
+    i = struct.pack("<BBIBbBB", ftype, R_VER, link_id & 0xFFFFFFFF, try_no & 0xFF, lv, b8 & 0xFF, b9 & 0xFF)
+    return i + struct.pack("<H", crc16(i))
+
+def r_symbols(frame12):
+    """Tone index of each of the 51 symbols: coded bit i -> symbol i % 51,
+    tone bit 3 - i // 51 (bit 3 = MSB of the tone index), after whitening."""
+    c = conv_encode(bytes_to_bits(frame12), "1/2")
+    w = scrambler_bits(R_SEED, len(c))
+    c = [a ^ b for a, b in zip(c, w)]
+    tones = [0] * R_NSYM
+    for i, b in enumerate(c):
+        tones[i % R_NSYM] |= b << (3 - i // R_NSYM)
+    return tones
+
+def make_r_burst(frame12, gain=0.25):
+    tones = r_symbols(frame12)
+    f = np.empty(R_NSYM * R_SYM)
+    prev = r_tone(tones[0], 0)
+    for s, k in enumerate(tones):
+        ft = r_tone(k, s)
+        seg = np.full(R_SYM, ft)
+        seg[:R_GLIDE] = prev + (ft - prev) * np.arange(R_GLIDE) / R_GLIDE
+        f[s * R_SYM:(s + 1) * R_SYM] = seg
+        prev = ft
+    ph = np.concatenate([[0.0], np.cumsum(2 * np.pi * f[:-1] / FS)])
+    w = np.ones(len(f))
+    ramp = 0.5 - 0.5 * np.cos(np.pi * np.arange(CHIRP_FADE) / CHIRP_FADE)
+    w[:CHIRP_FADE] = ramp; w[-CHIRP_FADE:] = ramp[::-1]
+    body = np.sin(ph) * w * np.sqrt(2)
+    x = np.concatenate([chirp(CHIRP_F0, CHIRP_F1, CHIRP_UP_LEN), np.zeros(SYNC_GAP), body,
+                        chirp(CHIRP_F1, CHIRP_F0, CHIRP_DOWN_LEN)]) * gain
+    return np.clip(np.round(x * 32767), -32768, 32767).astype(np.int16)

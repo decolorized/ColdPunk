@@ -364,6 +364,7 @@ struct meter_t {
     // 2026-12-14: what became of the PC bursts ("no sign that it connects")
     uint32_t rx_ok, rx_bad;   // whole bursts with header decoded / not
     uint32_t answered;        // bursts the link accepted and answered
+    uint32_t calls, call_ans; // v6.0: "R2-D2" CALLs heard / answered (§6.7)
     float    last_sig, last_snr;  // last heard burst: level dBFS, header SNR dB
     // 2026-12-14: chirp search time per call (one call per 4096 new samples =
     // 85 ms of sound; above that the decoder falls behind and "lost" grows)
@@ -594,7 +595,7 @@ void agc_idle() {
 
 void audio_task(void*) {
     size_t wpos = 0, scan = 0, last_scan = 0;
-    bool found = false;
+    bool found = false, r_wait = false;   // r_wait: no OFDM header, maybe a CALL (§6.7)
     size_t bstart = 0, need = 0;
     while (!g_a.stop) {
         if (wpos + CHUNK_FRAMES > CAP_SAMPLES) {
@@ -634,7 +635,7 @@ void audio_task(void*) {
             if (dt > g_m.find_max_us) g_m.find_max_us = dt;
             if (hit) {
                 g_m.det++;
-                found = true; bstart = pos; need = 0;
+                found = true; bstart = pos; need = 0; r_wait = false;
             } else {
                 scan = next;
             }
@@ -642,11 +643,48 @@ void audio_task(void*) {
         }
         if (!need) {
             if (wpos < bstart + cpa1_rx_header_need()) continue;
-            xSemaphoreTake(g_a.mu, portMAX_DELAY);
-            const uint8_t* const* masks = cpa1_dev_rx_masks(g_a.dev);
-            size_t len = cpa1_rx_peek_len(g_a.cap, wpos, bstart, masks, g_a.work);
-            xSemaphoreGive(g_a.mu);
-            if (!len) {                                  // heard, header not decoded
+            size_t len = 0;
+            if (!r_wait) {
+                xSemaphoreTake(g_a.mu, portMAX_DELAY);
+                const uint8_t* const* masks = cpa1_dev_rx_masks(g_a.dev);
+                len = cpa1_rx_peek_len(g_a.cap, wpos, bstart, masks, g_a.work);
+                xSemaphoreGive(g_a.mu);
+                if (!len) r_wait = true;
+            }
+            if (!len) {
+                // v6.0 (§6.7): no OFDM header - maybe the PC's slow "R2-D2" CALL.
+                // Wait for the whole frame (2.2 s) and try it before giving up.
+                if (wpos < bstart + CPA1_R_BURST_LEN + 400) continue;
+                cpa1_r_t rr;
+                if (cpa1_r_receive(g_a.cap, wpos, bstart, &rr) && rr.type == CPA1_R_CALL) {
+                    const uint32_t t_end = millis();
+                    g_m.calls++;
+                    g_m.last_sig = -99.0f; g_m.last_snr = rr.snr;
+                    uint8_t f[CPA1_R_LEN];
+                    float lv = 0;
+                    xSemaphoreTake(g_a.mu, portMAX_DELAY);
+                    const bool ans = cpa1_dev_on_call(g_a.dev, &rr, millis(), f, &lv);
+                    xSemaphoreGive(g_a.mu);
+                    // the answer is built in the capture buffer (shared): drop the capture
+                    const size_t n = ans ? cpa1_r_burst(f, powf(10.0f, lv / 20.0f), g_a.out, g_a.out_cap) : 0;
+                    found = false; r_wait = false;
+                    if (n) {
+                        g_m.call_ans++;
+                        g_m.ans_db = lv;
+                        const uint32_t el = millis() - t_end;
+                        g_m.ans_ms = el < TURN_MIN_MS ? TURN_MIN_MS : el;
+                        if (el < TURN_MIN_MS) vTaskDelay(pdMS_TO_TICKS(TURN_MIN_MS - el));
+                        play(g_a.out, n);
+                        flush_rx();
+                        wpos = scan = last_scan = 0;
+                    } else {
+                        scan = rr.end; last_scan = 0;
+                    }
+                    g_a.agc_hold = millis() + 2000;
+                    continue;
+                }
+                r_wait = false;
+                // heard, header not decoded
                 cpa1_rx_t r;
                 memset(&r, 0, sizeof r);
                 r.hdr_fail = true;
@@ -750,11 +788,11 @@ void mw_audio_meter_text(char* buf, size_t cap) {
              (unsigned)(g_m.find_n ? (g_m.find_us / g_m.find_n + 500) / 1000 : 0),
              (unsigned)((g_m.find_max_us + 500) / 1000));
     if (n < 0 || (size_t)n >= cap) return;
-    n += snprintf(buf + n, cap - (size_t)n, "\nPC: chirp %u, hdr- %u, ok %u/%u, ans %u%s",
-             (unsigned)g_m.det, (unsigned)(g_m.hdr_bad + g_m.rx_bad), (unsigned)g_m.rx_ok,
+    n += snprintf(buf + n, cap - (size_t)n, "\nPC: call %u/%u, chirp %u, hdr- %u, ok %u/%u, ans %u%s",
+             (unsigned)g_m.calls, (unsigned)g_m.call_ans, (unsigned)g_m.det, (unsigned)(g_m.hdr_bad + g_m.rx_bad), (unsigned)g_m.rx_ok,
              (unsigned)(g_m.rx_ok + g_m.rx_bad), (unsigned)g_m.answered, g_m.wav ? ", wav" : "");
     // the answer: delay after the PC burst (the PC waits ~1.7 s) and level
-    if (g_m.answered && n > 0 && (size_t)n < cap)
+    if ((g_m.answered || g_m.call_ans) && n > 0 && (size_t)n < cap)
         snprintf(buf + n, cap - (size_t)n, " (%u ms, %d dBFS)", (unsigned)g_m.ans_ms, (int)lrintf(g_m.ans_db));
     if (g_m.det) {
         size_t m = strlen(buf);

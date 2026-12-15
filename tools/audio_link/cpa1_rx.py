@@ -8,7 +8,9 @@ from cpa1_ref import (FS, NFFT, NCP, NSYM, BIN_LO, USED_BINS, PILOT_BINS, DATA_B
                       CHIRP_UP_LEN, CHIRP_DOWN_LEN, CHIRP_F0, CHIRP_F1, SYNC_GAP, HDR_SYMS,
                       HDR_PROFILE, CTRL_PROFILES, DATA_PROFILES, SEED_HDR_PAD, SEED_CTRL,
                       PUNCT, chirp, training_spectrum, pilot_value, interleave, crc16, crc32,
-                      scramble, data_seed, mask_bins, DATA_PAYLOAD)
+                      scramble, data_seed, mask_bins, DATA_PAYLOAD,
+                      R_TONES, R_SYM, R_GUARD, R_NSYM, R_NBITS, R_LEN, R_SEED, R_BURST_LEN,
+                      R_CALL, R_ANSWER, R_VER, r_tone, scrambler_bits)
 
 BACKOFF = 24                       # FFT window starts this many samples inside the CP
 UP = chirp(CHIRP_F0, CHIRP_F1, CHIRP_UP_LEN)
@@ -300,3 +302,49 @@ def receive(x, start, masks=None, eps=None, est_eps=True):
             if ok: out["blocks"].append(ok)
             else: out["blocks_bad"] += 1
     return out
+
+
+# ----------------------------------------------------------------- R frames (§6.7)
+_RW = np.hanning(R_SYM - R_GUARD)
+_RN = np.arange(R_SYM - R_GUARD)
+_RE = {par: np.array([np.exp(-2j * np.pi * r_tone(k, par) * _RN / FS) * _RW for k in range(R_TONES)])
+       for par in (0, 1)}
+
+def r_receive(x, start, eps=None):
+    """Decode a CALL / ANSWER frame whose up-chirp starts at `start`.
+    Returns dict(ok, frame (12 bytes), type, link_id, try_no, level, b8, b9, snr)
+    or dict(ok=False).  Timing drift: from the down-chirp when it is there."""
+    xi = np.asarray(x)
+    x = xi.astype(float) / 32768.0 if xi.dtype.kind == "i" else xi.astype(float)
+    s0 = int(round(start)) + CHIRP_UP_LEN + SYNC_GAP
+    if start + R_BURST_LEN > len(x): return dict(ok=False, short=True)
+    if eps is None:
+        exp_dn = s0 + R_NSYM * R_SYM
+        p, c = locate(x, DOWN, exp_dn, 200)
+        eps = (p - exp_dn) / (R_NSYM * R_SYM) if p is not None and c > 0.3 else 0.0
+    E = np.zeros((R_NSYM, R_TONES))
+    for s in range(R_NSYM):
+        a = s0 + int(round((s * R_SYM + R_GUARD) * (1 + eps)))
+        seg = x[a:a + R_SYM - R_GUARD]
+        if len(seg) < R_SYM - R_GUARD: return dict(ok=False)
+        E[s] = np.abs(_RE[s & 1] @ seg) ** 2
+    nz = np.median(E, axis=1, keepdims=True) + 1e-12
+    llr = np.zeros(R_NBITS)
+    for i in range(R_NBITS):
+        s, b = i % R_NSYM, 3 - i // R_NSYM
+        on = [(k >> b) & 1 for k in range(R_TONES)]
+        e1 = max(E[s][k] for k in range(R_TONES) if on[k])
+        e0 = max(E[s][k] for k in range(R_TONES) if not on[k])
+        llr[i] = np.clip((e1 - e0) / nz[s][0], -30, 30)
+    w = np.array(scrambler_bits(R_SEED, R_NBITS))
+    llr = llr * (1 - 2 * w)
+    bits = viterbi(llr, 8 * R_LEN)
+    fr = bits_to_bytes(bits)
+    mx = E.max(axis=1)
+    rest = (E.sum(axis=1) - mx) / (R_TONES - 1)
+    snr = float(10 * np.log10(np.mean(mx) / (np.mean(rest) + 1e-12)))
+    if crc16(fr[:R_LEN - 2]) != struct.unpack("<H", fr[R_LEN - 2:])[0]: return dict(ok=False, snr=snr)
+    t, ver, link_id, try_no, lv, b8, b9 = struct.unpack("<BBIBbBB", fr[:R_LEN - 2])
+    if ver != R_VER or t not in (R_CALL, R_ANSWER): return dict(ok=False, snr=snr)
+    return dict(ok=True, frame=fr, type=t, link_id=link_id, try_no=try_no, level=lv, b8=b8, b9=b9,
+                snr=snr, eps=eps, end=int(start + R_BURST_LEN * (1 + eps)))

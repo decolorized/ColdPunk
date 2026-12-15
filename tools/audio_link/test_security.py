@@ -281,6 +281,7 @@ class TestAck(unittest.TestCase):
         from cpa1_ref import ack_tag
         a, h = self._ack()
         a = a[:44] + ack_tag(self.dev.session.a_tx, h, a[:44])
+        self.pc.data_prof = 6                                  # v6.0: one step per ACK
         self.assertTrue(self.pc.on_ack(a, h)); self.assertEqual(self.pc.data_prof, 7)
 
     def test_untagged_limits_before_session(self):
@@ -330,8 +331,9 @@ class TestAck(unittest.TestCase):
         e = Endpoint("pc", link_id=5, rng=np.random.default_rng(3)); e.session = pc_s
         self.assertEqual(pc_s.state, "wait_confirm")
         a, h = self._ack(rec=7)
+        e.data_prof = 3                                        # at the A3 limit before the session
         self.assertTrue(e.on_ack(a[:44] + ack_tag(dev_s.a_tx, h, a[:44]), h))
-        self.assertEqual(e.data_prof, 7)
+        self.assertEqual(e.data_prof, 4)                       # lifted (v6.0: by one step)
 
     def test_device_rejects_valid_tag_before_user(self):
         # Review 2026-12-12 #2: before the device accepted the code (v1: "Совпадает")
@@ -355,8 +357,9 @@ class TestAck(unittest.TestCase):
         a, h = self._ack(rec=7, tag=bytes(8))
         self.assertTrue(dev.on_ack(a, h))                     # PC has not opened CONFIRMED yet
         self.assertLessEqual(dev.data_prof, 3)                # ...so the limits still hold
+        dev.data_prof = 3
         self.assertTrue(dev.on_ack(a[:44] + ack_tag(self.pc.session.a_tx, h, a[:44]), h))
-        self.assertEqual(dev.data_prof, 7)
+        self.assertEqual(dev.data_prof, 4)                    # lifted, one step at a time (v6.0)
         self.assertFalse(dev.on_ack(a, h))                    # after the first tagged ACK: plain = forged
 
 class TestPhyLink(unittest.TestCase):

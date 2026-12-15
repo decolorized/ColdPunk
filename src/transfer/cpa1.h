@@ -241,12 +241,46 @@ void cpa1_receive(const int16_t* x, size_t n, size_t start,
                   const uint8_t* const masks[256], void* work, cpa1_rx_t* out);
 
 
+// ---------------------------------------------------------------- R frames (§6.7)
+// 2026-12-15 (doc v6.0): the "R2-D2" call. Before the first OFDM burst the PC
+// sends CALL frames and the device ANSWERs: slow 16-tone FSK (51 symbols of
+// 40 ms, a 5 ms glide between tones), the same chirps around it, ~45 bit/s.
+#define CPA1_R_LEN         12
+#define CPA1_R_SYM         1920
+#define CPA1_R_NSYM        51
+#define CPA1_R_BURST_LEN   (CPA1_CHIRP_UP + CPA1_SYNC_GAP + CPA1_R_NSYM * CPA1_R_SYM + CPA1_CHIRP_DOWN)
+#define CPA1_R_CALL        0x52
+#define CPA1_R_ANSWER      0x72
+#define CPA1_R_VER         1
+
+typedef struct {
+    uint8_t  type, try_no, b8, b9;
+    int8_t   level;               // sender's level, dBFS RMS
+    uint32_t link_id;
+    float    snr;                 // tone-to-empty-tone ratio, dB
+    size_t   end;                 // sample after the down-chirp
+} cpa1_r_t;
+
+void   cpa1_r_frame(uint8_t out[CPA1_R_LEN], uint8_t type, uint32_t link_id, uint8_t try_no,
+                    int8_t level, uint8_t b8, uint8_t b9);
+// The whole frame (chirp, tones, chirp) at RMS `gain` (1.0 = 0 dBFS).
+// Returns CPA1_R_BURST_LEN, or 0 if cap is too small.
+size_t cpa1_r_burst(const uint8_t frame[CPA1_R_LEN], float gain, int16_t* out, size_t cap);
+// Decodes an R frame whose up-chirp starts at `start` (needs
+// start + CPA1_R_BURST_LEN + 200 samples, fewer = false). CRC + version checked.
+bool   cpa1_r_receive(const int16_t* x, size_t n, size_t start, cpa1_r_t* out);
+
 // ---------------------------------------------------------------- device endpoint
 // Adaptation constants (§8): thresholds of the data-aided SNR per profile.
 #define CPA1_MAX_PROFILE     9
 #define CPA1_V_START       (-36.0f)
 #define CPA1_V_STEP          6.0f
 #define CPA1_V_MAX_PRE     (-12.0f)
+// v6.0 (2026-12-15): every link starts at A0/C0, the rate moves one step at a time;
+// after an ANSWER to a CALL the next new link_id starts at the ANSWER's level.
+#define CPA1_START_DATA      0
+#define CPA1_START_CTRL      0
+#define CPA1_T_HINT_MS      120000u
 #define CPA1_MAX_VOL_DEFAULT 70           // "Макс. громкость", percent
 #define CPA1_HS_VERSION      2            // handshake v2 (HELLO / HELLO_R / CONFIRM)
 #define CPA1_T_CONFIRM_MS  60000u         // HELLO_R sent, waiting for the PC's CONFIRM
@@ -328,6 +362,10 @@ const uint8_t* const* cpa1_dev_rx_masks(const cpa1_dev_t* d);
 // The answer burst. Returns the samples written (0 = no room).
 size_t      cpa1_dev_build(cpa1_dev_t* d, int16_t* out, size_t cap);
 // Upper bound of the answer length in samples (for the output buffer).
+// v6.0 (§7.1): a decoded CALL -> true and the ANSWER frame + its level
+// (dBFS RMS, -36 + 6 x try, at most -12) when the device should answer.
+bool        cpa1_dev_on_call(cpa1_dev_t* d, const cpa1_r_t* r, uint32_t now_ms,
+                             uint8_t frame[CPA1_R_LEN], float* level);
 size_t      cpa1_dev_max_burst(void);
 void        cpa1_dev_status(const cpa1_dev_t* d, cpa1_status_t* st);
 // 0.3.41 pairing (§10.8): the paired PCs (copied; NULL = none, offers are

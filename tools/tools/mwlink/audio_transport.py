@@ -11,8 +11,16 @@ the code never goes over the sound in any form, nothing is pressed on the
 device. A wrong code: the PC sends ABORT 9, the device shows a NEW code, the
 user types again (3 tries; the device stops answering after 3 failures).
 
-The call starts with a v1 HELLO: firmware 0.3.40+ answers it with ABORT 3
-(no try spent) and the v2 handshake follows; firmware 0.3.38/0.3.39 goes on
+The call (v6.0, firmware 0.3.42+, §6.7/§7.1) starts with "R2-D2" CALL
+bursts: 16-tone FSK at ~45 bit/s (2.2 s each), quiet first (-36 dBFS) and
++6 dB per try (up to 7 tries). The device ANSWERs at the same level; then the
+user types the code and the v2 handshake starts at that level and at the
+slowest profile A0/C0; during the session the profile moves by one step at a
+time (up while the bursts come through clean, down on losses).
+
+No ANSWER after 7 CALLs (firmware 0.3.38..0.3.41): a v1 HELLO as a probe:
+firmware 0.3.40+ answers it with ABORT 3 (no try spent) and the v2 handshake
+follows; firmware 0.3.38/0.3.39 goes on
 with handshake v1: the device shows the code after the key exchange, the user types it here (3 tries; compared here), then presses
 "Совпадает" on the device (a wrong code 3 times or "cancel": ABORT 2, or a
 sealed CLOSE if the device had already confirmed).
@@ -54,10 +62,10 @@ _REF = os.path.normpath(os.path.join(_HERE, "..", "..", "audio_link"))
 if _REF not in sys.path:
     sys.path.insert(0, _REF)
 
-from cpa1_ref import FS, CHIRP_UP_LEN, record          # noqa: E402
-from cpa1_rx import find_bursts, receive               # noqa: E402
+from cpa1_ref import FS, CHIRP_UP_LEN, record, R_ANSWER, R_BURST_LEN  # noqa: E402
+from cpa1_rx import find_bursts, receive, r_receive    # noqa: E402
 from cpa1_proto import (Endpoint, Session, max_level_dbfs,  # noqa: E402
-                        IN_CLOSE, REC_ABORT, MAX_VOL_DEFAULT_PCT, FEAT_PAIR)
+                        IN_CLOSE, REC_ABORT, MAX_VOL_DEFAULT_PCT, FEAT_PAIR, R_TRIES)
 
 REPLY_WAIT_S = 2.0      # §7.3 T_REPLY 1.5 s + sound card latency
 MAX_BURST_S = 11.0      # 8 s of data + header, chirps, ctrl
@@ -202,22 +210,33 @@ class AudioTransport:
             raise
 
     def _open(self, handshake_s):
-        """First a v1 HELLO as a probe: firmware 0.3.38/0.3.39 goes on with the
-        v1 handshake in the same call; 0.3.40+ answers ABORT 3 at once (no try
-        spent, no message on the device) and then the code is typed and the
-        v2 handshake runs (§10.2)."""
+        """v6.0: "R2-D2" CALLs first (§7.1). An ANSWER (firmware 0.3.42+): the
+        v2 handshake at the level the device heard. No ANSWER: the old way,
+        a v1 HELLO as a probe: firmware 0.3.38/0.3.39 goes on with the v1
+        handshake in the same call; 0.3.40/0.3.41 answer ABORT 3 at once (no
+        try spent, no message on the device) and then the code is typed and
+        the v2 handshake runs (§10.2)."""
         LinkError, _, _ = _link_errors()
-        self.hs = 1
-        out = self._attempt(Session("pc", self._new_link(), name=b"mwlink", hs=1), handshake_s)
-        if out == "ok":
-            return                               # old firmware, v1 session confirmed
-        if out != "new":
-            raise LinkError("sound link: %s" % out)
+        self._new_link()
+        level = self._call()
+        if level is None:
+            self._status("sound: no answer to the call - trying the older firmware handshake")
+            self.hs = 1
+            out = self._attempt(Session("pc", self._new_link(), name=b"mwlink", hs=1), handshake_s)
+            if out == "ok":
+                return                           # old firmware, v1 session confirmed
+            if out != "new":
+                raise LinkError("sound link: %s" % out)
+            level = self.ep.level                # the device heard us at this level
         self.hs = 2
-        level = self.ep.level                    # the device heard us at this level
         if self._paired_first(handshake_s, level):
             return
-        level = self.ep.level
+        level = self.ep.level                    # a paired try may have raised it
+        self._code_loop(handshake_s, level)
+
+    def _code_loop(self, handshake_s, level):
+        """v2: the code typed here, checked by the device; 3 tries."""
+        LinkError, _, _ = _link_errors()
         wrong = 0
         while True:
             code = self._ask6(wrong)
@@ -239,6 +258,56 @@ class AudioTransport:
                 level = self.ep.level
                 continue
             raise LinkError("sound link: %s" % out)
+
+    def _call(self):
+        """§7.1 v6.0: CALL try 0..R_TRIES-1 (-36 dBFS, +6 dB per try, up to
+        the pre-confirm cap). Returns the level the device answered, or None."""
+        ep, io = self.ep, self.io
+        for k in range(R_TRIES):
+            x, lv = ep.call_burst(k)
+            self._status("sound: calling the device (R2-D2), try %d of %d, %.0f dBFS"
+                         % (k + 1, R_TRIES, lv))
+            p0 = io.position()
+            io.play(x)
+            r = self._listen_r(p0 + max(0, len(x) - int(0.3 * FS)))
+            if r is not None and r.get("ok") and r["type"] == R_ANSWER and \
+                    r["link_id"] == ep.link_id:
+                self._status("sound: the device answered the call (heard at %.0f dBFS, "
+                             "SNR here %.0f dB)" % (lv, r.get("snr", 0.0)))
+                return lv
+            heard = getattr(self, "_heard", None)
+            if r is not None or heard is not None:
+                self._status("sound: call %d: %s%s" % (
+                    k + 1, "no answer" if r is None else "heard, not decoded",
+                    (", heard max %.0f dBFS" % heard) if heard is not None else ""))
+        return None
+
+    def _listen_r(self, since):
+        """The ANSWER to a CALL: None when no chirp within REPLY_WAIT_S."""
+        io = self.io
+        t0 = io.now()
+        start = None
+        r = None
+        self._heard = None
+        while True:
+            io.sleep(0.1)
+            buf = io.capture(since)
+            if start is None:
+                st = find_bursts(buf) if len(buf) > CHIRP_UP_LEN else []
+                if st:
+                    start = st[0]
+                elif io.now() - t0 > REPLY_WAIT_S:
+                    break
+                continue
+            if len(buf) >= start + R_BURST_LEN + 300 or \
+                    io.now() - t0 > REPLY_WAIT_S + R_BURST_LEN / FS + 1.0:
+                r = r_receive(buf, start)
+                break
+        try:
+            self._heard_stats(io.capture(since))
+        except Exception:
+            pass
+        return r
 
     def _paired_first(self, handshake_s, level):
         """0.3.41: a paired device without the code. True = connected."""

@@ -1,6 +1,7 @@
 #include "transfer/cpa1.h"
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 typedef size_t (*handle_fn)(const uint8_t*, size_t, uint8_t*, size_t);
 static handle_fn H; static int BUSY;
 static size_t h(const uint8_t* m, size_t n, uint8_t* o, size_t c) { return H ? H(m, n, o, c) : 0; }
@@ -19,6 +20,14 @@ int dev_process(const int16_t* x, size_t n, uint32_t now, float* snr, int* hdr_o
   return cpa1_dev_on_burst(D, &r, now) ? 1 : 0;
 }
 size_t dev_build(int16_t* out, size_t cap) { return cpa1_dev_build(D, out, cap); }
+// v6.0: a CALL -> the ANSWER samples (0 = no answer), as audio_es8311.cpp does
+size_t dev_call(const int16_t* x, size_t n, uint32_t now, int16_t* out, size_t cap) {
+  size_t pos, next; cpa1_r_t r; uint8_t f[CPA1_R_LEN]; float lv;
+  if (!cpa1_find_burst(x, n, 0, 0.25f, &pos, &next)) return 0;
+  if (!cpa1_r_receive(x, n, pos, &r)) return 0;
+  if (!cpa1_dev_on_call(D, &r, now, f, &lv)) return 0;
+  return cpa1_r_burst(f, powf(10.0f, lv / 20.0f), out, cap);
+}
 size_t dev_max(void) { return cpa1_dev_max_burst(); }
 void dev_tick(uint32_t now) { cpa1_dev_tick(D, now); }
 void dev_status(cpa1_status_t* s) { cpa1_dev_status(D, s); }

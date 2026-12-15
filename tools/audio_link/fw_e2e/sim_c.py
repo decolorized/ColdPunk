@@ -4,10 +4,11 @@ import os; HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0,
 import numpy as np
 from cpa1_ref import FS
 from cpa1_proto import Endpoint, Session, DeviceApp, p3_parse
-from sim import Chan, rx, PCApp, scenarios, OPS, GAP, T_REPLY
+from sim import Chan, rx, r_rx, PCApp, scenarios, OPS, GAP, T_REPLY
+from cpa1_proto import R_TRIES
 L = ctypes.CDLL(os.path.join(HERE, 'libdev.so'))
 HF = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t)
-L.dev_build.restype = ctypes.c_size_t; L.dev_max.restype = ctypes.c_size_t; L.status_size.restype = ctypes.c_size_t
+L.dev_build.restype = ctypes.c_size_t; L.dev_call.restype = ctypes.c_size_t; L.dev_max.restype = ctypes.c_size_t; L.status_size.restype = ctypes.c_size_t
 class St(ctypes.Structure):
     _fields_ = [("state", ctypes.c_int), ("abort_reason", ctypes.c_uint8), ("code", ctypes.c_char * 8),
                 ("fails", ctypes.c_uint8), ("locked", ctypes.c_bool), ("peer_name", ctypes.c_char * 33),
@@ -20,7 +21,7 @@ class St(ctypes.Structure):
 assert ctypes.sizeof(St) == L.status_size(), (ctypes.sizeof(St), L.status_size())
 
 def run(name, chan_pd, chan_dp, ops, limit_s=600, switch=None, verbose=False, wrong_code=None,
-        pairing=None, tick=False):
+        pairing=None, tick=False, do_call=True):
     """pairing (0.3.41): None, or dict(priv, pub, devs) - devs given: paired HELLO, no code;
     devs empty: code session + PAIR_OFFER; tick: the device user ticks the box."""
     dapp = DeviceApp()
@@ -43,6 +44,18 @@ def run(name, chan_pd, chan_dp, ops, limit_s=600, switch=None, verbose=False, wr
     pc._flush_session(); offered = False; ticked = False
     app = PCApp(ops); t = 0.0
     stats = dict(bursts=0, timeouts=0); hist = []; prog = []
+    # v6.0: the "R2-D2" call, the C device answers
+    for k in range(R_TRIES if do_call else 0):
+        x, lv = pc.call_burst(k); y, _ = chan_pd(x); t += len(x) / FS + GAP; stats["calls"] = k + 1
+        q = np.round(np.clip(y, -1, 32767 / 32768) * 32768).astype(np.int16)
+        n = L.dev_call(q.ctypes.data_as(ctypes.c_void_p), ctypes.c_size_t(len(q)), ctypes.c_uint32(int(t * 1000)),
+                       out, ctypes.c_size_t(len(out)))
+        if not n: t += T_REPLY; continue
+        x2 = np.frombuffer(out, dtype=np.int16, count=n).astype(float) / 32768
+        y2, _ = chan_dp(x2); t += len(x2) / FS + GAP
+        a = r_rx(y2)
+        if a.get("ok") and a["link_id"] == pc.link_id:
+            stats["call_level"] = lv; stats["answer_level"] = a["level"]; stats["answer_snr"] = round(a["snr"], 1); break
     while t < limit_s and not app.done():
         if switch and len(app.ops) <= switch[0]:
             chan_pd, chan_dp = switch[1], switch[2]; stats["moved_at"] = round(t, 1); switch = None
@@ -93,7 +106,9 @@ def run(name, chan_pd, chan_dp, ops, limit_s=600, switch=None, verbose=False, wr
                 dev_state=st.state, dev_abort=st.abort_reason, dev_fails=st.fails,
                 paired=pc.session.paired, dev_paired=st.paired, paired_reply=pc.session.paired_reply,
                 pc_features=pc.session.features, offered=offered, ticked=ticked, prof_max_dev=max(h["dev_prof"] for h in hist),
-                prof_max_pc=max(h["pc_prof"] for h in hist), prog=prog, hist=hist, file3=app.results.get("file3"), file4=app.results.get("file4"))
+                prof_max_pc=max(h["pc_prof"] for h in hist),
+                profs_pc=[h["pc_prof"] for h in hist], profs_dev=[h["dev_prof"] for h in hist],
+                lvl_dev0=hist[0]["dev_lvl"] if hist else None, prog=prog, hist=hist, file3=app.results.get("file3"), file4=app.results.get("file4"))
 
 def pair_flow(n="touch_quiet"):
     """0.3.41: code session + offer + tick -> PAIRED; then a paired session without code;

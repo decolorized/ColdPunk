@@ -9,6 +9,19 @@
         $S/crypto/*.c $S/hal/hal_host.c $S/hal/log.c -lm
     python3 sim_c.py near_quiet,mid,near_loss20,touch_quiet
 
+2026-12-15 (0.3.42, v6.0: сначала вызов R «R2-D2» CALL/ANSWER, устройство
+на C отвечает на уровне вызова; старт A0/C0, скорость по ступени), все ok,
+0 отброшенных ACK, устройство начинает с −36 dBFS и A0:
+
+| сценарий | время, с |
+|---|---|
+| touch_quiet | 65.2 |
+| near_quiet | 73.9 |
+| mid | 131.5 |
+| near_loss20 | 90.3 |
+| too_quiet | 72.9 |
+| far (1,5 м) | не связались (как и раньше) |
+
 2026-12-13 (0.3.40, рукопожатие версии 2: модель ПК вводит код устройства,
 устройство проверяет его само): touch_quiet ok 49,1 с (A9), near_quiet ok
 53,5 с (A7), 0 отброшенных ACK. `python3 sim_c.py touch_quiet -wrong` — ПК

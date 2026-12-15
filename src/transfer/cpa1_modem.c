@@ -903,3 +903,176 @@ void cpa1_receive(const int16_t* x, size_t n, size_t start,
         }
     }
 }
+
+// ---------------------------------------------------------------- R frames (§6.7)
+#define R_TONES   16
+#define R_F0      1500.0f
+#define R_DF      375.0f
+#define R_GLIDE   240
+#define R_GUARD   480
+#define R_WIN     (CPA1_R_SYM - R_GUARD)          // 1440 analysed samples per symbol
+#define R_NBITS   (2 * (8 * CPA1_R_LEN + 6))      // 204
+#define R_SEED    0x2B
+
+typedef struct {
+    float   win[R_WIN];                           // Hann
+    float   E[CPA1_R_NSYM * R_TONES];
+    float   llr[R_NBITS];
+    uint8_t bits[R_NBITS];
+    uint8_t wh[R_NBITS];                          // whitening
+    uint64_t vit[256];                           // Viterbi work (cpa1_viterbi_work(12) = 1632 B)
+} r_ws_t;
+static r_ws_t* s_rws;
+
+static bool r_init(void) {
+    if (s_rws) return true;
+    if (!cpa1_modem_init()) return false;
+    s_rws = (r_ws_t*)big_alloc(sizeof(r_ws_t));
+    if (!s_rws) return false;
+    for (unsigned i = 0; i < R_WIN; ++i)                       // numpy.hanning(R_WIN)
+        s_rws->win[i] = (float)(0.5 - 0.5 * cos(2.0 * M_PI * i / (R_WIN - 1)));
+    cpa1_scrambler_bits(R_SEED, s_rws->wh, R_NBITS);
+    return true;
+}
+
+static float r_tone(unsigned k, unsigned s) {
+    return R_F0 + R_DF * (float)k + ((s & 1u) ? R_DF * 0.5f : 0.0f);
+}
+
+void cpa1_r_frame(uint8_t f[CPA1_R_LEN], uint8_t type, uint32_t link_id, uint8_t try_no,
+                  int8_t level, uint8_t b8, uint8_t b9) {
+    f[0] = type; f[1] = CPA1_R_VER;
+    f[2] = (uint8_t)link_id; f[3] = (uint8_t)(link_id >> 8);
+    f[4] = (uint8_t)(link_id >> 16); f[5] = (uint8_t)(link_id >> 24);
+    f[6] = try_no; f[7] = (uint8_t)level; f[8] = b8; f[9] = b9;
+    uint16_t c = cpa1_crc16(f, 10);
+    f[10] = (uint8_t)c; f[11] = (uint8_t)(c >> 8);
+}
+
+size_t cpa1_r_burst(const uint8_t frame[CPA1_R_LEN], float gain, int16_t* out, size_t cap) {
+    if (cap < CPA1_R_BURST_LEN || !r_init()) return 0;
+    uint8_t* c = s_rws->bits;
+    cpa1_conv_encode(frame, CPA1_R_LEN, CPA1_R12, c);
+    uint8_t tones[CPA1_R_NSYM];
+    memset(tones, 0, sizeof tones);
+    for (unsigned i = 0; i < R_NBITS; ++i)
+        tones[i % CPA1_R_NSYM] |= (uint8_t)(((c[i] ^ s_rws->wh[i]) & 1u) << (3 - i / CPA1_R_NSYM));
+    size_t o = 0;
+    for (unsigned i = 0; i < CPA1_CHIRP_UP; ++i) out[o++] = to_i16(s_up[i] * gain);
+    for (unsigned i = 0; i < CPA1_SYNC_GAP; ++i) out[o++] = 0;
+    const float a = 1.41421356f * gain;
+    const double k2pi = 2.0 * M_PI / CPA1_FS;
+    double ph = 0.0;                                   // double: no drift over 2 s
+    float prev = r_tone(tones[0], 0);
+    const unsigned total = CPA1_R_NSYM * CPA1_R_SYM;
+    for (unsigned s = 0; s < CPA1_R_NSYM; ++s) {
+        const float ft = r_tone(tones[s], s);
+        for (unsigned j = 0; j < CPA1_R_SYM; ++j) {
+            const unsigned n = s * CPA1_R_SYM + j;
+            float w = 1.0f;
+            if (n < CPA1_CHIRP_FADE) w = 0.5f - 0.5f * cosf((float)M_PI * n / CPA1_CHIRP_FADE);
+            else if (n >= total - CPA1_CHIRP_FADE) {
+                unsigned r = total - 1 - n;
+                w = 0.5f - 0.5f * cosf((float)M_PI * r / CPA1_CHIRP_FADE);
+            }
+            out[o++] = to_i16(sinf((float)ph) * w * a);
+            const double f = j < R_GLIDE ? prev + (double)(ft - prev) * j / R_GLIDE : (double)ft;
+            ph += k2pi * f;
+            if (ph > 2.0 * M_PI) ph -= 2.0 * M_PI;
+        }
+        prev = ft;
+    }
+    for (unsigned i = 0; i < CPA1_CHIRP_DOWN; ++i) out[o++] = to_i16(s_down[i] * gain);
+    return o;
+}
+
+// Energy of the 16 tones of symbol s in x[a, a + R_WIN) (Hann window), tone
+// phasors by recurrence (no tables).
+static void r_energies(const int16_t* x, size_t a, unsigned s, float* E) {
+    for (unsigned k = 0; k < R_TONES; ++k) {
+        const double w = 2.0 * M_PI * r_tone(k, s) / CPA1_FS;
+        const float cr = (float)cos(w), ci = (float)-sin(w);
+        float pr = 1.0f, pi = 0.0f, sr = 0.0f, si = 0.0f;
+        for (unsigned i = 0; i < R_WIN; ++i) {
+            const float v = XS(a + i) * s_rws->win[i];
+            sr += v * pr; si += v * pi;
+            const float t = pr * cr - pi * ci;
+            pi = pr * ci + pi * cr; pr = t;
+            if ((i & 255u) == 255u) {                    // keep |phasor| = 1
+                const float g = 1.5f - 0.5f * (pr * pr + pi * pi);
+                pr *= g; pi *= g;
+            }
+        }
+        E[k] = sr * sr + si * si;
+    }
+}
+
+static int fcmp_r(const void* a, const void* b) {
+    const float x = *(const float*)a, y = *(const float*)b;
+    return x < y ? -1 : x > y;
+}
+
+bool cpa1_r_receive(const int16_t* x, size_t n, size_t start, cpa1_r_t* out) {
+    memset(out, 0, sizeof *out);
+    if (!r_init()) return false;
+    const size_t s0 = start + CPA1_CHIRP_UP + CPA1_SYNC_GAP;
+    const size_t body = (size_t)CPA1_R_NSYM * CPA1_R_SYM;
+    if (s0 + body + CPA1_CHIRP_DOWN + 200 > n) return false;
+    // drift from the down-chirp (+-200 samples around where it should be)
+    double eps = 0.0;
+    {
+        const long exp_dn = (long)(s0 + body);
+        double bestc = 0.0; long bestd = 0;
+        for (long d = -200; d <= 200; ++d) {
+            const long p = exp_dn + d;
+            if (p < 0) continue;
+            float c = 0.0f, e = 0.0f;
+            for (unsigned i = 0; i < CPA1_CHIRP_DOWN; ++i) {
+                const float v = XS(p + i);
+                c += v * s_down[i]; e += v * v;
+            }
+            const double cn = c / (sqrt(e > 1e-12f ? e : 1e-12f) * s_down_norm);
+            if (cn > bestc) { bestc = cn; bestd = d; }
+        }
+        if (bestc > 0.3) eps = (double)bestd / (double)body;
+    }
+    float* E = s_rws->E;
+    double smax = 0.0, srest = 0.0;
+    for (unsigned s = 0; s < CPA1_R_NSYM; ++s) {
+        const size_t a = s0 + (size_t)lround((double)(s * CPA1_R_SYM + R_GUARD) * (1.0 + eps));
+        float* e = E + s * R_TONES;
+        r_energies(x, a, s, e);
+        float tmp[R_TONES], mx = 0.0f, sum = 0.0f;
+        memcpy(tmp, e, sizeof tmp);
+        qsort(tmp, R_TONES, sizeof(float), fcmp_r);
+        const float med = 0.5f * (tmp[R_TONES / 2 - 1] + tmp[R_TONES / 2]) + 1e-12f;
+        for (unsigned k = 0; k < R_TONES; ++k) { if (e[k] > mx) mx = e[k]; sum += e[k]; }
+        smax += mx; srest += (sum - mx) / (R_TONES - 1);
+        for (unsigned k = 0; k < R_TONES; ++k) e[k] /= med;   // per-symbol noise normalization
+    }
+    for (unsigned i = 0; i < R_NBITS; ++i) {
+        const unsigned s = i % CPA1_R_NSYM, b = 3 - i / CPA1_R_NSYM;
+        const float* e = E + s * R_TONES;
+        float e1 = 0.0f, e0 = 0.0f;
+        for (unsigned k = 0; k < R_TONES; ++k) {
+            if ((k >> b) & 1u) { if (e[k] > e1) e1 = e[k]; }
+            else if (e[k] > e0) e0 = e[k];
+        }
+        float l = e1 - e0;
+        if (l > 30.0f) l = 30.0f;
+        if (l < -30.0f) l = -30.0f;
+        s_rws->llr[i] = s_rws->wh[i] ? -l : l;
+    }
+    uint8_t f[CPA1_R_LEN];
+    const cpa1_prof_t pr = { 1, CPA1_R12, 1 };
+    cpa1_decode_section(s_rws->llr, CPA1_R_LEN, pr, f, s_rws->vit);
+    out->snr = (float)(10.0 * log10(smax / (srest + 1e-12)));
+    const uint16_t c = cpa1_crc16(f, 10);
+    if (f[10] != (uint8_t)c || f[11] != (uint8_t)(c >> 8)) return false;
+    if (f[1] != CPA1_R_VER || (f[0] != CPA1_R_CALL && f[0] != CPA1_R_ANSWER)) return false;
+    out->type = f[0];
+    out->link_id = (uint32_t)f[2] | ((uint32_t)f[3] << 8) | ((uint32_t)f[4] << 16) | ((uint32_t)f[5] << 24);
+    out->try_no = f[6]; out->level = (int8_t)f[7]; out->b8 = f[8]; out->b9 = f[9];
+    out->end = start + (size_t)lround((double)CPA1_R_BURST_LEN * (1.0 + eps));
+    return true;
+}

@@ -13,7 +13,8 @@ from cpa1_ref import (DATA_PAYLOAD, DATA_PROFILES, CTRL_PROFILES, DATA_BINS, BIN
                       transcript2, session_keys2, CI2, ABORT_CODE,
                       hello_p_body, hello_p_parse, hello_p_r_body, hello_p_r_parse, transcript2p,
                       pair_offer_inner, pair_offer_parse, paired_inner, confirmed_features,
-                      E_PAIR, IN_PAIR_OFFER, IN_PAIRED, FEAT_PAIR, FEAT_PAIRED)
+                      E_PAIR, IN_PAIR_OFFER, IN_PAIRED, FEAT_PAIR, FEAT_PAIRED,
+                      r_frame, make_r_burst, R_CALL, R_ANSWER)
 import pake
 import pair as pair_mod
 pair_pub = pair_mod.pub
@@ -30,6 +31,16 @@ V_START, V_STEP, V_MAX_PRE = -36.0, 6.0, -12.0   # every handshake starts quiet 
 N_RETRY_DOWN = 2
 CTRL_FOR_DATA = [0, 1, 1, 2, 2, 2, 2, 2, 2, 2]      # handshake ladder A2/C1 -> A1/C1 -> A0/C0 (§8.4)
 MAX_VOL_DEFAULT_PCT = 70
+# 2026-12-15 (doc v6.0): every connection starts with the "R2-D2" call (§6.7, §7.1)
+# and then runs at the slowest profiles A0/C0; the rate moves one step at a time.
+START_DATA, START_CTRL = 0, 0
+R_TRIES = 7                    # CALLs before the PC falls back to a direct HELLO (old firmware)
+T_HINT = 120.0                 # s: the device keeps the level of its last ANSWER for the next HELLO
+R_FEAT_SMOOTH = 1              # CALL b8 bit0: this PC starts at A0/C0 and moves the rate by one step
+
+def r_level(try_no, vmax=V_MAX_PRE):
+    """Level of CALL / ANSWER number try_no: -36, -30, ... up to vmax (§8.4)."""
+    return min(vmax, V_START + V_STEP * try_no)
 
 def max_level_dbfs(pct):
     """Device setting "Макс. громкость" (10..100 %, step 10) -> the highest
@@ -444,10 +455,10 @@ class Endpoint:
         self.rng = rng or np.random.default_rng()
         self.link_id = link_id if link_id is not None else int(self.rng.integers(1, 2 ** 32))
         self.tx = TxStream(); self.rx = RxStream(); self.recbuf = bytearray()
-        self.seq = 0; self.data_prof = 2; self.ctrl_prof = 1; self.tx_mask_id = 0
+        self.seq = 0; self.data_prof = START_DATA; self.ctrl_prof = START_CTRL; self.tx_mask_id = 0
         self.tx_masks = {0: None}; self.rx_masks = {0: None}
         self.level = V_START; self.max_level = max_level_dbfs(MAX_VOL_DEFAULT_PCT); self.peer_tagged = False; self.hs_cap = MAX_PROFILE; self.heard_any = False; self.sent_any = False; self.miss = 0
-        self.ack_seq = 0xFFFF; self.meas = None; self.peer_rec = 2; self.max_data_s = MAX_DATA_S
+        self.ack_seq = 0xFFFF; self.meas = None; self.peer_rec = START_DATA; self.max_data_s = MAX_DATA_S
         self.prop_mask = (0, None); self.next_mask_id = 1; self.vol_req = 0; self.heard_bad = 0
         self.clean = 0; self.session = None; self.stats = dict(bursts_rx=0, blocks_rx=0, blocks_bad=0, acks_bad_tag=0)
         self.busy = False
@@ -463,18 +474,17 @@ class Endpoint:
             if snr >= TH[p] + MARGIN: best = p
         cur = r["data_prof"]; nb = r["nblk"]; bad = r["blocks_bad"]
         self.hold = max(0, getattr(self, "hold", 0) - 1)
-        if nb and bad / nb >= 0.25:
-            rec = max(0, min(best, cur - 2)); self.clean = 0; self.hold = 10
-        elif nb and bad / nb >= 0.1:
-            rec = max(0, min(best, cur - 1)); self.clean = 0; self.hold = 10
+        # v6.0 (owner 2026-12-15): smooth - one profile step per burst, up or down
+        if nb and bad / nb >= 0.1:
+            rec = max(0, cur - 1); self.clean = 0; self.hold = 10
         else:
             if nb: self.clean += 1
             rec = cur
-            if best > cur and self.clean >= 1: rec = min(best, cur + 2); self.clean = 0   # up fast, by the measure
+            if best > cur and self.clean >= 1: rec = cur + 1; self.clean = 0             # up by the measure
             # probing one step above the SNR rule (ISI makes pilot SNR pessimistic)
             elif best <= cur and self.clean >= 3 and self.hold == 0 and cur < MAX_PROFILE and snr >= TH[cur + 1] - 2.0:
                 rec = cur + 1; self.clean = 0
-            if best < cur - 1: rec = best + 1          # SNR collapsed: step down early
+            if best < cur - 1: rec = cur - 1            # the measure collapsed: one step down
         self.peer_rec = min(rec, MAX_PROFILE)
         # mask: data carriers far below the median (training estimate and header EVM)
         s = np.minimum(r["snr_db"][np.array([k - BIN_LO for k in DATA_BINS])], r["snr_da_carrier"] + 3)
@@ -551,14 +561,17 @@ class Endpoint:
         else:
             self.miss = 0
         lim = MAX_PROFILE if tagged else 3                                   # §10.6 limits before the session
-        self.data_prof = min(rec, lim, MAX_PROFILE)
+        cur = self.data_prof                                                 # §8.1 v6.0: one step per ACK
+        self.data_prof = max(cur - 1, min(cur + 1, rec, lim, MAX_PROFILE))
+        self.data_prof = min(self.data_prof, lim)
+        if heard_bad: self.data_prof = min(self.data_prof, cur)         # never faster when the peer can't decode
         vmax = self.max_level if tagged else min(self.max_level, V_MAX_PRE)
         if heard_bad and not tagged:
             # handshake (§8.4): louder up to the limit first, then one rung of
             # the ladder A2/C1 -> A1/C1 -> A0/C0 per such ACK
             if self.level < vmax: self.miss = max(self.miss, 1)
             else: self._rung_down()
-        elif heard_bad: self.data_prof = max(0, self.data_prof - 2); self.ctrl_prof = max(0, self.ctrl_prof - 1)
+        elif heard_bad: self.data_prof = max(0, cur - 1); self.ctrl_prof = max(0, self.ctrl_prof - 1)
         elif self.ctrl_prof < 2 and rec >= 3: self.ctrl_prof += 1   # §6.3: one step up per accepted ACK
         if not tagged and self.hs_cap < MAX_PROFILE:                 # the ladder holds until the code is confirmed
             self.data_prof = min(self.data_prof, self.hs_cap)
@@ -584,7 +597,7 @@ class Endpoint:
         if not confirmed:
             if at_max: self._rung_down()
         elif self.consec_to >= N_RETRY_DOWN:
-            self.data_prof = max(0, self.data_prof - 2); self.ctrl_prof = max(0, self.ctrl_prof - 1)
+            self.data_prof = max(0, self.data_prof - 1); self.ctrl_prof = max(0, self.ctrl_prof - 1)
             self.consec_to = 0
 
     def on_answer(self): self.consec_to = 0
@@ -594,6 +607,26 @@ class Endpoint:
         self.hs_cap = max(0, min(self.hs_cap, self.data_prof) - 1)
         self.data_prof = min(self.data_prof, self.hs_cap)
         self.ctrl_prof = min(self.ctrl_prof, CTRL_FOR_DATA[self.hs_cap])
+
+    # ---- the "R2-D2" call (§6.7, §7.1): CALL by the PC, ANSWER by the device
+    def call_burst(self, try_no):
+        """PC: the CALL number try_no at its level; also sets self.level."""
+        self.level = r_level(try_no, min(self.max_level, V_MAX_PRE))
+        f = r_frame(R_CALL, self.link_id, try_no, self.level, R_FEAT_SMOOTH)
+        return make_r_burst(f, 10 ** (self.level / 20)).astype(float) / 32768, self.level
+
+    def on_call(self, r, t=0.0):
+        """Device: a decoded CALL -> the ANSWER burst (or None). The level
+        follows the PC's try number; it is kept as the start level of the
+        next new link (T_HINT)."""
+        if not r.get("ok") or r["type"] != R_CALL: return None
+        if self.role != "dev" or self.locked: return None
+        if self.session and self.session.state == "confirmed": return None   # §7.1: busy with a PC
+        lv = r_level(r["try_no"], min(self.max_level, V_MAX_PRE))
+        self.hint = (lv, t)
+        snr2 = int(max(-128, min(127, round(2 * r.get("snr", 0))))) & 0xFF
+        f = r_frame(R_ANSWER, r["link_id"], r["try_no"], lv, snr2, MAX_PROFILE)
+        return make_r_burst(f, 10 ** (lv / 20)).astype(float) / 32768
 
     # ---- build my next burst
     def build(self):
@@ -629,9 +662,13 @@ class Endpoint:
             if self.role == "dev" and not (self.session and self.session.state == "confirmed"):
                 if self.locked: return False                 # 3 wrong codes: no more guesses
                 self._attempt_end()
-                keep = (self.rng, self.code, self.fails, self.hs, self.on_new_code, self.pairs)
+                keep = (self.rng, self.code, self.fails, self.hs, self.on_new_code, self.pairs,
+                        getattr(self, "hint", None))
                 self.__init__("dev", link_id=r["link_id"], rng=keep[0])
-                self.code, self.fails, self.hs, self.on_new_code, self.pairs = keep[1:]
+                self.code, self.fails, self.hs, self.on_new_code, self.pairs, self.hint = keep[1:]
+                if self.hint and r.get("t", self.hint[1]) - self.hint[1] <= T_HINT:
+                    self.level = self.hint[0]             # §7.1: start where the ANSWER was heard
+                self.hint = None
                 self.session = Session("dev", r["link_id"], hs=self.hs, code=self.code, pairs=self.pairs)
             else:
                 self.stats["foreign"] = self.stats.get("foreign", 0) + 1
@@ -646,7 +683,7 @@ class Endpoint:
         else:                                   # header ok, ACK lost: tell the peer; mid-session also slow down myself
             self.heard_bad = 1
             if self.session and self.session.state == "confirmed":
-                self.ctrl_prof = max(0, self.ctrl_prof - 1); self.data_prof = max(0, self.data_prof - 2)
+                self.ctrl_prof = max(0, self.ctrl_prof - 1); self.data_prof = max(0, self.data_prof - 1)
         for idx, _f, payload in r["blocks"]:
             self.rx.put(idx, payload)
         self.peer_busy = bool(r["flags"] & 8); self.peer_more = bool(r["flags"] & 2)

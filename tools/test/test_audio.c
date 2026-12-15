@@ -200,6 +200,38 @@ MW_TEST(test_cpa1_loopback_a3) { loopback(3, 1, 4, 20.f, true); }
 MW_TEST(test_cpa1_loopback_a6) { loopback(6, 2, 8, 24.f, true); }
 MW_TEST(test_cpa1_loopback_a0_noisy) { loopback(0, 0, 1, 3.f, true); }
 
+// ------------------------------------------------------------ R frames (v6.0, §6.7)
+static void r_channel(int16_t* x, size_t n, float snr_db, size_t lead, size_t w) {
+    double p = 0;
+    for (size_t i = 0; i < w; ++i) p += (double)x[lead + i] * x[lead + i];
+    const float sd = (float)sqrt(p / (double)w) * powf(10.f, -snr_db / 20.f);
+    for (size_t i = 0; i < n; ++i) {
+        float v = (float)x[i] + sd * gauss();
+        x[i] = (int16_t)lrintf(v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v);
+    }
+}
+
+MW_TEST(test_cpa1_r_frame_noisy) {
+    uint8_t f[CPA1_R_LEN];
+    cpa1_r_frame(f, CPA1_R_CALL, 0xDEADBEEFu, 3, -18, 1, 0);
+    const size_t lead = 3000, n = lead + CPA1_R_BURST_LEN + 3000;
+    int16_t* x = (int16_t*)calloc(n, sizeof(int16_t));
+    CHECK_EQ_INT(cpa1_r_burst(f, powf(10.f, -18.f / 20.f), x + lead, CPA1_R_BURST_LEN), CPA1_R_BURST_LEN);
+    r_channel(x, n, -3.f, lead, CPA1_R_BURST_LEN);        // below what A0 needs
+    size_t pos = 0, next = 0;
+    CHECK(cpa1_find_burst(x, n, 0, 0.25f, &pos, &next));
+    cpa1_r_t r;
+    CHECK(cpa1_r_receive(x, n, pos, &r));
+    CHECK_EQ_INT(r.type, CPA1_R_CALL);
+    CHECK_EQ_INT(r.link_id, 0xDEADBEEFu);
+    CHECK_EQ_INT(r.try_no, 3);
+    CHECK_EQ_INT(r.level, -18);
+    // an OFDM burst is not a CALL
+    memset(x, 0, n * sizeof(int16_t));
+    CHECK(!cpa1_r_receive(x, n, lead, &r));
+    free(x);
+}
+
 // ------------------------------------------------------------ device endpoint
 static size_t h_stub(const uint8_t* m, size_t n, uint8_t* o, size_t cap) { (void)m; (void)n; (void)o; (void)cap; return 0; }
 static bool   l_stub(uint8_t* lv, char* line, size_t cap) { (void)lv; (void)line; (void)cap; return false; }
@@ -224,6 +256,41 @@ MW_TEST(test_cpa1_dev_listens_only) {
     CHECK(!cpa1_dev_on_burst(d, &r, 1200));
     cpa1_dev_status(d, &st);
     CHECK_EQ_INT(st.state, CPA1_S_LISTEN);
+    cpa1_dev_destroy(d);
+}
+
+MW_TEST(test_cpa1_dev_call) {
+    cpa1_dev_port_t port = { h_stub, l_stub, b_stub, NULL, NULL, NULL };
+    cpa1_dev_t* d = cpa1_dev_create(&port, 70);
+    CHECK(d != NULL);
+    if (!d) return;
+    cpa1_status_t st;
+    cpa1_dev_status(d, &st);
+    CHECK_EQ_INT(st.prof_tx, 0);                             // v6.0: starts at A0/C0
+    CHECK_EQ_INT(st.ctrl_tx, 0);
+    cpa1_r_t c;
+    memset(&c, 0, sizeof c);
+    c.type = CPA1_R_CALL; c.link_id = 0x1234; c.try_no = 2; c.snr = 20.f;
+    uint8_t f[CPA1_R_LEN];
+    float lv = 0;
+    CHECK(cpa1_dev_on_call(d, &c, 1000, f, &lv));
+    CHECK(fabsf(lv - (CPA1_V_START + 2 * CPA1_V_STEP)) < 0.01f);
+    CHECK_EQ_INT(f[0], CPA1_R_ANSWER);
+    CHECK_EQ_INT(f[6], 2);
+    CHECK_EQ_INT((int8_t)f[8], 40);                          // SNR x2
+    c.try_no = 9;
+    CHECK(cpa1_dev_on_call(d, &c, 1500, f, &lv));
+    CHECK(fabsf(lv - CPA1_V_MAX_PRE) < 0.01f);                // never above -12 before the code
+    c.type = CPA1_R_ANSWER;
+    CHECK(!cpa1_dev_on_call(d, &c, 1600, f, &lv));            // only CALLs are answered
+    // the first OFDM burst of the new link starts at the ANSWER's level
+    static cpa1_rx_t r;
+    memset(&r, 0, sizeof r);
+    r.ok = true; r.link_id = 0x1234; r.snr_da = 20;
+    cpa1_dev_on_burst(d, &r, 3000);
+    cpa1_dev_status(d, &st);
+    CHECK(fabsf(st.level_dbfs - CPA1_V_MAX_PRE) < 0.01f);
+    CHECK_EQ_INT(st.prof_tx, 0);
     cpa1_dev_destroy(d);
 }
 
@@ -511,7 +578,9 @@ int main(void) {
     RUN_TEST(test_cpa1_loopback_a3);
     RUN_TEST(test_cpa1_loopback_a6);
     RUN_TEST(test_cpa1_loopback_a0_noisy);
+    RUN_TEST(test_cpa1_r_frame_noisy);
     RUN_TEST(test_cpa1_dev_listens_only);
+    RUN_TEST(test_cpa1_dev_call);
     RUN_TEST(test_cpa1_dev_code_v2);
     RUN_TEST(test_cpa1_dev_wrong_code);
     RUN_TEST(test_cpa1_dev_paired);

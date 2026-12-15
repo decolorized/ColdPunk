@@ -56,6 +56,11 @@ typedef enum { SS_IDLE, SS_WAIT_CONFIRM, SS_CONFIRMED, SS_ABORTED, SS_CLOSED } s
 struct cpa1_dev {
     cpa1_dev_port_t port;
     float    max_level;
+    // v6.0 (§7.1): level of the last ANSWER to a CALL, the start level of the
+    // next new link_id for CPA1_T_HINT_MS
+    bool     hint_ok;
+    float    hint_level;
+    uint32_t hint_ms;
     // ---- tx stream (stream offsets are absolute; tbuf[0] = offset tbase)
     uint8_t* tbuf;
     uint32_t tbase, tlen, tcut;              // written / cut into blocks (absolute)
@@ -172,13 +177,13 @@ static void link_reset(cpa1_dev_t* d, uint32_t link_id) {
     memset(d->recs, 0, sizeof d->recs); d->nrec = 0;
     d->ne = 0; mw_memzero(d->ooo, sizeof d->ooo); d->olen = 0;
     d->link_id = link_id; d->seq = 0;
-    d->data_prof = 2; d->ctrl_prof = 1; d->tx_mask_id = 0;
+    d->data_prof = CPA1_START_DATA; d->ctrl_prof = CPA1_START_CTRL; d->tx_mask_id = 0;   // v6.0: A0/C0
     memset(d->tx_mask_ok, 0, sizeof d->tx_mask_ok);
     memset(d->rx_mask_ptr, 0, sizeof d->rx_mask_ptr);
     d->level = CPA1_V_START;
     d->heard_any = d->sent_any = d->peer_tagged = false;
     d->miss = 0; d->ack_seq = 0xFFFF; d->have_meas = false;
-    d->peer_rec = 2; d->max_data_s = 8.0f;
+    d->peer_rec = CPA1_START_DATA; d->max_data_s = 8.0f;
     d->prop_id = 0; d->next_mask_id = 1; d->vol_req = 0; d->heard_bad = 0;
     d->clean = d->hold = 0; d->vol_useless = false; d->last_req = 0; d->last_snr = 0;
     d->hs_cap = CPA1_MAX_PROFILE; d->new_link = false;
@@ -720,20 +725,18 @@ static void recommend(cpa1_dev_t* d, const cpa1_rx_t* r) {
     int cur = r->data_prof, nb = r->nblk, bad = (int)r->blocks_bad;
     int rec;
     if (d->hold) d->hold--;
-    if (nb && bad * 4 >= nb) {
-        rec = best < cur - 2 ? best : cur - 2; if (rec < 0) rec = 0;
-        d->clean = 0; d->hold = 10;
-    } else if (nb && bad * 10 >= nb) {
-        rec = best < cur - 1 ? best : cur - 1; if (rec < 0) rec = 0;
+    // v6.0 (owner 2026-12-15): smooth, one profile step per burst up or down
+    if (nb && bad * 10 >= nb) {
+        rec = cur > 0 ? cur - 1 : 0;
         d->clean = 0; d->hold = 10;
     } else {
         if (nb) d->clean++;
         rec = cur;
-        if (best > cur && d->clean >= 1) { rec = best < cur + 2 ? best : cur + 2; d->clean = 0; }
+        if (best > cur && d->clean >= 1) { rec = cur + 1; d->clean = 0; }
         else if (best <= cur && d->clean >= 3 && d->hold == 0 && cur < CPA1_MAX_PROFILE && snr >= TH[cur + 1] - 2.0f) {
             rec = cur + 1; d->clean = 0;
         }
-        if (best < cur - 1) rec = best + 1;
+        if (best < cur - 1) rec = cur - 1;          // the measure collapsed: one step down
     }
     d->peer_rec = (uint8_t)(rec > CPA1_MAX_PROFILE ? CPA1_MAX_PROFILE : rec);
     // mask: data carriers far below the median
@@ -842,15 +845,21 @@ static bool on_ack(cpa1_dev_t* d, const uint8_t* ack, const uint8_t* hdr) {
     if (d->sent_any && ack_seq != (uint16_t)(d->seq - 1)) d->miss++;
     else d->miss = 0;
     uint8_t lim = tagged ? CPA1_MAX_PROFILE : 3;
-    uint8_t dp = rec < lim ? rec : lim;
+    // §8.1 v6.0: one profile step per ACK towards the recommendation
+    const int cur = d->data_prof;
+    int dp = rec;
+    if (dp > cur + 1) dp = cur + 1;
+    if (dp < cur - 1) dp = cur - 1;
+    if (dp > lim) dp = lim;
     if (dp > CPA1_MAX_PROFILE) dp = CPA1_MAX_PROFILE;
-    d->data_prof = dp;
+    if (heard_bad && dp > cur) dp = cur;          // never faster while the peer cannot decode
+    d->data_prof = (uint8_t)(dp < 0 ? 0 : dp);
     float vmax = tagged ? d->max_level : (d->max_level < CPA1_V_MAX_PRE ? d->max_level : CPA1_V_MAX_PRE);
     if (heard_bad && !tagged) {
         if (d->level < vmax) { if (!d->miss) d->miss = 1; }
         else rung_down(d);
     } else if (heard_bad) {
-        d->data_prof = d->data_prof >= 2 ? d->data_prof - 2 : 0;
+        d->data_prof = cur > 0 ? (uint8_t)(cur - 1) : 0;
         if (d->ctrl_prof) d->ctrl_prof--;
     } else if (d->ctrl_prof < 2 && rec >= 3) {
         d->ctrl_prof++;
@@ -904,7 +913,11 @@ bool cpa1_dev_on_burst(cpa1_dev_t* d, const cpa1_rx_t* r, uint32_t now_ms) {
     if (d->fails >= CPA1_N_FAIL && d->ss != SS_CONFIRMED) return false;   // §10.2: no more guesses
     if (r->link_id != d->link_id) {
         if (d->ss != SS_CONFIRMED) {
+            const bool hint = d->hint_ok && now_ms - d->hint_ms <= CPA1_T_HINT_MS;
+            const float hl = d->hint_level;
             link_reset(d, r->link_id);                       // new PC connection: quiet start again
+            if (hint) d->level = hl;                         // v6.0: ...or where the ANSWER was heard
+            d->hint_ok = false;
         } else {
             d->new_link = true;                              // §7.1: do not answer, ask the user
             return false;
@@ -923,7 +936,7 @@ bool cpa1_dev_on_burst(cpa1_dev_t* d, const cpa1_rx_t* r, uint32_t now_ms) {
         d->heard_bad = 1;
         if (d->ss == SS_CONFIRMED) {
             if (d->ctrl_prof) d->ctrl_prof--;
-            d->data_prof = d->data_prof >= 2 ? d->data_prof - 2 : 0;
+            if (d->data_prof) d->data_prof--;            // v6.0: one step
         }
     }
     for (unsigned i = 0; i < r->nblocks_ok; ++i) rx_put(d, r->blk_idx[i], r->blk_data[i], r->blk_len[i]);
@@ -942,6 +955,23 @@ void cpa1_dev_tick(cpa1_dev_t* d, uint32_t now_ms) {
         else link_reset(d, 0);
         d->clock_ok = false;
     }
+}
+
+bool cpa1_dev_on_call(cpa1_dev_t* d, const cpa1_r_t* r, uint32_t now_ms,
+                      uint8_t frame[CPA1_R_LEN], float* level) {
+    if (r->type != CPA1_R_CALL || r->link_id == 0) return false;
+    if (d->ss == SS_CONFIRMED) return false;                          // §7.1: busy with a PC
+    if (d->fails >= CPA1_N_FAIL) return false;                        // §10.2: no more guesses
+    float vmax = d->max_level < CPA1_V_MAX_PRE ? d->max_level : CPA1_V_MAX_PRE;
+    float lv = CPA1_V_START + CPA1_V_STEP * (float)r->try_no;
+    if (lv > vmax) lv = vmax;
+    d->hint_ok = true; d->hint_level = lv; d->hint_ms = now_ms;
+    float s2 = 2.0f * r->snr;
+    int q = (int)lrintf(s2 < -128.0f ? -128.0f : s2 > 127.0f ? 127.0f : s2);
+    cpa1_r_frame(frame, CPA1_R_ANSWER, r->link_id, r->try_no, (int8_t)lrintf(lv), (uint8_t)(int8_t)q,
+                 CPA1_MAX_PROFILE);
+    *level = lv;
+    return true;
 }
 
 size_t cpa1_dev_max_burst(void) {
