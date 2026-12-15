@@ -248,7 +248,8 @@ class AudioTransport:
         try:
             cands = self.pairing.candidates("audio")
             key = self.pairing.key(create=False) if cands else None
-        except Exception:
+        except Exception as e:      # a locked file (another PC / user): the code as usual
+            self._status("sound: pairing not used: %s" % e)
             cands, key = [], None
         if not cands or not key:
             return False

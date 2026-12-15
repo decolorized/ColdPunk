@@ -69,9 +69,15 @@ code the device shows "[ ] Запомнить этот ПК"; tick it and the ne
 connections of this PC need no code (both sides prove their stored keys, so
 neither the PC nor the device can be swapped; signing and exports are still
 confirmed on the device). The keys are in pairing.json (%APPDATA%\ColdPunk or
-~/.coldpunk; whoever copies it can connect without the code, not sign).
-`--pairs` lists the paired devices, `--forget-pairing` forgets them all,
-`--no-pair` uses the code this time. On the device: Settings -> Paired PCs.
+~/.coldpunk). Since 2026-12-15 the file is encrypted and works only here:
+Windows - with a key in the TPM plus DPAPI (or DPAPI alone without a TPM),
+Linux/macOS - with the key in the OS keyring when the "keyring" package and a
+real keyring are there (else a plain file, mode 0600). An old file is
+converted on first use; a copy on another PC or user is refused (pairing off,
+the code as usual). COLDPUNK_PAIRING_PROTECT=auto|tpm|dpapi|keyring|none.
+`--pairs` lists the paired devices and the protection, `--forget-pairing`
+forgets them all, `--no-pair` uses the code this time. On the device:
+Settings -> Paired PCs.
 
 If the device resets in the middle of a command (it says "read error" or the
 port vanishes), the tool waits up to 10 s for it to come back and prints why it
@@ -1205,7 +1211,19 @@ def main(argv=None):
             print("pairing is turned off (COLDPUNK_PAIRING=off)", file=sys.stderr)
             return 0
         if args.pairs:
-            devs = st.devices()
+            from pairing import PairingLocked
+            try:
+                devs = st.devices()
+            except PairingLocked as e:
+                print("pairing file %s cannot be used here: %s" % (st.path, e), file=sys.stderr)
+                return 1
+            prot = st.protection
+            print("pairing file %s, protection: %s" % (
+                st.path, {"tpm": "TPM + DPAPI (this PC and user only)",
+                          "dpapi": "DPAPI (this Windows user on this PC only)",
+                          "keyring": "OS keyring (this user only)",
+                          "none": "none - plain file, mode 0600",
+                          None: "no file yet"}.get(prot, prot)))
             for r in devs:
                 print("%-5s %-28s ID %-10s key %s..." % (r.get("kind"), r.get("name") or "-",
                                                          r.get("device_id") or "-", r["dev_pub"][:16]))

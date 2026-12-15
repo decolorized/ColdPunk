@@ -250,7 +250,8 @@ class BleTransport:
             nid = None
         try:
             cands = self.pairing.candidates("ble", nid)
-        except Exception:
+        except Exception as e:      # a locked file (another PC / user): the code as usual
+            self._status("Bluetooth: pairing not used: %s" % e)
             cands = []
         if not cands:
             return False
