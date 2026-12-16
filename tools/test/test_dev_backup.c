@@ -114,7 +114,12 @@ static mw_err_t f_remount(void* c) {
     }
     return MW_OK;
 }
-static mw_err_t slot_check(void* c, const mw_bk_part_t* p) { (void)c; (void)p; g_slot_checks++; return g_slot_ok ? MW_OK : MW_ERR_SIGNATURE; }
+static uint32_t g_slot_bad_at = 0xFFFFFFFFu;   // one slot that fails the check
+static mw_err_t slot_check(void* c, const mw_bk_part_t* p) {
+    (void)c; g_slot_checks++;
+    if (p->offset == g_slot_bad_at) return MW_ERR_SIGNATURE;
+    return g_slot_ok ? MW_OK : MW_ERR_SIGNATURE;
+}
 static void rng(void* c, uint8_t* b, size_t n) { (void)c; for (size_t i = 0; i < n; i++) b[i] = (uint8_t)rand(); }
 static mw_err_t auth(void* c, const uint8_t* m, size_t n, uint8_t out[32]) {
     (void)c; if (!g_haskey) return MW_ERR_NOT_SUPPORTED;
@@ -170,6 +175,7 @@ static void reset_all(void) {
     g_open = g_wr = -1; g_remounts = 0; g_flip_after_remount = -1;
     g_haskey = true; g_slot_ok = 1; g_slot_checks = 0; g_wipe_writes = 0; g_erases = 0; g_erase_fail = 0;
     g_corrupt_flash_at = 0xFFFFFFFFu;
+    g_slot_bad_at = 0xFFFFFFFFu;
     memset(g_key, 0x42, 32);
     srand(7);
     for (uint32_t i = 0; i < FL; i++) g_fl[i] = (uint8_t)rand();
@@ -455,6 +461,54 @@ MW_TEST(test_wipe_without_card_erase) {
     CHECK(ffind(MET) == NULL);
 }
 
+// 0.3.43: a copy described without the key must not pass on a keyed device
+// (its description is only hashed, and the MAC hash is not secret).
+MW_TEST(test_unkeyed_copy_refused_on_keyed_device) {
+    mw_bk_io_t x = io();
+    mw_bk_meta_t m, cur, r;
+    mw_bk_plan_t p;
+    mw_bk_why_t why;
+    uint8_t b[MW_BK_META_LEN];
+    reset_all();
+    make_copy(&m);
+    m.flags &= (uint8_t)~MW_BK_F_KEY;              // forged: flag dropped
+    memset(m.tag, 0, 32);
+    CHECK_EQ_INT(mw_bk_meta_write(&m, b, auth, NULL), MW_OK);
+    CHECK_EQ_INT(mw_bk_meta_read(b, sizeof b, &r, auth, NULL), MW_OK);
+    CHECK_EQ_INT(x.f_put(x.ctx, MET, b, sizeof b), MW_OK);
+    g_fl[0x91000] ^= 1;
+    scan_now(&cur);                                 // the device has the key
+    mw_bk_plan(&r, &cur, &p);
+    CHECK_EQ_INT(p.why, MW_BK_OTHER_DEVICE);
+    mw_bk_meta_t self;
+    self_meta(&self);
+    CHECK_EQ_INT(mw_bk_check(&x, &self, BIN, MET, &r, &why), MW_OK);
+    CHECK_EQ_INT(why, MW_BK_OTHER_DEVICE);
+}
+
+// 0.3.43: another firmware slot written from the card that fails the check is
+// made unbootable (first sector erased); the rest of the restore goes on.
+MW_TEST(test_restore_bad_other_slot_is_disabled) {
+    mw_bk_io_t x = io();
+    mw_bk_meta_t m, cur;
+    mw_bk_plan_t p;
+    int failed;
+    reset_all();
+    make_copy(&m);
+    for (uint32_t i = 0x50000; i < 0x90000; i++) g_fl[i] ^= 0x5A;   // app1 changed
+    g_fl[0x91000] ^= 1;
+    scan_now(&cur);                                 // runs app0 = boot of the copy
+    mw_bk_plan(&m, &cur, &p);
+    CHECK_EQ_INT(p.why, MW_BK_OK);
+    CHECK_EQ_INT(p.act[3], MW_BK_WRITE);
+    CHECK(!p.boot_check);
+    g_slot_bad_at = 0x50000;
+    CHECK_EQ_INT(mw_bk_restore(&x, BIN, &m, &p, &failed), MW_OK);
+    CHECK(g_slot_checks >= 1);
+    CHECK(g_fl[0x50000] == 0xFF && g_fl[0x50FFF] == 0xFF);   // app1 header erased
+    CHECK(g_fl[0x51000] != 0xFF || g_fl[0x51001] != 0xFF);   // body written
+}
+
 int main(void)
 {
     RUN_TEST(test_paths_and_meta_roundtrip);
@@ -467,5 +521,7 @@ int main(void)
     RUN_TEST(test_restore_epoch_and_flash_readback);
     RUN_TEST(test_wipe_overwrites_then_removes);
     RUN_TEST(test_wipe_without_card_erase);
+    RUN_TEST(test_unkeyed_copy_refused_on_keyed_device);
+    RUN_TEST(test_restore_bad_other_slot_is_disabled);
     return mw_test_summary();
 }

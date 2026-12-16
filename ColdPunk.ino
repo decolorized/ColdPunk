@@ -29,6 +29,7 @@
 #include "src/config/app_config.h"
 #include "src/hal/hal.h"
 #include "src/hal/log.h"
+#include "src/hal/mem_guard.h"
 #include "src/crypto/random.h"
 #include "src/crypto/chacha.h"
 #include "src/monero/bulletproof_plus.h"
@@ -123,6 +124,7 @@ static void log_boot_diagnostics(void) {
     MW_LOGI("boot", "internal heap: %u B free, largest block %u B",
             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+    mw_mem_guard_report();
     if (mw_hal_last_crash(nullptr, nullptr)) {
         // Details (operation, stage) only after unlock: flows.cpp reports them.
         MW_LOGE("boot", "the previous run crashed; details after unlock");

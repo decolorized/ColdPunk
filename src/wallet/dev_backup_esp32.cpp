@@ -379,6 +379,7 @@ extern "C" int mw_bk_list(mw_bk_file_t* out, int max)
                 f.readable = r == MW_OK || r == MW_ERR_SIGNATURE || r == MW_ERR_NOT_SUPPORTED ||
                              r == MW_ERR_CHECKSUM;
                 f.ours = r == MW_OK && memcmp(m.mac_hash, self.mac_hash, 32) == 0 &&
+                         (m.flags & MW_BK_F_KEY) == (self.flags & MW_BK_F_KEY) &&
                          (!(m.flags & MW_BK_F_KEY) || memcmp(m.tag, self.tag, 32) == 0);
                 if (f.readable) snprintf(f.version, sizeof f.version, "%s", m.version);
                 for (int k = 0; k < cnt; k++) {

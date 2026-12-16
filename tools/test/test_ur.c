@@ -484,6 +484,29 @@ MW_TEST(test_roundtrip_mixed_parts_only) {
     mw_ur_encoder_free(e);
 }
 
+MW_TEST(test_decoder_mixed_part_of_one_part_message) {
+    // 0.3.43: "ur:bytes/7-1/..." (a mixed part number for a 1-part message)
+    // used to write through a NULL mixing table. It must decode as part 1.
+    static const uint8_t msg[10] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+    const uint32_t crc = mw_ur_crc32(msg, sizeof msg);
+    uint8_t c[32];
+    size_t n = 0;
+    c[n++] = 0x85; c[n++] = 0x07; c[n++] = 0x01; c[n++] = 0x0A;
+    c[n++] = 0x1A; c[n++] = (uint8_t)(crc >> 24); c[n++] = (uint8_t)(crc >> 16);
+    c[n++] = (uint8_t)(crc >> 8); c[n++] = (uint8_t)crc;
+    c[n++] = 0x4A; memcpy(c + n, msg, sizeof msg); n += sizeof msg;
+    char part[256];
+    const int k = snprintf(part, sizeof part, "ur:bytes/7-1/");
+    CHECK(mw_bytewords_encode_minimal(c, n, part + k, sizeof part - (size_t)k) > 0);
+    uint8_t out[64];
+    mw_ur_decoder* d = mw_ur_decoder_new(out, sizeof out);
+    CHECK(d != NULL);
+    if (!d) return;
+    CHECK_EQ_INT(mw_ur_decoder_receive(d, part), MW_OK);
+    CHECK(mw_ur_decoder_complete(d));
+    mw_ur_decoder_free(d);
+}
+
 MW_TEST(test_decoder_rejects_mismatched_headers) {
     uint8_t payload[600];
     for (size_t i = 0; i < sizeof payload; i++) payload[i] = (uint8_t)i;
@@ -727,6 +750,7 @@ int main(void) {
     RUN_TEST(test_roundtrip_2kb_50byte_fragments);
     RUN_TEST(test_roundtrip_sizes);
     RUN_TEST(test_roundtrip_mixed_parts_only);
+    RUN_TEST(test_decoder_mixed_part_of_one_part_message);
     RUN_TEST(test_decoder_rejects_mismatched_headers);
     RUN_TEST(test_decoder_rejects_foreign_type);
     RUN_TEST(test_decoder_rejects_oversized_message);

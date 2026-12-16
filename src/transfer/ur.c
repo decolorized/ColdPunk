@@ -418,6 +418,18 @@ static void ur_choose_fragments(uint32_t seq_num, uint32_t seq_len,
         if (out_count) *out_count = 1;
         return;
     }
+    // seq_len == 1 has no mixing table (scratch is only allocated for
+    // seq_len > 1), and every mixed part of a 1-part message is that part.
+    // Without this guard a crafted "x/5-1" part wrote through NULL.
+    if (seq_len <= 1) {
+        if (seq_len == 1) bits_set(out, 0);
+        if (out_count) *out_count = seq_len;
+        return;
+    }
+    if (!sc || !sc->idx || sc->n < seq_len) {    // never index past scratch
+        if (out_count) *out_count = 0;
+        return;
+    }
     uint8_t seed[8];
     be32_put(seed, seq_num);
     be32_put(seed + 4, checksum);

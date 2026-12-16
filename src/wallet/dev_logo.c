@@ -128,6 +128,7 @@ mw_err_t mw_bmp_fit(mw_bmp_read_fn rd, void* ctx, int side,
         ncol = get32(dh + 32);
     }
     const bool top_down = H < 0;
+    if (H == INT32_MIN || W == INT32_MIN) return MW_ERR_RANGE;   // -H would overflow
     if (top_down) H = -H;
     if (W <= 0 || H <= 0) return MW_ERR_RANGE;
     if (W > MW_BMP_MAX_SIDE || H > MW_BMP_MAX_SIDE) return MW_ERR_RANGE;

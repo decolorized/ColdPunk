@@ -309,6 +309,10 @@ mw_err_t mw_bk_create(const mw_bk_io_t* io, const mw_bk_meta_t* self,
 // ---- check a copy -----------------------------------------------------------------------
 static bool same_device(const mw_bk_meta_t* a, const mw_bk_meta_t* b) {
     if (memcmp(a->mac_hash, b->mac_hash, 32) != 0) return false;
+    // The KEY flag is read from the file itself: a copy without it is only
+    // hashed, so on a device that has the key such a copy could be forged
+    // (the MAC hash is not secret). Both sides must agree on it.
+    if ((a->flags & MW_BK_F_KEY) != (b->flags & MW_BK_F_KEY)) return false;
     if ((a->flags & MW_BK_F_KEY) && memcmp(a->tag, b->tag, 32) != 0) return false;
     return true;
 }
@@ -530,6 +534,11 @@ mw_err_t mw_bk_restore(const mw_bk_io_t* io, const char* bin, const mw_bk_meta_t
                 e = MW_ERR_SIGNATURE;
             }
             boot_checked = true;
+        } else if (is_app(p) && io->slot_check && io->slot_check(io->ctx, p) != MW_OK) {
+            // Another firmware slot from the card that does not pass the same
+            // check: otadata from the card (or a later rollback) could select
+            // it. Without its first sector the bootloader passes over it.
+            (void)io->fl_erase(io->ctx, p->offset, MW_BK_SECTOR);
         }
     }
     io->f_rclose(io->ctx);
