@@ -61,8 +61,12 @@ void mw_kb_scroll_build(mw_kb_state_t* st) {
     mw_kb_fill_cells(st);
 
     const lv_coord_t cap_w  = strip_cap_w(m);
-    const lv_coord_t cap_h  = m->compact ? m->bar_h
+    // 0.3.50, slim: bar_h is one small text line there; letters get a body
+    // line, the special row below one small line + 2.
+    const lv_coord_t cap_h  = m->slim ? (lv_coord_t)(lv_font_get_line_height(m->font_body) + 1)
+                            : m->compact ? m->bar_h
                                          : (lv_coord_t)(m->bar_h * 3 / 2);
+    const lv_coord_t sp_h   = m->slim ? (lv_coord_t)(m->bar_h + 2) : m->row_h;
     const uint8_t    vis    = strip_visible(m);
 
     lv_obj_t* row = lv_obj_create(st->page.body);
@@ -118,7 +122,7 @@ void mw_kb_scroll_build(mw_kb_state_t* st) {
     lv_obj_t* sp = lv_obj_create(st->page.body);
     lv_obj_remove_style_all(sp);
     lv_obj_set_width(sp, lv_pct(100));
-    lv_obj_set_height(sp, m->row_h);
+    lv_obj_set_height(sp, sp_h);
     lv_obj_set_flex_flow(sp, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(sp, m->gap, LV_PART_MAIN);
     lv_obj_set_flex_align(sp, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER,
@@ -128,7 +132,7 @@ void mw_kb_scroll_build(mw_kb_state_t* st) {
 
     const lv_coord_t sw = (lv_coord_t)((m->w - 2 * m->pad - 3 * m->gap) / 4);
     for (int i = SCROLL_SPECIAL_FIRST; i < MW_KB_GRID_CELLS; i++) {
-        mw_kb_make_key(st, sp, i, sw, m->row_h);
+        mw_kb_make_key(st, sp, i, sw, sp_h);
     }
 
     st->area    = MW_KB_AREA_KEYS;

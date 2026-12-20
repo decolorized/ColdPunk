@@ -118,6 +118,8 @@ typedef struct {
     mw_tier_t  tier;
     bool       compact;        // MW_TIER_TINY: no status bar, one-line rows
     bool       landscape;      // w > h
+    bool       slim;           // 0.3.50: compact AND no touch (128x64 OLED +
+                               // buttons): no on-screen [<]/[OK], low buttons
 
     lv_coord_t pad;            // outer padding of a page
     lv_coord_t gap;            // spacing between siblings

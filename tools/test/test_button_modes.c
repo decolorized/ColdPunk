@@ -173,6 +173,26 @@ MW_TEST(test_three_up_passthrough) {
     CHECK_EQ_INT(presses(MW_BTN_DOWN), 0);
 }
 
+MW_TEST(test_left_right_only) {
+    const uint32_t lr4 = B(MW_BTN_LEFT) | B(MW_BTN_RIGHT) | B(MW_BTN_SELECT) | B(MW_BTN_BACK);
+    CHECK_EQ_INT(mw_bmode_for(lr4), MW_BMODE_FOUR);
+    CHECK_EQ_INT(mw_bmode_logical(lr4), FOUR);
+    CHECK_EQ_INT(mw_bmode_for(B(MW_BTN_RIGHT) | B(MW_BTN_SELECT)), MW_BMODE_TWO);
+    mw_bmap_t m; mw_bmap_init(&m, lr4); nev = 0;
+    uint32_t t = run(&m, 0, 0, 20);
+    t = run(&m, B(MW_BTN_LEFT), t, t + 60);
+    t = run(&m, 0, t, t + 20);
+    t = run(&m, B(MW_BTN_RIGHT), t, t + 60);
+    t = run(&m, 0, t, t + 20);
+    CHECK_EQ_INT(presses(MW_BTN_UP), 1);
+    CHECK_EQ_INT(presses(MW_BTN_DOWN), 1);
+    CHECK_EQ_INT(presses(MW_BTN_LEFT) + presses(MW_BTN_RIGHT), 0);
+    // five buttons, no DOWN: RIGHT plays DOWN, LEFT stays LEFT
+    CHECK_EQ_INT(mw_bmode_remap(B(MW_BTN_RIGHT), B(MW_BTN_UP) | B(MW_BTN_LEFT) | B(MW_BTN_RIGHT) |
+                                B(MW_BTN_SELECT) | B(MW_BTN_BACK)), B(MW_BTN_DOWN));
+    CHECK_EQ_INT(mw_bmode_remap(B(MW_BTN_LEFT), SIX), B(MW_BTN_LEFT));
+}
+
 int main(void) {
     RUN_TEST(test_mode_detect);
     RUN_TEST(test_full_passthrough);
@@ -185,5 +205,6 @@ int main(void) {
     RUN_TEST(test_two_select_passthrough);
     RUN_TEST(test_game_wrap_moves);
     RUN_TEST(test_three_up_passthrough);
+    RUN_TEST(test_left_right_only);
     return mw_test_summary();
 }

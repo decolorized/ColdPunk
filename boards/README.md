@@ -286,9 +286,13 @@ picks the mode from what is wired (`src/ui/button_modes.h`, boot log line
 
 | Wired | Mode | How it is used |
 | --- | --- | --- |
-| UP DOWN LEFT RIGHT SELECT BACK (or an encoder for LEFT/RIGHT) | full | as before |
-| UP DOWN SELECT BACK | four | UP/DOWN walk every key of the keyboards in reading order (held = repeat); long dialog texts scroll with UP/DOWN first, the focus moves at the end of the text; Minesweeper: short UP/DOWN = previous/next cell (wraps to the next row), held UP/DOWN = a row up/down |
+| UP DOWN LEFT RIGHT SELECT BACK | full | as before |
+| UP DOWN SELECT BACK, or LEFT RIGHT SELECT BACK (0.3.50: a missing UP is played by LEFT, a missing DOWN by RIGHT) | four | UP/DOWN walk every key of the keyboards in reading order (held = repeat); long dialog texts scroll with UP/DOWN first, the focus moves at the end of the text; Minesweeper: short UP/DOWN = previous/next cell (wraps to the next row), held UP/DOWN = a row up/down |
 | SELECT + one more (use `BUTTON_DOWN`), or UP DOWN SELECT without BACK | two | the other button (NAV): short = DOWN (next), **double** (second press within 0.3 s) = UP (previous), held 0.6 s and released = BACK (back / delete a character), held 2 s = long BACK (leave / cancel). SELECT works as before (short = OK, held 0.6 s = done / flag). Minesweeper: NAV = next cell, double NAV = next row (both wrap), NAV 0.6 s = flag mode, NAV 2 s = new game |
+
+On 128x64 button boards (0.3.50, `mw_metrics()->slim`) the screens drop
+their on-screen [<] / [OK] / [Back] / [Cancel] keys: BACK and a long SELECT do
+the same, and the text gets the room.
 
 Two-button wiring example: `BUTTON_DOWN 5`, `BUTTON_SELECT 15`, all other
 `BUTTON_*` `-1`, no encoder. In the two-button mode a single NAV press is

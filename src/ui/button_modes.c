@@ -9,8 +9,28 @@
 
 #define ARROWS (BIT(MW_BTN_UP) | BIT(MW_BTN_DOWN) | BIT(MW_BTN_LEFT) | BIT(MW_BTN_RIGHT))
 
+// 0.3.49 (owner: "в сапере, когда нет кнопок вверх-вниз, не перейти на другую
+// строку"): a missing UP is played by LEFT, a missing DOWN by RIGHT. The
+// UI moves through lists with UP/DOWN only, so LEFT/RIGHT without UP/DOWN
+// used to leave menus and the game stuck on one row.
+uint32_t mw_bmode_remap(uint32_t mask, uint32_t present) {
+    const bool full = (present & ARROWS) == ARROWS;
+    if (full) return mask;
+    uint32_t out = mask;
+    if (!(present & BIT(MW_BTN_UP)) && (present & BIT(MW_BTN_LEFT))) {
+        out &= ~BIT(MW_BTN_LEFT);
+        if (mask & BIT(MW_BTN_LEFT)) out |= BIT(MW_BTN_UP);
+    }
+    if (!(present & BIT(MW_BTN_DOWN)) && (present & BIT(MW_BTN_RIGHT))) {
+        out &= ~BIT(MW_BTN_RIGHT);
+        if (mask & BIT(MW_BTN_RIGHT)) out |= BIT(MW_BTN_DOWN);
+    }
+    return out;
+}
+
 mw_bmode_t mw_bmode_for(uint32_t present) {
-    if ((present & LR) == LR) return MW_BMODE_FULL;
+    present = mw_bmode_remap(present, present);
+    if ((present & ARROWS) == ARROWS) return MW_BMODE_FULL;
     // SELECT and no BACK (or BACK but no arrow): one button has to do the
     // moving AND the going back - the gestures of the two-button mode.
     if ((present & BIT(MW_BTN_SELECT)) &&
@@ -21,6 +41,7 @@ mw_bmode_t mw_bmode_for(uint32_t present) {
 }
 
 uint32_t mw_bmode_logical(uint32_t present) {
+    present = mw_bmode_remap(present, present);
     if (mw_bmode_for(present) == MW_BMODE_TWO)
         return (present & ARROWS) | BIT(MW_BTN_UP) | BIT(MW_BTN_DOWN) |
                BIT(MW_BTN_SELECT) | BIT(MW_BTN_BACK);
@@ -29,7 +50,9 @@ uint32_t mw_bmode_logical(uint32_t present) {
 
 void mw_bmap_init(mw_bmap_t* m, uint32_t present) {
     memset(m, 0, sizeof(*m));
+    m->present = present;
     m->mode = mw_bmode_for(present);
+    present = mw_bmode_remap(present, present);
     m->nav  = MW_BTN_NONE;
     if (m->mode == MW_BMODE_TWO) {
         static const mw_button_t order[] = { MW_BTN_DOWN, MW_BTN_UP, MW_BTN_RIGHT,
@@ -74,6 +97,7 @@ static void pass(mw_bmap_t* m, unsigned i, mw_button_t as, uint32_t phys, uint32
 int mw_bmap_poll(mw_bmap_t* m, uint32_t phys, uint32_t now, mw_bev_t* out, int cap) {
     int n = 0;
     if (!m || !out || cap <= 0) return 0;
+    phys = mw_bmode_remap(phys, m->present);
 
     if (m->mode != MW_BMODE_TWO || m->nav == MW_BTN_NONE) {
         for (unsigned i = MW_BTN_UP; i <= MW_BTN_BACK; i++)

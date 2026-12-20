@@ -245,6 +245,26 @@ static void build_metrics(const mw_hal_caps_t* c) {
     }
     s_m.cand_h = s_m.row_h;
 
+    // 0.3.50 (owner: "Переработай интерфейс на маленьких oled экранах"):
+    // 128x64 with buttons only. Every pixel row counts there: the old rows
+    // (font + 6..8 px) left a message 1.5 lines and pushed the seed letters
+    // off the panel. Rows hug the font, buttons use the small font, the
+    // keyboard header is one small text line (BACK and a long SELECT do what
+    // [<] and [OK] did), one row of two candidate words.
+    s_m.slim = s_m.compact && !s_m.touch;
+    if (s_m.slim) {
+        const lv_coord_t lb = (lv_coord_t)lv_font_get_line_height(s_m.font_body);
+        const lv_coord_t ls = (lv_coord_t)lv_font_get_line_height(s_m.font_small);
+        const lv_coord_t lt = (lv_coord_t)lv_font_get_line_height(s_m.font_title);
+        s_m.pad     = 0;
+        s_m.row_h   = (lv_coord_t)(lb + 2);
+        s_m.btn_h   = (lv_coord_t)(ls + 3);
+        s_m.title_h = lt;
+        s_m.bar_h   = ls;
+        s_m.cand_cols = 2; s_m.cand_rows = 1;
+        s_m.cand_h  = (lv_coord_t)(lb + 1);
+    }
+
     // 6x5 key hint: full inner width split in six, height capped by what is
     // left under the header, the typed line and the candidates.
     lv_coord_t inner_w = (lv_coord_t)(s_m.w - 2 * s_m.pad);
@@ -410,7 +430,7 @@ void mw_theme_button(lv_obj_t* btn) {
     lv_obj_set_style_bg_color(btn, s_p.surface, LV_PART_MAIN);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_text_color(btn, s_p.text, LV_PART_MAIN);
-    lv_obj_set_style_text_font(btn, s_m.font_body, LV_PART_MAIN);
+    lv_obj_set_style_text_font(btn, s_m.slim ? s_m.font_small : s_m.font_body, LV_PART_MAIN);
     lv_obj_set_style_radius(btn, s_m.mono ? 0 : 6, LV_PART_MAIN);
     // Buttons carry a visible edge on colour panels too (task2 item 14).
     lv_obj_set_style_border_width(btn, 1, LV_PART_MAIN);

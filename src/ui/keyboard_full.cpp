@@ -283,7 +283,8 @@ static void set_typed_line(mw_kb_state_t* st, const char* caption, const char* t
     if (avail <= 0) avail = (int32_t)(m->w - 2 * m->pad);
 
     char buf[MW_KB_TEXT_MAX + 48];
-    snprintf(buf, sizeof(buf), "%s: %s_", caption, typed);
+    if (caption) snprintf(buf, sizeof(buf), "%s: %s_", caption, typed);
+    else         snprintf(buf, sizeof(buf), "%s_", typed);
     if (text_px(font, buf, strlen(buf)) > avail) {
         const size_t tl = strlen(typed);
         const int32_t room = avail - text_px(font, "..._", 4);
@@ -334,7 +335,10 @@ void mw_kb_update_header(mw_kb_state_t* st) {
         // value the caller names (0.3.45: "Password", "Name", ...; owner:
         // "вместо input - password"). The header caption is cut to a few
         // letters on 128x64, so this line is what says what is typed there.
-        const char* caption = mw_kb_is_dict(st) ? TX(XSTR_WORD_START)
+        // 0.3.50, slim: the seed-word start shares the header row with
+        // "Word 3 of 16" and goes without a caption.
+        const char* caption = (mw_kb_is_dict(st) && mw_metrics()->slim) ? NULL
+                            : mw_kb_is_dict(st) ? TX(XSTR_WORD_START)
                             : (st->ctx.label && st->ctx.label[0]) ? st->ctx.label
                                                                   : TX(XSTR_INPUT);
         set_typed_line(st, caption, typed);
@@ -478,9 +482,13 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
         if (icon_w > cap) icon_w = cap;
         if (icon_w < m->bar_h) icon_w = m->bar_h;
     }
-    st->btn_back = head_button(st, head, LV_SYMBOL_LEFT, icon_w, kb_close_cb);
+    // 0.3.50, slim (128x64 + buttons): no [<] / [OK]. BACK (two buttons: NAV
+    // held 0.6 s / 2 s) and a long SELECT do the same; the room goes to the
+    // caption and the keys.
+    const bool slim = m->slim;
+    if (!slim) st->btn_back = head_button(st, head, LV_SYMBOL_LEFT, icon_w, kb_close_cb);
     const lv_coord_t ext = (ext_top > ext_bot) ? ext_top : ext_bot;
-    if (ext > 0) lv_obj_set_ext_click_area(st->btn_back, ext);
+    if (ext > 0 && st->btn_back) lv_obj_set_ext_click_area(st->btn_back, ext);
 
     const bool alt_wide = (st->ctx.mode == MW_KB_MODE_FREE_TEXT && st->ctx.alt_label &&
                            st->ctx.alt_wide);
@@ -497,6 +505,17 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
         }
         if (ext > 0) lv_obj_set_ext_click_area(st->btn_alt, ext);
     } else {
+    // 0.3.50, slim seed words: [ab_ ......  Word 3 of 16] in one row - the
+    // separate typed line cost the 12 px that pushed the keys off 128x64.
+    const bool head_prefix = slim && mw_kb_is_dict(st);
+    if (head_prefix) {
+        st->lbl_prefix = lv_label_create(head);
+        lv_obj_add_style(st->lbl_prefix, mw_style_mono(), LV_PART_MAIN);
+        lv_label_set_long_mode(st->lbl_prefix, LV_LABEL_LONG_CLIP);
+        lv_obj_set_width(st->lbl_prefix, 0);
+        lv_obj_set_flex_grow(st->lbl_prefix, 1);
+        lv_label_set_text(st->lbl_prefix, "");
+    }
     st->lbl_word = lv_label_create(head);
     lv_obj_add_style(st->lbl_word, mw_style_dim(), LV_PART_MAIN);
     // Caption or word counter: up to two lines when the header has room.
@@ -509,6 +528,11 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
     lv_obj_set_flex_grow(st->lbl_word, 1);
     lv_obj_set_style_text_align(st->lbl_word, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_label_set_text(st->lbl_word, "");
+    if (head_prefix) {
+        lv_obj_set_flex_grow(st->lbl_word, 0);
+        lv_obj_set_width(st->lbl_word, LV_SIZE_CONTENT);
+        lv_obj_set_style_text_align(st->lbl_word, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    }
     }
 
     // No [Clear] key: the backspace key cap deletes, long Back cancels.
@@ -522,14 +546,16 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
         if (ext > 0) lv_obj_set_ext_click_area(st->btn_alt, ext);
     }
 
-    st->btn_ok = head_button(st, head, LV_SYMBOL_OK, icon_w, kb_ok_cb);
-    if (ext > 0) lv_obj_set_ext_click_area(st->btn_ok, ext);
+    if (!slim) st->btn_ok = head_button(st, head, LV_SYMBOL_OK, icon_w, kb_ok_cb);
+    if (ext > 0 && st->btn_ok) lv_obj_set_ext_click_area(st->btn_ok, ext);
 
+    if (!(slim && mw_kb_is_dict(st) && !alt_wide)) {
     st->lbl_prefix = lv_label_create(root);
     lv_obj_add_style(st->lbl_prefix, mw_style_mono(), LV_PART_MAIN);
     lv_label_set_long_mode(st->lbl_prefix, LV_LABEL_LONG_CLIP);
     lv_obj_set_width(st->lbl_prefix, lv_pct(100));
     lv_label_set_text(st->lbl_prefix, "");
+    }
 
     st->cand_slots = 0;
     if (mw_kb_is_dict(st)) {
@@ -1021,11 +1047,9 @@ static void kb_build_job(void* arg) {
     st->btn_ok            = NULL;
     st->btn_alt           = NULL;
     st->head_col          = 0;
-    // Four-button boards (no LEFT/RIGHT): UP / DOWN walk everything.
-    {
-        const uint32_t lr = (1u << MW_BTN_LEFT) | (1u << MW_BTN_RIGHT);
-        st->linear = (mw_buttons_present() & lr) != lr;
-    }
+    // Fewer than four arrows (button_modes.h; also LEFT/RIGHT without
+    // UP/DOWN, 0.3.49): UP / DOWN walk everything in reading order.
+    st->linear = mw_ui_button_mode() != MW_BMODE_FULL;
 
     mw_ui_page_create(&st->page, NULL, false);
     mw_ui_page_set_escape(&st->page, kb_escape, st);

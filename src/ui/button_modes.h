@@ -7,7 +7,7 @@
 //  BACK, mw_button_t). This layer turns what the board really has into those
 //  logical events, so every screen keeps working:
 //
-//    FULL  LEFT and RIGHT wired (6 buttons, or an encoder): passed through.
+//    FULL  all four arrows wired (6 buttons): passed through.
 //    FOUR  UP, DOWN, SELECT, BACK (no LEFT/RIGHT): passed through; screens
 //          that need LEFT/RIGHT check mw_bmode() (the keyboards walk all keys
 //          in reading order, the game uses a double press, see screen_game).
@@ -58,6 +58,7 @@ typedef struct {
 
 typedef struct {
     mw_bmode_t  mode;
+    uint32_t    present;      // wired buttons, as given to mw_bmap_init
     mw_button_t nav;          // TWO: the physical NAV button
     uint32_t    prev;         // physical mask at the last poll
     uint32_t    down_ms[8];   // FULL/FOUR + SELECT in TWO: press time
@@ -70,6 +71,9 @@ typedef struct {
     bool        nav_second;   // this press started inside the double window
 } mw_bmap_t;
 
+// A missing UP is played by LEFT and a missing DOWN by RIGHT (0.3.49), so a
+// board with LEFT RIGHT SELECT BACK works like UP DOWN SELECT BACK.
+uint32_t   mw_bmode_remap(uint32_t mask, uint32_t present);
 // The mode for a set of wired buttons (mw_buttons_present() layout).
 mw_bmode_t mw_bmode_for(uint32_t present);
 // The logical buttons the UI can count on in that mode (same layout).

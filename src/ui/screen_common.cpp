@@ -427,9 +427,15 @@ lv_obj_t* mw_ui_button(lv_obj_t* parent, const char* text,
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
     lv_label_set_text(l, text ? text : "");
     lv_obj_set_width(l, lv_pct(100));
-    lv_obj_set_height(l, (lv_coord_t)lv_font_get_line_height(m->font_body));
+    lv_obj_set_height(l, (lv_coord_t)lv_font_get_line_height(m->slim ? m->font_small
+                                                                      : m->font_body));
     lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     lv_obj_center(l);
+    if (m->slim) {
+        lv_obj_set_style_pad_ver(b, 0, LV_PART_MAIN);
+        lv_obj_set_style_pad_left(b, 1, LV_PART_MAIN);
+        lv_obj_set_style_pad_right(b, 1, LV_PART_MAIN);
+    }
 
     if (cb) {
         lv_obj_add_event_cb(b, press_note_cb, LV_EVENT_PRESSED, NULL);
@@ -514,8 +520,24 @@ lv_obj_t* mw_ui_list_row(lv_obj_t* list, const char* icon, const char* text,
     lv_obj_set_style_text_color(row, mw_palette()->text, LV_PART_MAIN);
     lv_obj_set_style_text_font(row, m->font_body, LV_PART_MAIN);
     lv_obj_set_style_radius(row, m->mono ? 0 : 4, LV_PART_MAIN);
+    if (m->compact) {
+        // 0.3.50: the theme's list padding made one row taller than the
+        // whole list box on 128x64 (the text sat below the visible part).
+        lv_obj_set_style_pad_ver(row, 1, LV_PART_MAIN);
+        lv_obj_set_style_pad_hor(row, 2, LV_PART_MAIN);
+        lv_obj_set_style_pad_column(row, 2, LV_PART_MAIN);
+    }
     lv_obj_add_style(row, mw_style_focus(), LV_PART_MAIN | LV_STATE_FOCUSED);
     lv_obj_add_style(row, mw_style_pressed(), LV_PART_MAIN | LV_STATE_PRESSED);
+    // 0.3.50: on 1-bit panels the LVGL default theme's FOCUS_KEY style
+    // (white text on the primary colour, which is white there) won over the
+    // focus style: a focused menu row was a white bar with white text
+    // (128x64 render). Black text for that state, set locally.
+    if (m->mono) {
+        lv_obj_set_style_text_color(row, mw_palette()->focus_text,
+                                    LV_PART_MAIN | LV_STATE_FOCUS_KEY);
+        lv_obj_set_style_transform_width(row, 0, LV_PART_MAIN | LV_STATE_FOCUS_KEY);
+    }
     lv_obj_add_flag(row, LV_OBJ_FLAG_EVENT_BUBBLE);
     if (cb) {
         lv_obj_add_event_cb(row, press_note_cb, LV_EVENT_PRESSED, NULL);
@@ -649,7 +671,8 @@ bool mw_ui_scroll_focused_text(int dir) {
 #endif
 }
 
-static lv_obj_t* make_scroll_body(lv_obj_t* parent, const char* text) {
+static lv_obj_t* make_scroll_body(lv_obj_t* parent, const char* text,
+                                   const char* title = NULL) {
     // The box takes the space the parent has left for it, but never more:
     // a long text otherwise stretches the body, pushes the footer off the
     // panel, and the buttons become invisible. flex_grow + max_height 100%
@@ -668,6 +691,16 @@ static lv_obj_t* make_scroll_body(lv_obj_t* parent, const char* text) {
     lv_obj_add_flag(box, LV_OBJ_FLAG_CLICKABLE);
     MW_OBJ_CLEAR_FLAG(box, LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+
+    // 0.3.50, slim (128x64 + buttons): the title is the first line of the
+    // text and scrolls away with it, instead of a fixed row over a 2-line box.
+    if (title && title[0]) {
+        lv_obj_t* t = lv_label_create(box);
+        lv_obj_add_style(t, mw_style_title(), LV_PART_MAIN);
+        lv_obj_set_width(t, lv_pct(100));
+        lv_label_set_text(t, title);
+        lv_obj_add_flag(t, LV_OBJ_FLAG_EVENT_BUBBLE);
+    }
 
     lv_obj_t* lbl = mw_ui_label(box, text, NULL);
     lv_obj_set_width(lbl, lv_pct(100));
@@ -714,11 +747,12 @@ static void confirm_cancel_now(void) { confirm_finish(&s_confirm, 0); }
 static void confirm_build(void* arg) {
     confirm_ctx_t* c = (confirm_ctx_t*)arg;
     c->done = false;
-    mw_ui_overlay_create(&c->page, c->title);
+    const bool slim = mw_metrics()->slim;
+    mw_ui_overlay_create(&c->page, slim ? NULL : c->title);
     mw_ui_page_set_escape(&c->page, confirm_escape, c);
     mw_ui_modal_set_cancel(confirm_cancel_now);
 
-    lv_obj_t* box = make_scroll_body(c->page.body, c->body);
+    lv_obj_t* box = make_scroll_body(c->page.body, c->body, slim ? c->title : NULL);
 
     // 0.3.5: an optional check box under the text (touch: tap it; buttons:
     // it takes the focus like the buttons, SELECT toggles it).
@@ -828,11 +862,12 @@ static void message_cancel_now(void) { message_close(&s_message); }
 static void message_build(void* arg) {
     message_ctx_t* c = (message_ctx_t*)arg;
     c->done = false;
-    mw_ui_overlay_create(&c->page, c->title);
+    const bool slim = mw_metrics()->slim;
+    mw_ui_overlay_create(&c->page, slim ? NULL : c->title);
     mw_ui_page_set_escape(&c->page, message_escape, c);
     mw_ui_modal_set_cancel(message_cancel_now);
 
-    lv_obj_t* box = make_scroll_body(c->page.body, c->body);
+    lv_obj_t* box = make_scroll_body(c->page.body, c->body, slim ? c->title : NULL);
 
     lv_obj_t* f = mw_ui_page_footer(&c->page);
     if (!f) return;
@@ -1374,7 +1409,8 @@ static void choose_build(void* arg) {
         if (row && i == focus_target) focus_row = row;
     }
 
-    lv_obj_t* f = mw_ui_page_footer(&c->page);
+    // 0.3.50, slim: no [Cancel] row - BACK cancels, and the list gets a row.
+    lv_obj_t* f = mw_metrics()->slim ? NULL : mw_ui_page_footer(&c->page);
     if (f) {
         lv_obj_t* b = mw_ui_button(f, T(STR_CANCEL), choose_cancel_cb, c);
         lv_obj_set_flex_grow(b, 1);

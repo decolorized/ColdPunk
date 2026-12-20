@@ -118,7 +118,9 @@ static void menu_build(void* arg) {
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
     }
 
-    if (m->back) {
+    // 0.3.50, slim (128x64 + buttons): no [Back] row, BACK does it and the
+    // list keeps the room.
+    if (m->back && !mt->slim) {
         lv_obj_t* f = mw_ui_page_footer(&c->page);
         lv_obj_t* b = mw_ui_button(f, m->back_label ? m->back_label : T(STR_BACK),
                                    back_cb, NULL);
