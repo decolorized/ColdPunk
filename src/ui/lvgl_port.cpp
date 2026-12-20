@@ -48,6 +48,7 @@
 #include "../hal/hal.h"
 #include "../hal/display_drivers.h"   // MW_DISPLAY_CANVAS
 #include "../hal/touch_map.h"
+#include "button_modes.h"
 #include "../config/app_config.h"
 #include "../wallet/secure_storage.h"
 #include "../wallet/session.h"
@@ -282,16 +283,19 @@ static void alloc_draw_buffer(const mw_hal_caps_t* caps) {
     // through this buffer: internal RAM first (at most
     // MW_DRAW_BUF_INTERNAL_MAX_PX, whole rows; LVGL then renders in more
     // strips). PSRAM only if there is no internal block.
-    // 0.3.45: Bluetooth builds too, when MW_LVGL_INTERNAL_RESERVE (the
-    // radio's start threshold + 8 KB) stays free after it.
+    // 0.3.45 took it in Bluetooth builds too when internal RAM looked free
+    // at boot; 0.3.47: not any more - those 24 KB were missing later while
+    // the radio was on (key images could not be saved). Bluetooth builds
+    // keep it in PSRAM, wiped after every page (mw_ui_secret_scrub).
     {
         uint32_t in_px = want;
         if (in_px > MW_DRAW_BUF_INTERNAL_MAX_PX) in_px = MW_DRAW_BUF_INTERNAL_MAX_PX;
         in_px = (in_px / caps->width) * caps->width;
         if (in_px == 0) in_px = caps->width;
         const size_t bytes = in_px * sizeof(uint16_t);
-        const size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-        const bool room = !MW_USE_BLE || (fr > bytes && fr - bytes >= (size_t)MW_LVGL_INTERNAL_RESERVE);
+        // 0.3.48 (owner: only encryption keys in internal RAM): PSRAM unless
+        // MW_DRAW_BUF_INTERNAL; wiped after every change of screen.
+        const bool room = MW_DRAW_BUF_INTERNAL;
         void* p = room ? heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
                        : NULL;
         if (p) {
@@ -448,7 +452,7 @@ void mw_ui_secret_scrub(void) {
     static uint32_t s_ps_seen = 0;
     mw_ui_heap_stats_t st;
     mw_ui_heap_stats(&st);
-    if (st.to_psram != s_ps_seen) {
+    if (!MW_LVGL_HEAP_PSRAM && st.to_psram != s_ps_seen) {
         MW_LOGI("ui", "LVGL: %u blocks went to PSRAM (internal RAM short), %u bytes there now, "
                       "wiped when freed", (unsigned)(st.to_psram - s_ps_seen), (unsigned)st.live_ps);
         s_ps_seen = st.to_psram;
@@ -486,8 +490,12 @@ static void log_secret_memory(void) {
     MW_LOGI("ui", "draw buffer: %s", esp_ptr_internal(s_draw_px) ? "internal RAM" : "PSRAM");
 #endif
 #if LV_USE_STDLIB_MALLOC == LV_STDLIB_CUSTOM
+#if MW_LVGL_HEAP_PSRAM
+    MW_LOGI("ui", "LVGL heap: per block, PSRAM first, wiped on free");
+#else
     MW_LOGI("ui", "LVGL heap: per block, internal RAM while %u KB stay free, wiped on free",
             (unsigned)(MW_LVGL_INTERNAL_RESERVE / 1024u));
+#endif
     return;
 #endif
     if (!s_lv_pool) {
@@ -581,9 +589,14 @@ static uint8_t   s_key_head = 0, s_key_tail = 0;
 static mw_ui_btn_hook_t s_btn_hook      = NULL;
 static void*            s_btn_hook_user = NULL;
 
-static uint32_t s_btn_down_ms[MW_BTN_BACK + 1];
 static uint32_t s_btn_prev_mask = 0;
 static uint32_t s_btn_repeat_ms[MW_BTN_BACK + 1];
+static mw_bmap_t s_bmap;
+static bool      s_bmap_ready = false;
+
+mw_bmode_t mw_ui_button_mode(void) {
+    return mw_bmode_for(mw_buttons_present());
+}
 
 void mw_ui_set_button_hook(mw_ui_btn_hook_t hook, void* user) {
     MW_LOGD("ui", "set_button_hook: hook=%p user=%p", (void*)hook, user);
@@ -639,7 +652,7 @@ static void poll_buttons(void) {
     if (!caps->has_buttons && !caps->has_encoder) return;
 
     const uint32_t now  = mw_millis();
-    const uint32_t mask = mw_buttons_read();
+    const uint32_t mask = mw_buttons_read() & 0xFFu;   // pressed bits only
 
     static uint32_t s_prev_log = 0;
     if (mask != s_prev_log) {
@@ -647,47 +660,63 @@ static void poll_buttons(void) {
         s_prev_log = mask;
     }
 
-    for (int b = MW_BTN_UP; b <= MW_BTN_BACK; b++) {
-        const uint32_t bit  = 1u << b;
-        const bool was = (s_btn_prev_mask & bit) != 0;
-        const bool is  = (mask & bit) != 0;
-
-        if (is && !was) {                                   // press edge
-            MW_LOGD("ui", "btn %d PRESS", b);
-            // Keys routed to a hook bypass the indev: keep the autolock
-            // inactivity timer honest.
+    // Keys routed to a hook bypass the indev: keep the autolock inactivity
+    // timer honest on every physical press (in the two-button mode the
+    // logical event can come a little later than the press).
+    if (mask & ~s_btn_prev_mask) {
 #if LVGL_VERSION_MAJOR >= 9
-            lv_display_trigger_activity(NULL);
+        lv_display_trigger_activity(NULL);
 #else
-            lv_disp_trig_activity(NULL);
+        lv_disp_trig_activity(NULL);
 #endif
-            s_btn_down_ms[b]   = now;
+    }
+    s_btn_prev_mask = mask;
+
+    // 0.3.46: 2 / 4 / 6 physical buttons -> logical events (button_modes.h).
+    if (!s_bmap_ready) {
+        mw_bmap_init(&s_bmap, mw_buttons_present());
+        s_bmap_ready = true;
+        MW_LOGI("ui", "buttons: present=0x%02lX mode=%s",
+                (unsigned long)mw_buttons_present(),
+                s_bmap.mode == MW_BMODE_TWO ? "two (NAV: tap=down, double=up, "
+                                              "hold=back)"
+                : s_bmap.mode == MW_BMODE_FOUR ? "four" : "full");
+    }
+    mw_bev_t ev[12];
+    const int nev = mw_bmap_poll(&s_bmap, mask, now, ev, 12);
+    for (int i = 0; i < nev; i++) {
+        const int b = (int)ev[i].b;
+        // No LEFT/RIGHT: UP/DOWN read a long dialog text to its end first.
+        const bool text_scroll = !s_btn_hook && s_bmap.mode != MW_BMODE_FULL &&
+                                 (b == MW_BTN_UP || b == MW_BTN_DOWN);
+        if (!ev[i].released && ev[i].hold_ms == 0) {        // press edge
+            MW_LOGD("ui", "btn %d PRESS", b);
             s_btn_repeat_ms[b] = now + MW_BTN_REPEAT_FIRST_MS;
-            if (s_btn_hook) {
+            if (text_scroll && mw_ui_scroll_focused_text(b == MW_BTN_UP ? -1 : 1)) {
+                // scrolled
+            } else if (s_btn_hook) {
                 s_btn_hook((mw_button_t)b, 0, false, s_btn_hook_user);
             } else {
                 uint32_t k = lv_key_for((mw_button_t)b);
                 if (k) { key_push(k, 1); key_push(k, 0); }
             }
-        } else if (is && was) {                             // held
+        } else if (!ev[i].released) {                       // held
             if (s_btn_hook) {
-                s_btn_hook((mw_button_t)b, now - s_btn_down_ms[b], false,
-                           s_btn_hook_user);
+                s_btn_hook((mw_button_t)b, ev[i].hold_ms, false, s_btn_hook_user);
             } else if (b != MW_BTN_SELECT && b != MW_BTN_BACK &&
                        (int32_t)(now - s_btn_repeat_ms[b]) >= 0) {
                 s_btn_repeat_ms[b] = now + MW_BTN_REPEAT_MS;
+                if (text_scroll && mw_ui_scroll_focused_text(b == MW_BTN_UP ? -1 : 1)) continue;
                 uint32_t k = lv_key_for((mw_button_t)b);
                 if (k) { key_push(k, 1); key_push(k, 0); }
             }
-        } else if (!is && was) {                            // release edge
+        } else {                                            // release edge
             MW_LOGD("ui", "btn %d RELEASE", b);
             if (s_btn_hook) {
-                s_btn_hook((mw_button_t)b, now - s_btn_down_ms[b], true,
-                           s_btn_hook_user);
+                s_btn_hook((mw_button_t)b, ev[i].hold_ms, true, s_btn_hook_user);
             }
         }
     }
-    s_btn_prev_mask = mask;
 
     // TZ 2.5 / 5.6: the optional encoder replaces Left/Right.
     if (caps->has_encoder) {
@@ -1137,7 +1166,7 @@ mw_err_t mw_ui_init(void) {
     }
 #endif
 
-    memset(s_btn_down_ms, 0, sizeof(s_btn_down_ms));
+    s_bmap_ready = false;
     memset(s_btn_repeat_ms, 0, sizeof(s_btn_repeat_ms));
 
     s_inited = true;

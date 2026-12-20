@@ -169,10 +169,18 @@ mw_err_t mw_ops_cache_save_error(void) { return g_cache_save_err; }
 
 // Saves the key image cache, shown as its own stage: the container is 64 KiB
 // and up and takes a moment to write.
+// 0.3.48: the bar moves with the bytes written (it stood at 0 before).
+static void cache_save_progress(uint32_t done, uint32_t total, void* u)
+{
+    progress((const mw_ops_cb_t*)u, "saving the key image cache", done, total);
+}
+
 static void cache_save(const mw_ops_cb_t* cb, const char* what)
 {
     progress(cb, "saving the key image cache", 0, 1u);
+    mw_ki_cache_set_progress(cache_save_progress, (void*)cb);
     g_cache_save_err = mw_ki_cache_save();
+    mw_ki_cache_set_progress(NULL, NULL);
     if (g_cache_save_err != MW_OK)
         MW_LOGE("ops", "%s: key image cache not saved (%s)", what, mw_err_str(g_cache_save_err));
 }

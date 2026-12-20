@@ -772,20 +772,23 @@ static inline void cn_progress(int permille) {
 }
 
 // --- 0.3.45: scratchpad mask -----------------------------------------------
+// 0.3.48: off by default (owner: "В обычной памяти хранить только ключи
+// шифрования. Все остальное не представляет интереса") - it cost ~40 % of
+// every hash (unlock, passphrase). MW_CN_MASK=1 turns it back on.
 #ifndef MW_CN_MASK
-#define MW_CN_MASK 1
+#define MW_CN_MASK 0
 #endif
 
-static int g_cn_mask_test_off = 0;      // host tests: compare with / without
+static int g_cn_mask_force = -1;        // host tests: -1 = build default, 0/1 forced
 
-void mw_cn_slow_hash_test_mask(int on) { g_cn_mask_test_off = !on; }
+void mw_cn_slow_hash_test_mask(int on) { g_cn_mask_force = on ? 1 : 0; }
 const uint8_t* mw_cn_slow_hash_test_scratch(void) { return g_cn_scratchpad; }
 
 static int cn_mask_wanted(void) {
+    if (g_cn_mask_force >= 0) return g_cn_mask_force;
 #if !MW_CN_MASK
     return 0;
 #else
-    if (g_cn_mask_test_off) return 0;
 #  if !defined(MW_HOST_BUILD) && defined(ARDUINO)
     return !esp_flash_encryption_enabled();    // encrypted PSRAM needs no mask
 #  else

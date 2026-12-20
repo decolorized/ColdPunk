@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.46"
+#define MW_FIRMWARE_VERSION      "0.3.49"
 // 2026-12-01 (rollback_once.md): the format of what the firmware stores
 // (password record, directories, wallet and key image files, settings).
 // Raised whenever an older firmware could no longer read the files of a
@@ -201,8 +201,20 @@
 // after it, else from PSRAM, and is wiped when freed (src/hal/ui_heap.c).
 // Bluetooth builds keep the radio's start threshold free, so LVGL uses only
 // what is left above it and goes to PSRAM while the radio is on. The same
-// rule decides where the draw buffer goes. MW_LVGL_POOL_INTERNAL above is
+// rule decided the draw buffer too (0.3.45; 0.3.47: Bluetooth builds keep it in PSRAM). MW_LVGL_POOL_INTERNAL above is
 // only for a 0.3.44 lv_conf.h (one pool).
+// 0.3.48 (owner: "В обычной памяти хранить только ключи шифрования. Все
+// остальное не представляет интереса. Буфер экрана затирать после каждой
+// смены экрана. Вообще затирать память после того как она не нужна"):
+// LVGL blocks go to PSRAM first (wiped at every free), the draw buffer is
+// PSRAM (wiped after every change of screen). 1 / 1 bring back the 0.3.45
+// internal-RAM placement.
+#ifndef MW_LVGL_HEAP_PSRAM
+#define MW_LVGL_HEAP_PSRAM 1
+#endif
+#ifndef MW_DRAW_BUF_INTERNAL
+#define MW_DRAW_BUF_INTERNAL 0
+#endif
 #ifndef MW_LVGL_INTERNAL_RESERVE
 #  if MW_USE_BLE
 #    define MW_LVGL_INTERNAL_RESERVE (MW_BLE_MIN_FREE_INTERNAL + 8u * 1024u)

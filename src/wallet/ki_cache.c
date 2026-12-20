@@ -132,6 +132,18 @@ void mw_host_ki_ram(size_t bytes) { g_host_ram = bytes; }
 // 0.3.39: the first MW_ERR_IO of a save or open (source line), for the
 // "flash error" message (mw_ki_cache_fault_line()); reset by mw_ki_cache_save().
 static int g_io_line;
+
+// 0.3.48: progress of a save (owner: "При сохранении keyimages на экране
+// ничего не происходит, хотя должен бежать прогрессбар"). Called after
+// every 4 KiB chunk written: plaintext bytes done / total of the container.
+static mw_ki_progress_fn g_prog;
+static void*             g_prog_user;
+
+void mw_ki_cache_set_progress(mw_ki_progress_fn fn, void* user)
+{
+    g_prog = fn;
+    g_prog_user = user;
+}
 static mw_err_t ki_io(int line)
 {
     if (!g_io_line) g_io_line = line;
@@ -549,6 +561,7 @@ typedef struct {
     uint8_t* buf;            // KS_CHUNK of plaintext, encrypted in place
     size_t   len;            // bytes in buf
     size_t   total;          // plaintext bytes put
+    size_t   want;           // plaintext bytes the file will have (progress)
 } ks_wr_t;
 
 static void wr_abort(ks_wr_t* w)
@@ -581,6 +594,8 @@ static mw_err_t wr_flush(ks_wr_t* w)
     if (mw_gcm_stream_update(w->gcm, w->buf, w->len, w->buf) != MW_AES_GCM_OK) return ki_io(__LINE__);
     const mw_err_t e = mw_fstore_wput(w->f, w->buf, w->len);
     w->len = 0;
+    if (e == MW_OK && g_prog && w->want)
+        g_prog((uint32_t)(w->total > w->want ? w->want : w->total), (uint32_t)w->want, g_prog_user);
     return e == MW_OK ? MW_OK : ki_io(__LINE__);
 }
 
@@ -967,6 +982,8 @@ static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t*
     }
     if (e == MW_OK) e = wr_open(&w, name, commit);
     if (e == MW_OK) {
+        w.want = pl;
+        if (g_prog) g_prog(0, (uint32_t)pl, g_prog_user);
         memset(hdr, 0, sizeof hdr);
         memcpy(hdr, KS_MAGIC, 4);
         hdr[4] = KS_VERSION;

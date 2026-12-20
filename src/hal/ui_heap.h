@@ -1,5 +1,12 @@
 // Heap for LVGL with secrets in mind (0.3.45).
 //
+// 0.3.48 (owner: "В обычной памяти хранить только ключи шифрования. Все
+// остальное не представляет интереса. ... Вообще затирать память после того
+// как она не нужна"): blocks now go to PSRAM first (MW_LVGL_HEAP_PSRAM 1,
+// app_config.h); what stays is the wipe of every block at lv_free /
+// lv_realloc. The internal-RAM rule below is kept behind
+// mw_ui_heap_set_prefer_psram(false).
+//
 // Owner (2026-12-20): "Доделай отсутствие ключей в psram". Up to 0.3.44 LVGL
 // had one 48 KB pool; in builds with Bluetooth it sat in PSRAM because the
 // radio needs the internal RAM, and freed blocks were wiped only by a sweep
@@ -48,6 +55,9 @@ void* mw_ui_heap_realloc(void* p, size_t n);   // p NULL: alloc
 void  mw_ui_heap_free(void* p);                // NULL: nothing
 void  mw_ui_heap_stats(mw_ui_heap_stats_t* out);
 bool  mw_ui_heap_is_internal(const void* p);   // block from mw_ui_heap_* in internal RAM
+// 0.3.48: true (default, MW_LVGL_HEAP_PSRAM) = PSRAM first, internal RAM only
+// when PSRAM is full; false = the internal-RAM-with-reserve rule below.
+void  mw_ui_heap_set_prefer_psram(bool on);
 
 // Host tests: pretend internal RAM has this many bytes free (0 = real
 // behaviour, i.e. everything "internal" on the host).

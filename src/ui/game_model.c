@@ -177,6 +177,23 @@ int mw_game_move(const mw_game_t* g, int i, int dc, int dr) {
     return r * g->cols + c;
 }
 
+static int wrapi(int v, int n) {
+    v %= n;
+    return v < 0 ? v + n : v;
+}
+
+int mw_game_step_wrap(const mw_game_t* g, int i, int d) {
+    if (g->cells <= 0) return 0;
+    if (i < 0 || i >= g->cells) return 0;
+    return wrapi(i + d, g->cells);
+}
+
+int mw_game_row_wrap(const mw_game_t* g, int i, int d) {
+    if (g->cells <= 0 || g->rows <= 0) return 0;
+    if (i < 0 || i >= g->cells) return 0;
+    return wrapi(i / g->cols + d, g->rows) * g->cols + i % g->cols;
+}
+
 bool mw_game_cell_shown(const mw_game_t* g, int i) {
     return g->open[i] || (g->state == MW_GAME_LOST && g->mine[i]);
 }

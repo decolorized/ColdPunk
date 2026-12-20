@@ -67,8 +67,25 @@ MW_TEST(test_cn_scratchpad_masked) {
     mw_cn_slow_hash_free();
 }
 
+MW_TEST(test_ui_heap_psram_first) {
+    // 0.3.48 default: PSRAM first even with plenty of internal RAM
+    mw_ui_heap_set_prefer_psram(true);
+    mw_ui_heap_test_set_internal_free(1024u * 1024u);
+    char* a = (char*)mw_ui_heap_alloc(100);
+    CHECK(a != NULL);
+    CHECK(!mw_ui_heap_is_internal(a));
+    char* a2 = (char*)mw_ui_heap_realloc(a, 300);       // grows: still PSRAM
+    CHECK(a2 != NULL);
+    CHECK(!mw_ui_heap_is_internal(a2));
+    const uint32_t w0 = mw_ui_heap_test_wiped();
+    mw_ui_heap_free(a2);
+    CHECK_EQ_INT((int)(mw_ui_heap_test_wiped() - w0), 1);   // wiped at free
+    mw_ui_heap_test_set_internal_free(0);
+}
+
 MW_TEST(test_ui_heap_placement) {
     mw_ui_heap_stats_t st0, st;
+    mw_ui_heap_set_prefer_psram(false);       // the internal-RAM rule (0.3.45)
     mw_ui_heap_stats(&st0);
 
     // plenty of internal RAM: internal
@@ -118,6 +135,7 @@ MW_TEST(test_ui_heap_placement) {
     CHECK_EQ_INT((int)(st.bad_free - st0.bad_free), 1);
 
     mw_ui_heap_test_set_internal_free(0);
+    mw_ui_heap_set_prefer_psram(true);
 }
 
 MW_TEST(test_ui_heap_many) {
@@ -156,6 +174,7 @@ MW_TEST(test_ui_heap_many) {
 int main(void) {
     printf("== test_secret_mem ==\n");
     RUN_TEST(test_cn_scratchpad_masked);
+    RUN_TEST(test_ui_heap_psram_first);
     RUN_TEST(test_ui_heap_placement);
     RUN_TEST(test_ui_heap_many);
     return mw_test_summary();

@@ -20,6 +20,10 @@
 #define MW_LVGL_INTERNAL_RESERVE (32u * 1024u)
 #endif
 
+#ifndef MW_LVGL_HEAP_PSRAM
+#define MW_LVGL_HEAP_PSRAM 1
+#endif
+
 #define UH_MAGIC   0xC9A7u
 #define UH_INT     1u
 #define UH_PS      2u
@@ -33,6 +37,10 @@ typedef struct {
 } uh_hdr_t;
 
 static mw_ui_heap_stats_t s_st;
+// 0.3.48 (owner: "В обычной памяти хранить только ключи шифрования. Все
+// остальное не представляет интереса"): PSRAM first; internal RAM only when
+// PSRAM has no room. Every block is still wiped when freed.
+static bool s_prefer_ps = MW_LVGL_HEAP_PSRAM;
 static size_t s_test_free;    // host tests only
 
 static inline void st_add(uint32_t* v, uint32_t d) { __atomic_fetch_add(v, d, __ATOMIC_RELAXED); }
@@ -89,7 +97,9 @@ static void* place(size_t n, bool keep_internal) {
     uint8_t where = UH_INT;
 
     const size_t fr = internal_free();
-    if (keep_internal || (fr > total && fr - total >= (size_t)MW_LVGL_INTERNAL_RESERVE))
+    if (s_prefer_ps) keep_internal = false;
+    if (!s_prefer_ps &&
+        (keep_internal || (fr > total && fr - total >= (size_t)MW_LVGL_INTERNAL_RESERVE)))
         h = (uh_hdr_t*)raw_int(total);
     if (!h) {
         h = (uh_hdr_t*)raw_ps(total);
@@ -165,6 +175,10 @@ bool mw_ui_heap_is_internal(const void* p) {
     if (!p) return false;
     const uh_hdr_t* h = (const uh_hdr_t*)p - 1;
     return h->magic == UH_MAGIC && h->where == UH_INT;
+}
+
+void mw_ui_heap_set_prefer_psram(bool on) {
+    s_prefer_ps = on;
 }
 
 void mw_ui_heap_test_set_internal_free(size_t bytes) {

@@ -71,6 +71,9 @@ typedef struct {
     const char* map[MW_GAME_MAP_LEN];
     int         sel;             // keypad selection
     bool        sel_long;        // SELECT hold already sent as a long press
+    // 0.3.46, no LEFT/RIGHT (button_modes.h): held UP/DOWN walk by rows.
+    uint32_t    row_next_ms;     // hold time of the next row step
+    bool        row_moved;       // this hold already moved by rows
     bool        done;
 } game_t;
 
@@ -176,15 +179,52 @@ static void flag_cb(lv_event_t* e) {
     paint(&s_g);
 }
 
+// Four buttons: an UP/DOWN hold this long starts moving by rows.
+#define MW_GAME_ROW_HOLD_MS   400
+#define MW_GAME_ROW_REPEAT_MS 300
+
 // Button-only boards: the keypad indev would turn UP/DOWN into PREV/NEXT
 // and move focus off the board, so the game reads the buttons directly.
+
 static bool game_btn_hook(mw_button_t b, uint32_t hold_ms, bool released, void* user) {
     MW_UNUSED(user);
     if (s_g.done || !s_g.board) return true;
     game_t* g = &s_g;
     const bool edge = !released && hold_ms == 0;
+    const mw_bmode_t mode = mw_ui_button_mode();
     switch (b) {
-    case MW_BTN_UP: case MW_BTN_DOWN: case MW_BTN_LEFT: case MW_BTN_RIGHT:
+    case MW_BTN_UP: case MW_BTN_DOWN:
+        if (mode != MW_BMODE_FULL) {
+            // Owner 0.3.46: "в сапере при двух кнопках нет возможности
+            // поменять столбец или строку". Without LEFT/RIGHT:
+            //   short UP/DOWN  previous/next cell, wrapping into the next row
+            //   held UP/DOWN   a row up/down (repeats), wrapping (four buttons)
+            //   TWO buttons:   NAV tap = next cell, NAV double = next row
+            //                  (the double arrives as UP, see button_modes.h)
+            const int d = b == MW_BTN_UP ? -1 : 1;
+            if (mode == MW_BMODE_TWO) {
+                if (!edge) return true;
+                g->sel = b == MW_BTN_UP ? mw_game_row_wrap(&g->m, g->sel, 1)
+                                        : mw_game_step_wrap(&g->m, g->sel, 1);
+            } else if (edge) {
+                g->row_moved   = false;
+                g->row_next_ms = MW_GAME_ROW_HOLD_MS;
+                return true;
+            } else if (!released) {
+                if (hold_ms < g->row_next_ms) return true;
+                g->row_moved   = true;
+                g->row_next_ms = hold_ms + MW_GAME_ROW_REPEAT_MS;
+                g->sel = mw_game_row_wrap(&g->m, g->sel, d);
+            } else {
+                if (g->row_moved) return true;
+                g->sel = mw_game_step_wrap(&g->m, g->sel, d);
+            }
+            GM_SET_SELECTED(g->board, (uint32_t)g->sel);
+            lv_obj_invalidate(g->board);
+            return true;
+        }
+        // fall through
+    case MW_BTN_LEFT: case MW_BTN_RIGHT:
         if (!edge) return true;
         g->sel = mw_game_move(&g->m, g->sel,
                               b == MW_BTN_LEFT ? -1 : (b == MW_BTN_RIGHT ? 1 : 0),

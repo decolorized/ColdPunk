@@ -605,6 +605,50 @@ static void scroll_keys_pages_cb(lv_event_t* e) {
                 mw_metrics()->font_body);
 }
 
+// 0.3.46, boards without LEFT/RIGHT (button_modes.h): UP/DOWN scroll the
+// text of the focused dialog first and move the focus only at its end,
+// otherwise a long message or confirm could never be read to the bottom.
+static void textview_key_cb(lv_event_t* e);
+static lv_obj_t* textview_box_of(void* user);
+
+bool mw_ui_scroll_focused_text(int dir) {
+#if LVGL_VERSION_MAJOR >= 9
+    lv_group_t* g = mw_ui_group_current();
+    lv_obj_t* f = g ? lv_group_get_focused(g) : NULL;
+    if (!f) return false;
+    lv_obj_t* box = NULL;
+    const lv_font_t* font = mw_metrics()->font_body;
+    const uint32_t n = lv_obj_get_event_count(f);
+    for (uint32_t i = 0; i < n && !box; i++) {
+        lv_event_dsc_t* d = lv_obj_get_event_dsc(f, i);
+        const lv_event_cb_t cb = lv_event_dsc_get_cb(d);
+        if (cb == scroll_keys_pages_cb) {
+            box = (lv_obj_t*)lv_event_dsc_get_user_data(d);
+        } else if (cb == textview_key_cb) {
+            box  = textview_box_of(lv_event_dsc_get_user_data(d));
+            font = mw_metrics()->font_mono;
+        }
+    }
+    if (!box || !lv_obj_is_valid(box)) return false;
+    const int32_t lh   = lv_font_get_line_height(font);
+    const int32_t page = lv_obj_get_content_height(box) * 4 / 5;
+    int32_t step = 3 * lh;
+    if (step > page) step = page;                // 128x64: under two lines show
+    if (step < lh) step = lh;
+    if (dir < 0) {
+        if (lv_obj_get_scroll_top(box) <= 0) return false;
+        lv_obj_scroll_by_bounded(box, 0, step, LV_ANIM_ON);
+    } else {
+        if (lv_obj_get_scroll_bottom(box) <= 0) return false;
+        lv_obj_scroll_by_bounded(box, 0, -step, LV_ANIM_ON);
+    }
+    return true;
+#else
+    MW_UNUSED(dir);
+    return false;
+#endif
+}
+
 static lv_obj_t* make_scroll_body(lv_obj_t* parent, const char* text) {
     // The box takes the space the parent has left for it, but never more:
     // a long text otherwise stretches the body, pushes the footer off the
@@ -1362,6 +1406,9 @@ typedef struct {
 } textview_ctx_t;
 
 static textview_ctx_t s_textview;
+static lv_obj_t* textview_box_of(void* user) {
+    return user ? ((textview_ctx_t*)user)->box : NULL;
+}
 
 static void textview_close(void) {
     if (s_textview.done) return;

@@ -182,6 +182,10 @@ mw_err_t mw_ki_cache_put(const mw_ki_entry_t* e);
 // Sets MW_KI_F_SPENT on the entry with this key image (no-op if absent).
 void     mw_ki_cache_mark_spent(const mw_keyimage_t* image);
 mw_err_t mw_ki_cache_save(void);
+// 0.3.48: progress of the container writes (a save, an erase, a re-key):
+// done / total plaintext bytes, after every 4 KiB. NULL: none.
+typedef void (*mw_ki_progress_fn)(uint32_t done, uint32_t total, void* user);
+void mw_ki_cache_set_progress(mw_ki_progress_fn fn, void* user);
 // Whether the open cache has changes save() would write.
 bool     mw_ki_cache_dirty(void);
 

@@ -1,0 +1,137 @@
+// Fewer buttons: see button_modes.h.
+// SPDX-License-Identifier: MIT
+#include "button_modes.h"
+
+#include <string.h>
+
+#define BIT(b) (1u << (unsigned)(b))
+#define LR     (BIT(MW_BTN_LEFT) | BIT(MW_BTN_RIGHT))
+
+#define ARROWS (BIT(MW_BTN_UP) | BIT(MW_BTN_DOWN) | BIT(MW_BTN_LEFT) | BIT(MW_BTN_RIGHT))
+
+mw_bmode_t mw_bmode_for(uint32_t present) {
+    if ((present & LR) == LR) return MW_BMODE_FULL;
+    // SELECT and no BACK (or BACK but no arrow): one button has to do the
+    // moving AND the going back - the gestures of the two-button mode.
+    if ((present & BIT(MW_BTN_SELECT)) &&
+        (!(present & BIT(MW_BTN_BACK)) || !(present & ARROWS)) &&
+        (present & (ARROWS | BIT(MW_BTN_BACK))))
+        return MW_BMODE_TWO;
+    return MW_BMODE_FOUR;
+}
+
+uint32_t mw_bmode_logical(uint32_t present) {
+    if (mw_bmode_for(present) == MW_BMODE_TWO)
+        return (present & ARROWS) | BIT(MW_BTN_UP) | BIT(MW_BTN_DOWN) |
+               BIT(MW_BTN_SELECT) | BIT(MW_BTN_BACK);
+    return present;
+}
+
+void mw_bmap_init(mw_bmap_t* m, uint32_t present) {
+    memset(m, 0, sizeof(*m));
+    m->mode = mw_bmode_for(present);
+    m->nav  = MW_BTN_NONE;
+    if (m->mode == MW_BMODE_TWO) {
+        static const mw_button_t order[] = { MW_BTN_DOWN, MW_BTN_UP, MW_BTN_RIGHT,
+                                             MW_BTN_LEFT, MW_BTN_BACK };
+        for (unsigned i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
+            if (present & BIT(order[i])) { m->nav = order[i]; break; }
+        }
+    }
+}
+
+static void put(mw_bev_t* out, int cap, int* n, mw_button_t b, uint32_t hold, bool rel) {
+    if (*n >= cap) return;
+    out[*n].b = b;
+    out[*n].hold_ms = hold;
+    out[*n].released = rel;
+    (*n)++;
+}
+
+// A whole short press: edge, then release.
+static void tap(mw_bev_t* out, int cap, int* n, mw_button_t b) {
+    put(out, cap, n, b, 0, false);
+    put(out, cap, n, b, MW_BMODE_TAP_MS, true);
+}
+
+// Plain edges / held / release for button i.
+static void pass(mw_bmap_t* m, unsigned i, mw_button_t as, uint32_t phys, uint32_t now,
+                 mw_bev_t* out, int cap, int* n) {
+    const bool was = (m->prev & (1u << i)) != 0;
+    const bool is  = (phys & (1u << i)) != 0;
+    if (is && !was) {
+        m->down_ms[i] = now;
+        put(out, cap, n, as, 0, false);
+    } else if (is && was) {
+        uint32_t h = now - m->down_ms[i];
+        if (h == 0) h = 1;                       // 0 would read as a new press
+        put(out, cap, n, as, h, false);
+    } else if (!is && was) {
+        put(out, cap, n, as, now - m->down_ms[i], true);
+    }
+}
+
+int mw_bmap_poll(mw_bmap_t* m, uint32_t phys, uint32_t now, mw_bev_t* out, int cap) {
+    int n = 0;
+    if (!m || !out || cap <= 0) return 0;
+
+    if (m->mode != MW_BMODE_TWO || m->nav == MW_BTN_NONE) {
+        for (unsigned i = MW_BTN_UP; i <= MW_BTN_BACK; i++)
+            pass(m, i, (mw_button_t)i, phys, now, out, cap, &n);
+        m->prev = phys;
+        return n;
+    }
+
+    // ---- TWO: SELECT (and any other wired button but NAV) as it is ----------
+    for (unsigned i = MW_BTN_UP; i <= MW_BTN_BACK; i++)
+        if (i != (unsigned)m->nav) pass(m, i, (mw_button_t)i, phys, now, out, cap, &n);
+
+    // ---- TWO: NAV gestures ---------------------------------------------------
+    const uint32_t nb = BIT(m->nav);
+    const bool was = (m->prev & nb) != 0;
+    const bool is  = (phys & nb) != 0;
+
+    // A single press whose window ran out: report it now (unless the press
+    // in progress is the second half of a double).
+    if (m->taps == 1 && (int32_t)(now - m->tap_deadline) >= 0 && !(was && m->nav_second)) {
+        m->taps = 0;
+        tap(out, cap, &n, MW_BTN_DOWN);
+    }
+
+    if (is && !was) {                                   // press
+        m->nav_down_ms   = now;
+        m->nav_back      = false;
+        m->nav_back_long = false;
+        // The second press of a double counts when it STARTS in the window.
+        m->nav_second    = (m->taps == 1 && (int32_t)(now - m->tap_deadline) < 0);
+    } else if (is && was) {                             // held
+        const uint32_t h = now - m->nav_down_ms;
+        if (h >= MW_BMODE_BACK_MS && !m->nav_back) {
+            m->nav_back = true;
+            // A pending single tap belongs to the earlier press.
+            if (m->taps == 1) tap(out, cap, &n, MW_BTN_DOWN);
+            m->taps = 0;
+        }
+        if (h >= MW_BMODE_BACK_LONG_MS && !m->nav_back_long) {
+            m->nav_back_long = true;
+            put(out, cap, &n, MW_BTN_BACK, 0, false);
+            put(out, cap, &n, MW_BTN_BACK, MW_BMODE_BACK_MS, false);
+            put(out, cap, &n, MW_BTN_BACK, MW_BMODE_BACK_MS, true);
+        }
+    } else if (!is && was) {                            // release
+        if (m->nav_back_long) {
+            // sent while held
+        } else if (m->nav_back) {
+            tap(out, cap, &n, MW_BTN_BACK);
+        } else if (m->taps == 1 && m->nav_second) {
+            m->taps = 0;
+            tap(out, cap, &n, MW_BTN_UP);               // double press
+        } else {
+            if (m->taps == 1) tap(out, cap, &n, MW_BTN_DOWN);   // late: two singles
+            m->taps = 1;
+            m->tap_deadline = now + MW_BMODE_DOUBLE_MS;
+        }
+    }
+    m->prev = phys;
+    return n;
+}

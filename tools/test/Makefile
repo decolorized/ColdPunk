@@ -45,6 +45,7 @@ CORE_SRC := $(sort $(wildcard $(SRC)/crypto/*.c) \
                    $(wildcard $(SRC)/hal/touch_map.c) \
                    $(wildcard $(SRC)/ui/game_model.c) \
                    $(wildcard $(SRC)/ui/keyboard_nav.c) \
+                   $(wildcard $(SRC)/ui/button_modes.c) \
                    $(wildcard $(SRC)/ui/logo_raster.c) \
                    $(wildcard $(SRC)/ui/img_monero.c) \
                    $(wildcard $(SRC)/ui/heart_raster.c) \

@@ -91,6 +91,13 @@ mw_game_input_t mw_game_on_release(mw_game_t* g, int i, uint32_t now_ms);
 // the board.
 int mw_game_move(const mw_game_t* g, int i, int dc, int dr);
 
+// Fewer buttons (0.3.46): moves that wrap around instead of stopping.
+// step: d cells in reading order (past the row end to the next row, past
+// the last cell to the first). row: d rows in the same column, the bottom
+// row wraps to the top.
+int mw_game_step_wrap(const mw_game_t* g, int i, int d);
+int mw_game_row_wrap(const mw_game_t* g, int i, int d);
+
 // What a cell shows, NEVER an empty string: lv_buttonmatrix ends its map at
 // the first "" (bug v5 #1: the board had zero buttons).
 const char* mw_game_cell_text(const mw_game_t* g, int i, char out[4]);

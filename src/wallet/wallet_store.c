@@ -323,6 +323,7 @@ static void* rnd_alloc(size_t n)
 #endif
     return malloc(n);
 }
+static void rnd_free(void* p, size_t n) { if (p) { mw_memzero(p, n); free(p); } }
 
 static void hex_name(const uint8_t* b, size_t nbytes, const char* prefix, char* out,
                      size_t cap)
@@ -346,28 +347,40 @@ static mw_err_t dir_name(char out[MW_FSTORE_NAME_MAX + 1])
     return e;
 }
 
-static void dir_serialize(const wallet_store_t* s, uint32_t next_id, uint8_t flags,
-                          const uint8_t other[32], uint8_t* pt)
+// One unit of the version DIR_VERSION plaintext: unit 0 = the header
+// (DIR_HDR bytes), unit k = record k-1 (DIR_REC bytes, zero past `count`).
+// 0.3.47: the writer seals unit by unit, so the 20 KB plaintext is never
+// held whole (it needed 40 KB of internal RAM, which a Bluetooth session
+// does not have: "не может сохранить key images").
+#define DIR_UNITS (1u + MAX_WALLETS)
+
+static size_t dir_unit(const wallet_store_t* s, uint32_t next_id, uint8_t flags,
+                       const uint8_t other[32], uint32_t u, uint8_t* out)
 {
-    uint32_t i;
-    memset(pt, 0, DIR_PT_LEN);
-    memcpy(pt, "MWUD", 4);
-    pt[4] = DIR_VERSION;
-    pt[5] = (uint8_t)s->count;
-    pt[6] = flags;
-    put_u32(pt + 8, s->active_wallet_id);
-    put_u32(pt + 12, next_id);
-    if (flags & (DIR_F_FROM | DIR_F_SUPER)) memcpy(pt + 16, other, 32);
-    memcpy(pt + 48, s->account, MW_ACCOUNT_NAME_LEN);
-    pt[48 + MW_ACCOUNT_NAME_LEN - 1] = 0;
-    put_u32(pt + 64, s->ki_gen);
-    memcpy(pt + 68, s->uid, 16);
-    put_u32(pt + 84, s->ki_warned);
-    pt[88] = s->opts;
-    pt[89] = s->fmt;
-    for (i = 0; i < s->count && i < MAX_WALLETS; i++) {
+    if (u == 0) {
+        uint8_t* pt = out;
+        memset(pt, 0, DIR_HDR);
+        memcpy(pt, "MWUD", 4);
+        pt[4] = DIR_VERSION;
+        pt[5] = (uint8_t)s->count;
+        pt[6] = flags;
+        put_u32(pt + 8, s->active_wallet_id);
+        put_u32(pt + 12, next_id);
+        if (flags & (DIR_F_FROM | DIR_F_SUPER)) memcpy(pt + 16, other, 32);
+        memcpy(pt + 48, s->account, MW_ACCOUNT_NAME_LEN);
+        pt[48 + MW_ACCOUNT_NAME_LEN - 1] = 0;
+        put_u32(pt + 64, s->ki_gen);
+        memcpy(pt + 68, s->uid, 16);
+        put_u32(pt + 84, s->ki_warned);
+        pt[88] = s->opts;
+        pt[89] = s->fmt;
+        return DIR_HDR;
+    }
+    const uint32_t i = u - 1;
+    uint8_t* r = out;
+    memset(r, 0, DIR_REC);
+    if (i < s->count && i < MAX_WALLETS) {
         const wallet_entry_t* w = &s->wallets[i];
-        uint8_t* r = pt + DIR_HDR + i * DIR_REC;
         put_u32(r, w->id);
         memcpy(r + 4,   w->name, WALLET_NAME_LEN);
         memcpy(r + 36,  w->encrypted_seed, 64);
@@ -387,6 +400,15 @@ static void dir_serialize(const wallet_store_t* s, uint32_t next_id, uint8_t fla
         memcpy(r + 184, w->pp_rec, MW_PP_REC_LEN);
         memcpy(r + 248, w->pin_rec, MW_PIN_REC_LEN);
     }
+    return DIR_REC;
+}
+
+static void dir_serialize(const wallet_store_t* s, uint32_t next_id, uint8_t flags,
+                          const uint8_t other[32], uint8_t* pt)
+{
+    size_t off = 0;
+    for (uint32_t u = 0; u < DIR_UNITS; ++u)
+        off += dir_unit(s, next_id, flags, other, u, pt + off);
 }
 
 // Version 1..4, by `ver`.
@@ -454,18 +476,48 @@ static mw_err_t dir_write(const wallet_store_t* s, uint32_t next_id, uint8_t fla
     char name[MW_FSTORE_NAME_MAX + 1];
     mw_err_t e = dir_name(name);
     if (e != MW_OK) return e;
-    uint8_t* pt = (uint8_t*)dir_alloc(DIR_PT_LEN);
-    uint8_t* f  = (uint8_t*)dir_alloc(DIR_FILE_LEN);
-    if (!pt || !f) {
-        dir_free(pt, DIR_PT_LEN);
-        dir_free(f, DIR_FILE_LEN);
+    // 0.3.47: sealed unit by unit (mw_seal_stream_*, opens with mw_unseal):
+    // one unit of plaintext in internal RAM, the file (ciphertext only) may
+    // be in PSRAM.
+    // u: one unit plus up to 15 bytes carried over (the stream takes
+    // multiples of 16 except at the end; a record is 312 bytes).
+    uint8_t* u = (uint8_t*)dir_alloc(DIR_REC + 16);
+    uint8_t* f = (uint8_t*)rnd_alloc(DIR_FILE_LEN);
+    if (!u || !f) {
+        dir_free(u, DIR_REC + 16);
+        rnd_free(f, DIR_FILE_LEN);
         return MW_ERR_MEMORY;
     }
-    dir_serialize(s, next_id, flags, other, pt);
-    e = mw_seal(DIR_LABEL, pt, DIR_PT_LEN, f, f + 16, f + 32, DIR_PT_LEN);
+    // The synthetic IV commits to the whole plaintext: SHA-256 over it first.
+    uint8_t commit[MW_SHA256_DIGEST];
+    {
+        mw_sha256_ctx h;
+        mw_sha256_init(&h);
+        for (uint32_t k = 0; k < DIR_UNITS; ++k) {
+            const size_t n = dir_unit(s, next_id, flags, other, k, u);
+            mw_sha256_update(&h, u, n);
+        }
+        mw_sha256_final(&h, commit);
+        mw_memzero(&h, sizeof h);
+    }
+    mw_gcm_stream_t* g = NULL;
+    e = mw_seal_stream_begin(DIR_LABEL, commit, f, &g);
+    size_t off = 0, carry = 0;
+    for (uint32_t k = 0; e == MW_OK && k < DIR_UNITS; ++k) {
+        const size_t have = carry + dir_unit(s, next_id, flags, other, k, u + carry);
+        const size_t n = (k + 1u == DIR_UNITS) ? have : (have & ~(size_t)15u);
+        if (n && mw_gcm_stream_update(g, u, n, f + 32 + off) != MW_AES_GCM_OK) e = MW_ERR_INVALID_ARG;
+        off += n;
+        carry = have - n;
+        memmove(u, u + n, carry);
+    }
+    if (e == MW_OK && mw_gcm_stream_finish(g, f + 16) != MW_AES_GCM_OK) e = MW_ERR_INVALID_ARG;
+    if (g) mw_gcm_stream_free(g);
+    mw_memzero(commit, sizeof commit);
+    dir_free(u, DIR_REC + 16);
+    if (e == MW_OK && off != DIR_PT_LEN) e = MW_ERR_INVALID_ARG;
     if (e == MW_OK) e = mw_fstore_write(name, f, DIR_FILE_LEN);
-    dir_free(pt, DIR_PT_LEN);
-    dir_free(f, DIR_FILE_LEN);
+    rnd_free(f, DIR_FILE_LEN);
     return e;
 }
 
@@ -489,11 +541,15 @@ static mw_err_t dir_read_vv(wallet_store_t* s, uint32_t* next_id, uint8_t* flags
     const int ver = len == DIR1_FILE_LEN ? 1 : len == DIR2_FILE_LEN ? 2 :
                     len == DIR3_FILE_LEN ? 3 : 4;
     const size_t fl = len, pl = len - 32;
+    // 0.3.47: the file is ciphertext (PSRAM is fine), the plaintext internal.
+    // 0.3.48: internal first, PSRAM when there is no 20 KB block (it holds
+    // a key only in the middle of a password change); wiped either way.
     uint8_t* pt = (uint8_t*)dir_alloc(pl);
-    uint8_t* f  = (uint8_t*)dir_alloc(fl);
+    if (!pt) pt = (uint8_t*)rnd_alloc(pl);
+    uint8_t* f  = (uint8_t*)rnd_alloc(fl);
     if (!pt || !f) {
         dir_free(pt, pl);
-        dir_free(f, fl);
+        rnd_free(f, fl);
         return MW_ERR_MEMORY;
     }
     e = mw_fstore_read(name, f, fl, &len);
@@ -522,7 +578,7 @@ static mw_err_t dir_read_vv(wallet_store_t* s, uint32_t* next_id, uint8_t* flags
     if (e == MW_OK && v1) *v1 = used == 1;
     if (e == MW_OK && ver_out) *ver_out = used;
     dir_free(pt, pl);
-    dir_free(f, fl);
+    rnd_free(f, fl);
     return e;
 }
 

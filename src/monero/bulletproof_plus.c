@@ -371,10 +371,11 @@ static void work_free(bpp_work_t* w, uint32_t mn)
 static mw_err_t work_alloc(bpp_work_t* w, uint32_t mn)
 {
     memset(w, 0, sizeof(*w));
-    // 0.3.44: the secret vectors (amount bits, blinding) in internal RAM
-    // only; the point tables Gp/Hp are public and may live in PSRAM.
-    w->a = (mw_scalar_t*)mw_secure_alloc(mn * sizeof(mw_scalar_t));
-    w->b = (mw_scalar_t*)mw_secure_alloc(mn * sizeof(mw_scalar_t));
+    // 0.3.48 (owner: only encryption keys in internal RAM): the vectors
+    // (amount bits, blinding) are not keys - plain heap (PSRAM from 4 KB),
+    // wiped when freed (work_free -> mw_secure_free).
+    w->a = (mw_scalar_t*)calloc(mn, sizeof(mw_scalar_t));
+    w->b = (mw_scalar_t*)calloc(mn, sizeof(mw_scalar_t));
     w->Gp = (mw_ge_p3*)calloc(mn, sizeof(mw_ge_p3));
     w->Hp = (mw_ge_p3*)calloc(mn, sizeof(mw_ge_p3));
     if (w->a == NULL || w->b == NULL || w->Gp == NULL || w->Hp == NULL) {

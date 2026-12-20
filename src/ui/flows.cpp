@@ -1771,9 +1771,35 @@ static void ki_ram_notice(void) {
     mw_ui_message(TX(XSTR_KI_RAM_TITLE), msg);
 }
 
+// 0.3.48: a save shows a moving bar (owner: "При сохранении keyimages на
+// экране ничего не происходит, хотя должен бежать прогрессбар").
+typedef struct { const char* title; int last; } ki_bar_t;
+
+static void ki_bar_cb(uint32_t done, uint32_t total, void* u) {
+    ki_bar_t* b = (ki_bar_t*)u;
+    const int pm = total ? (int)((uint64_t)done * 1000u / total) : 0;
+    if (b->last >= 0 && pm - b->last < 20 && pm < 1000) return;
+    b->last = pm;
+    mw_ui_progress(b->title, pm, TX(XSTR_SAVING));
+    mw_ui_activity_kick();
+}
+
+// Saves the open cache with a progress bar (its own, unless one is open).
+static mw_err_t ki_save_bar(const char* title) {
+    if (!mw_ki_cache_dirty()) return mw_ki_cache_save();
+    const bool own = !mw_ui_progress_is_open();
+    ki_bar_t b = { title ? title : TX(XSTR_SAVING), -1 };
+    ki_bar_cb(0, 1, &b);
+    mw_ki_cache_set_progress(ki_bar_cb, &b);
+    const mw_err_t e = mw_ki_cache_save();
+    mw_ki_cache_set_progress(NULL, NULL);
+    if (own) mw_ui_progress_close();
+    return e;
+}
+
 // Saves the open cache; a failure is always shown.
 static mw_err_t ki_save(void) {
-    const mw_err_t e = mw_ki_cache_save();
+    const mw_err_t e = ki_save_bar(NULL);
     ki_ram_notice();
     return e;
 }
@@ -3772,8 +3798,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
     }
     s_usb_signed.armed = false;
     if (mw_ki_cache_dirty()) {
-        mw_ui_progress(s_open.name, 1000, TX(XSTR_SAVING));
-        const mw_err_t se = mw_ki_cache_save();
+        const mw_err_t se = ki_save_bar(s_open.name);     // 0.3.48: a moving bar
         mw_ui_progress_close();
         // 2026-11: the RAM-only key images are gone now, whatever the error;
         // at a lock the message waits for the next open.
@@ -3988,7 +4013,8 @@ static void wallets_menu(void) {
         static const char* icons[MAX_WALLETS + 2];
         int n = 0;
 
-        wallet_store_t* store = (wallet_store_t*)mw_secure_alloc(sizeof(wallet_store_t));
+        // 0.3.48: not keys (names, hints, sealed records) - PSRAM, wiped.
+        wallet_store_t* store = (wallet_store_t*)big_alloc(sizeof(wallet_store_t));
         if (store && mw_wallet_store_load(store) == MW_OK) {
             for (uint32_t i = 0; i < store->count && n < MAX_WALLETS; i++) {
                 const wallet_entry_t* w = &store->wallets[i];
@@ -4000,7 +4026,7 @@ static void wallets_menu(void) {
                 n++;
             }
         }
-        mw_secure_free(store, sizeof(wallet_store_t));
+        big_free(store, sizeof(wallet_store_t));
         const int n_wallets = n;
         items[n] = T(STR_WALLET_CREATE); icons[n] = LV_SYMBOL_PLUS;     n++;
         items[n] = T(STR_WALLET_IMPORT); icons[n] = LV_SYMBOL_DOWNLOAD; n++;

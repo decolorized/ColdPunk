@@ -278,6 +278,22 @@ succeeds. The device files (`hal_esp32.cpp`, `display.cpp`, `touch.cpp`,
 `buttons.cpp`, `sdcard.cpp`, `camera.cpp`) compile to nothing without
 `ARDUINO`.
 
+## Fewer buttons (0.3.46)
+
+A board does not need all six buttons. Leave the missing ones at `-1`; the UI
+picks the mode from what is wired (`src/ui/button_modes.h`, boot log line
+`buttons: present=... mode=...`):
+
+| Wired | Mode | How it is used |
+| --- | --- | --- |
+| UP DOWN LEFT RIGHT SELECT BACK (or an encoder for LEFT/RIGHT) | full | as before |
+| UP DOWN SELECT BACK | four | UP/DOWN walk every key of the keyboards in reading order (held = repeat); long dialog texts scroll with UP/DOWN first, the focus moves at the end of the text; Minesweeper: short UP/DOWN = previous/next cell (wraps to the next row), held UP/DOWN = a row up/down |
+| SELECT + one more (use `BUTTON_DOWN`), or UP DOWN SELECT without BACK | two | the other button (NAV): short = DOWN (next), **double** (second press within 0.3 s) = UP (previous), held 0.6 s and released = BACK (back / delete a character), held 2 s = long BACK (leave / cancel). SELECT works as before (short = OK, held 0.6 s = done / flag). Minesweeper: NAV = next cell, double NAV = next row (both wrap), NAV 0.6 s = flag mode, NAV 2 s = new game |
+
+Two-button wiring example: `BUTTON_DOWN 5`, `BUTTON_SELECT 15`, all other
+`BUTTON_*` `-1`, no encoder. In the two-button mode a single NAV press is
+reported 0.3 s late (it waits for a possible second press).
+
 ## HAL extensions
 
 Two things the UI needs do not fit in the frozen `src/hal/hal.h`, so they live
