@@ -59,6 +59,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "../hal/psram_static.h"
+#include "../crypto/memzero.h"
 
 extern "C" {
 mw_err_t mw_usb_link_init(void);
@@ -297,21 +298,26 @@ bool send_serial(const uint8_t* msg, size_t len, uint32_t deadline_ms) {
     if (n == 0) return false;
     const uint32_t t0 = millis();
     size_t done = 0;
+    bool ok = true;
     while (done < n) {
         size_t w = MW_LINK_SERIAL.write(g_link.tx_frame + done, n - done);
-        if (w == 0) { serial_host_gone(); return false; }
+        if (w == 0) { serial_host_gone(); ok = false; break; }
         done += w;
         if (done >= n) break;
         if (millis() - t0 > deadline_ms) {
             if (deadline_ms >= SEND_DEADLINE_MS)
                 MW_LOGE("link", "serial tx stalled after %u/%u bytes", (unsigned)done, (unsigned)n);
             serial_host_gone();
-            return false;
+            ok = false;
+            break;
         }
         vTaskDelay(pdMS_TO_TICKS(1));
     }
-    MW_LINK_SERIAL.flush();
-    return true;
+    if (ok) MW_LINK_SERIAL.flush();
+    // 0.3.45: tx_frame is in PSRAM and may have carried the wallet export
+    // (private view key) in the clear: wipe what this frame used.
+    mw_memzero(g_link.tx_frame, n);
+    return ok;
 #endif
 }
 
@@ -329,11 +335,13 @@ bool send_hid(const uint8_t* msg, size_t len, uint32_t deadline_ms) {
                     MW_LOGE("link", "hid tx stalled at report %u/%u", (unsigned)i, (unsigned)reports);
                 else
                     g_link.last_hid_rx_ms = 0;     // nobody reads the log: stop sending it
+                mw_memzero(rep, sizeof(rep));
                 return false;
             }
             vTaskDelay(pdMS_TO_TICKS(2));
         }
     }
+    mw_memzero(rep, sizeof(rep));
     return true;
 }
 #endif
@@ -345,11 +353,15 @@ void dispatch(mw_link_rx_t* rx, bool via_hid) {
     MW_LOGD("link", "%s -> %s (%u bytes)", via_hid ? "hid" : "serial",
             mw_link_cmd_name(g_link.tx_msg[9]), (unsigned)n);   // header: cmd at 9
 #if MW_LINK_HAVE_HID
-    if (via_hid) { send_hid(g_link.tx_msg, n, SEND_DEADLINE_MS); return; }
+    if (via_hid) send_hid(g_link.tx_msg, n, SEND_DEADLINE_MS);
+    else
 #else
     (void)via_hid;
 #endif
     send_serial(g_link.tx_msg, n, SEND_DEADLINE_MS);
+    // 0.3.45: the answer (e.g. the wallet export with the private view key)
+    // sat in tx_msg, which is PSRAM: wipe it once it is sent.
+    mw_memzero(g_link.tx_msg, n);
 }
 
 #if MW_LINK_HAVE_HID

@@ -335,6 +335,11 @@ MW_TEST(test_unsigned_to_signed)
         CHECK(!rv.sum[0].high_fee);
     }
     CHECK(g_sess.has_file_key);
+    CHECK(g_sess.file_key != NULL);
+    // 0.3.44: the key is not inside the session (PSRAM on the device).
+    CHECK((const uint8_t*)g_sess.file_key < (const uint8_t*)&g_sess ||
+          (const uint8_t*)g_sess.file_key >= (const uint8_t*)(&g_sess + 1));
+    const mw_chacha_key* kept = g_sess.file_key;
     CHECK_EQ_INT(rv.spent_before, 0);
     CHECK_EQ_INT((int)rv.new_transfers, 1);
 
@@ -344,9 +349,10 @@ MW_TEST(test_unsigned_to_signed)
     if (er.text[0]) printf("    sign: %s\n", er.text);
     CHECK_EQ_INT(mw_file_detect(g_out, olen), MW_FMT_SIGNED_TX);
     CHECK(!g_sess.has_file_key);                      // the cached key is wiped
+    CHECK(g_sess.file_key == NULL);
     {
         static const mw_chacha_key zero_key;
-        CHECK_EQ_MEM(&g_sess.file_key, &zero_key, sizeof zero_key);
+        CHECK_EQ_MEM(kept, &zero_key, sizeof zero_key);   // wiped where it was
     }
 
     // parse_tx_from_str(): decrypt and decode the signed_tx_set.

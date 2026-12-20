@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.43"
+#define MW_FIRMWARE_VERSION      "0.3.46"
 // 2026-12-01 (rollback_once.md): the format of what the firmware stores
 // (password record, directories, wallet and key image files, settings).
 // Raised whenever an older firmware could no longer read the files of a
@@ -181,6 +181,38 @@
 #endif
 #ifndef MW_USE_BLE
 #define MW_USE_BLE    0
+#endif
+// 0.3.44 (owner: "Ключи не должны попадать в psram"): where the LVGL pool
+// (48 KB; seed words, typed passwords, PIN, view key text and QR live there
+// while shown) and the LVGL draw buffer go. 1 = internal RAM, 0 = PSRAM.
+// Internal RAM is too short for it next to Bluetooth (CONTEXT.md, 0.3.39),
+// so BLE builds keep PSRAM; there every closed page has the pool's free
+// blocks and the draw buffer wiped (mw_ui_secret_scrub, lvgl_port.cpp).
+#ifndef MW_LVGL_POOL_INTERNAL
+#  if MW_USE_BLE
+#    define MW_LVGL_POOL_INTERNAL 0
+#  else
+#    define MW_LVGL_POOL_INTERNAL 1
+#  endif
+#endif
+// 0.3.45 (owner: "Доделай отсутствие ключей в psram"): with the new
+// lv_conf.h (LV_STDLIB_CUSTOM) LVGL has no pool any more; each of its
+// blocks comes from internal RAM while this much internal RAM stays free
+// after it, else from PSRAM, and is wiped when freed (src/hal/ui_heap.c).
+// Bluetooth builds keep the radio's start threshold free, so LVGL uses only
+// what is left above it and goes to PSRAM while the radio is on. The same
+// rule decides where the draw buffer goes. MW_LVGL_POOL_INTERNAL above is
+// only for a 0.3.44 lv_conf.h (one pool).
+#ifndef MW_LVGL_INTERNAL_RESERVE
+#  if MW_USE_BLE
+#    define MW_LVGL_INTERNAL_RESERVE (MW_BLE_MIN_FREE_INTERNAL + 8u * 1024u)
+#  else
+#    define MW_LVGL_INTERNAL_RESERVE (32u * 1024u)
+#  endif
+#endif
+// Largest draw buffer taken from internal RAM (pixels, RGB565): 24 KB.
+#ifndef MW_DRAW_BUF_INTERNAL_MAX_PX
+#define MW_DRAW_BUF_INTERNAL_MAX_PX 12288u
 #endif
 // ble_link.md §4.4: visible for 120 s without a connection.
 #ifndef MW_BLE_ADV_S

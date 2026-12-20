@@ -16,6 +16,7 @@
 #include "link.h"
 #include "../crypto/hash.h"
 #include "../crypto/memzero.h"
+#include "../hal/secure_mem.h"
 #include "../hal/hal.h"
 
 #include <stdlib.h>
@@ -329,6 +330,7 @@ bool mw_link_rx_feed(mw_link_rx_t* rx, const uint8_t* data, size_t n, size_t* co
 typedef struct {
     uint8_t* data;
     size_t   len;
+    bool     secure;   // 0.3.44: data is in internal RAM (secure_mem.h)
 } slot_t;
 
 static struct {
@@ -366,21 +368,29 @@ static void  store_free(void* p, size_t n) {
 }
 
 static void slot_clear(slot_t* s) {
-    store_free(s->data, s->len);
-    s->data = NULL;
-    s->len  = 0;
+    if (s->secure) mw_secure_free(s->data, s->len);
+    else           store_free(s->data, s->len);
+    s->data   = NULL;
+    s->len    = 0;
+    s->secure = false;
 }
 
 // Replaces the slot content. Allocates first so a failed allocation leaves
 // the previous file (a retransmit-able outbox entry, say) untouched.
-static mw_err_t slot_set(slot_t* s, const uint8_t* buf, size_t len) {
-    uint8_t* p = (uint8_t*)store_alloc(len);
+// secure (0.3.44): the file holds a secret in the clear (the wallet export
+// with the private view key): internal RAM only, never port.alloc (PSRAM).
+static mw_err_t slot_set_x(slot_t* s, const uint8_t* buf, size_t len, bool secure) {
+    uint8_t* p = (uint8_t*)(secure ? mw_secure_alloc(len) : store_alloc(len));
     if (!p) return MW_ERR_MEMORY;
     memcpy(p, buf, len);
     slot_clear(s);
-    s->data = p;
-    s->len  = len;
+    s->data   = p;
+    s->len    = len;
+    s->secure = secure;
     return MW_OK;
+}
+static mw_err_t slot_set(slot_t* s, const uint8_t* buf, size_t len) {
+    return slot_set_x(s, buf, len, false);
 }
 
 static bool kind_ok(unsigned kind) { return kind < MW_LINK_FILE_KINDS; }
@@ -541,7 +551,9 @@ mw_err_t mw_link_outbox_put(mw_file_kind_id_t kind, const uint8_t* buf, size_t l
     if (!g.inited || !kind_ok((unsigned)kind)) return MW_ERR_INVALID_ARG;
     if (len > MW_LINK_MAX_PAYLOAD) return MW_ERR_TOO_MANY;
     store_lock();
-    mw_err_t e = slot_set(&g.outbox[kind], buf, len);
+    // 0.3.44: the wallet export may carry the private view key in the clear.
+    mw_err_t e = slot_set_x(&g.outbox[kind], buf, len,
+                            kind == MW_FILE_KIND_WALLET_EXPORT);
     if (e == MW_OK) { g.seq++; g.out_fetched[kind] = false; }
     store_unlock();
     return e;

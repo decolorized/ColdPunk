@@ -38,6 +38,7 @@
 //  index back to the SET_* action, because the list of rows is dynamic.
 // ---------------------------------------------------------------------------
 #include "../hal/psram_static.h"
+#include "../hal/secure_mem.h"
 #include "../config/build_info.h"
 #include "screen_common.h"
 #include "logo_select.h"
@@ -61,6 +62,7 @@
 #include "../hal/display_drivers.h"
 #include "../hal/audio.h"
 #include "../hal/ble.h"
+#include "../hal/mem_guard.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -809,12 +811,15 @@ static void touch_test_run(void) {
 //  always resets the failed-attempt counter even when the new password is
 //  then cancelled or mistyped. A bad new password re-asks only the new one.
 // ---------------------------------------------------------------------------
-static mw_err_t ask_password(const char* title, char* out, size_t cap) {
+// 0.3.45: `label` names the typed line ("Password: ..."); NULL = "Password".
+static mw_err_t ask_password(const char* title, char* out, size_t cap,
+                             const char* label = NULL) {
     mw_kb_ctx_t kc;
     memset(&kc, 0, sizeof(kc));
     kc.mode       = MW_KB_MODE_FREE_TEXT;
     kc.type       = mw_ui_settings()->keyboard;
     kc.title      = title;
+    kc.label      = label ? label : TX(XSTR_FLD_PASSWORD);
     kc.allow_back = false;
     return mw_kb_run(&kc, out, cap);
 }
@@ -1153,7 +1158,7 @@ static bool lockout_note(void) {
 static bool ask_account_name(char* out, size_t cap) {
     for (;;) {
         mw_memzero(out, cap);
-        if (ask_password(TX(XSTR_ACCOUNT_NAME), out, cap) != MW_OK) return false;
+        if (ask_password(TX(XSTR_ACCOUNT_NAME), out, cap, TX(XSTR_FLD_NAME)) != MW_OK) return false;
         const size_t n = strlen(out);
         bool vis = false;
         for (size_t i = 0; i < n; i++) if (out[i] != ' ') vis = true;
@@ -1234,7 +1239,8 @@ static bool delete_user(void) {
 // 0.3.41: the paired PCs (wallet/pairs.c). A row removes one PC after a
 // question; "Remove all" also drops the device's pairing key (the file goes).
 static void pairs_page(void) {
-    mw_pair_table_t* t = (mw_pair_table_t*)calloc(1, sizeof *t);
+    // 0.3.44: holds the device's pairing key: internal RAM only.
+    mw_pair_table_t* t = (mw_pair_table_t*)mw_secure_alloc(sizeof *t);
     if (!t) return;
     int focus = 0;
     for (;;) {
@@ -1282,8 +1288,7 @@ static void pairs_page(void) {
         MW_LOGI("settings", "paired PCs: %d left", t->n);
         focus = 0;
     }
-    mw_memzero(t, sizeof *t);
-    free(t);
+    mw_secure_free(t, sizeof *t);
 }
 
 // Balance tracking of this account (v0.3): off erases what was gathered.
@@ -1300,11 +1305,13 @@ static void toggle_balance(void) {
         e = mw_wallet_store_set_opts((uint8_t)(opts | MW_ACC_OPT_NO_BALANCE));
         if (e == MW_OK) {
             // Every wallet's typed-in balance goes too.
-            wallet_store_t* st = (wallet_store_t*)malloc(sizeof(wallet_store_t));
+            // 0.3.45: internal RAM only (a plain malloc of this size goes
+            // to PSRAM first; the copy holds the sealed records and hints).
+            wallet_store_t* st = (wallet_store_t*)mw_secure_alloc(sizeof(wallet_store_t));
             if (st && mw_wallet_store_load(st) == MW_OK)
                 for (uint32_t k = 0; k < st->count; k++)
                     (void)mw_wallet_set_manual_balance(st->wallets[k].id, false, 0);
-            if (st) { mw_memzero(st, sizeof(*st)); free(st); }
+            mw_secure_free(st, sizeof(wallet_store_t));
             e = mw_ki_cache_balance_forget_all();
         }
     } else {
@@ -2728,7 +2735,7 @@ void mw_screen_settings_run(void) {
             break;
 
         case SET_ABOUT: {
-            char body[400];
+            char body[480];
             const mw_hal_caps_t* c = mw_hal_caps();
             // Secure boot: the signing key digest, to compare with
             // secure_boot_key_digest.txt before an update (flash.sh/.bat of
@@ -2746,12 +2753,31 @@ void mw_screen_settings_run(void) {
             snprintf(fl, sizeof(fl), TX(XSTR_FLASH_LINE), (unsigned)(fi.board_bytes >> 20),
                      mw_layout_self() ? mw_layout_self()->name : "?",
                      fi.table ? fi.table->name : "?", (unsigned)MW_USERS_SLOTS);
+            // 0.3.45 (owner): the memory protection (PMS) state, read back
+            // from the chip (mem_guard.cpp), under the secure boot line.
+            mw_xstr_id_t pid = XSTR_PMS_ABSENT;
+            switch (mw_mem_guard_pms()) {
+            case MW_PMS_ON_LOCKED:   pid = XSTR_PMS_LOCKED;   break;
+            case MW_PMS_ON_UNLOCKED: pid = XSTR_PMS_UNLOCKED; break;
+            case MW_PMS_OFF:         pid = XSTR_PMS_OFF;      break;
+            case MW_PMS_ERROR:       pid = XSTR_PMS_ERR;      break;
+            case MW_PMS_ABSENT:      break;
+            }
+            char pms[112];
+            snprintf(pms, sizeof(pms), TX(XSTR_PMS_LINE), TX(pid));
+            if (pid == XSTR_PMS_UNLOCKED || pid == XSTR_PMS_ERR) {
+                // 0.3.46: the raw lock bits, to tell why.
+                char det[64];
+                mw_mem_guard_pms_detail(det, sizeof(det));
+                const size_t n = strlen(pms);
+                snprintf(pms + n, sizeof(pms) - n, "\n%s", det);
+            }
             snprintf(body, sizeof(body),
-                     "%s %s\ncommit %s\n%s\n%ux%u%s\n%s%s\n%s",
+                     "%s %s\ncommit %s\n%s\n%ux%u%s\n%s%s%s\n%s",
                      TX(XSTR_APP_NAME), MW_FIRMWARE_VERSION, MW_BUILD_COMMIT,
                      c->board_name ? c->board_name : "",
                      (unsigned)c->width, (unsigned)c->height,
-                     c->monochrome ? " mono" : "", fl, sb,
+                     c->monochrome ? " mono" : "", fl, sb, pms,
                      (mw_secure_key_status() == MW_OK) ? ""
                                                        : TX(XSTR_EFUSE_MISSING));
             mw_ui_message(TX(XSTR_SETTINGS_ABOUT), body);

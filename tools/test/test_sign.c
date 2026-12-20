@@ -43,6 +43,10 @@
 static mw_transaction_t   g_tx;
 static mw_signed_data_t   g_sd;
 static mw_account_keys_t  g_keys;
+// 0.3.44: the transaction secret key r is no longer kept in the transaction
+// (it lived in PSRAM); the tests decrypt with destination 0's view secret
+// instead: a*R == r*A.
+static mw_scalar_t        g_dest0_view_sec;
 static uint8_t            g_rct[8192];
 static uint8_t            g_raw[16384];
 
@@ -132,6 +136,7 @@ static void build_tx(mw_transaction_t* tx, const mw_account_keys_t* keys)
     memset(&tx->destinations[0], 0, sizeof(tx->destinations[0]));
     mw_point_scalarmult_base(&tx->destinations[0].addr.spend, &b);
     mw_point_scalarmult_base(&tx->destinations[0].addr.view, &a);
+    g_dest0_view_sec = a;
     tx->destinations[0].addr.type = MW_ADDR_STANDARD;
     tx->destinations[0].amount    = SEND_AMOUNT;
 
@@ -332,7 +337,15 @@ MW_TEST(test_sign_two_inputs_two_outputs)
         memcpy(&amount, g_tx.outputs[1].ecdh_amount, 8);
         mw_ecdh_decode(&amount_key, &amount, &mask);
         CHECK_EQ_INT((long long)amount, (long long)CHANGE_AMOUNT);
-        CHECK_EQ_MEM(mask.b, g_tx.outputs[1].mask.b, 32);
+        // 0.3.44: the mask is not stored in the transaction any more; it
+        // must open the output's commitment together with the amount.
+        {
+            mw_scalar_t amt;
+            mw_point_t c;
+            amount_scalar(CHANGE_AMOUNT, &amt);
+            mw_commit(&c, (const mw_scalar_t*)&mask, &amt);
+            CHECK_EQ_MEM(c.b, g_tx.outputs[1].commitment.b, 32);
+        }
     }
 
     // tx_extra must carry the transaction public key the outputs were built
@@ -1260,8 +1273,8 @@ MW_TEST(test_sign_extra_layout)
         // It decrypts to zeros with the recipient's view key: 8*r*A.
         mw_point_t d;
         uint8_t buf[33], h[32];
-        CHECK_EQ_INT(mw_generate_key_derivation(&g_tx.destinations[0].addr.view,
-                                                &g_tx.tx_secret_key, &d), MW_OK);
+        CHECK_EQ_INT(mw_generate_key_derivation(&g_tx.tx_public_key,
+                                                &g_dest0_view_sec, &d), MW_OK);
         memcpy(buf, d.b, 32);
         buf[32] = 0x8d;
         mw_keccak256(buf, 33, h);
@@ -1279,8 +1292,8 @@ MW_TEST(test_sign_extra_layout)
     {
         mw_point_t d;
         uint8_t buf[33], h[32], dec[8];
-        CHECK_EQ_INT(mw_generate_key_derivation(&g_tx.destinations[0].addr.view,
-                                                &g_tx.tx_secret_key, &d), MW_OK);
+        CHECK_EQ_INT(mw_generate_key_derivation(&g_tx.tx_public_key,
+                                                &g_dest0_view_sec, &d), MW_OK);
         memcpy(buf, d.b, 32);
         buf[32] = 0x8d;
         mw_keccak256(buf, 33, h);
@@ -1309,12 +1322,23 @@ MW_TEST(test_sign_extra_layout)
     // additional keys (classify_addresses: 0 standard, 1 subaddress).
     build_tx(&g_tx, &g_keys);
     g_tx.destinations[0].is_subaddress = true;
+    // 0.3.44: r is no longer kept in the transaction. A real subaddress has
+    // C = a*D, so the recipient's a*R equals the sender's r*C only when
+    // R = r*D: the output must be found with the recipient's view secret.
+    CHECK_EQ_INT(mw_point_scalarmult(&g_tx.destinations[0].addr.view, &g_dest0_view_sec,
+                                     &g_tx.destinations[0].addr.spend), 0);
     CHECK_EQ_INT(mw_sign_transaction(&g_keys, &g_tx, &g_sd, NULL, NULL), MW_OK);
     {
-        mw_point_t rD;
-        CHECK_EQ_INT(mw_point_scalarmult(&rD, &g_tx.tx_secret_key,
-                                         &g_tx.destinations[0].addr.spend), 0);
-        CHECK_EQ_MEM(rD.b, g_tx.tx_public_key.b, 32);
+        int out = -1;
+        for (int i = 0; i < g_tx.n_outputs; ++i) if (g_tx.out_dest[i] == 0) out = i;
+        CHECK(out >= 0);
+        mw_point_t d;
+        mw_pubkey_t expect;
+        CHECK_EQ_INT(mw_generate_key_derivation(&g_tx.tx_public_key, &g_dest0_view_sec, &d),
+                     MW_OK);
+        CHECK_EQ_INT(mw_derive_public_key(&d, (uint32_t)(out < 0 ? 0 : out),
+                                          &g_tx.destinations[0].addr.spend, &expect), MW_OK);
+        CHECK_EQ_MEM(expect.b, g_tx.outputs[out < 0 ? 0 : out].out_pubkey.b, 32);
         CHECK_EQ_INT(g_tx.tx_extra[33], 0x02);       // straight to the nonce
     }
 

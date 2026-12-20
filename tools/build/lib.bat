@@ -137,6 +137,7 @@ set "CONF_USERS="
 set "CONF_LINKS="
 set "CONF_AUDIO_ASKED="
 set "CONF_LOGO="
+set "CONF_PMS="
 if not exist "%ROOT%\coldpunk.conf" exit /b 0
 for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
     if /i "%%A"=="BOARD"  if not defined CONF_BOARD  set "CONF_BOARD=%%B"
@@ -147,6 +148,7 @@ for /f "usebackq tokens=1,* delims==" %%A in ("%ROOT%\coldpunk.conf") do (
     if /i "%%A"=="LINKS"  if not defined CONF_LINKS  set "CONF_LINKS=%%B"
     if /i "%%A"=="AUDIO_ASKED" set "CONF_AUDIO_ASKED=%%B"
     if /i "%%A"=="LOGO"   if not defined CONF_LOGO   for %%V in (auto raw lz4 svg none) do if /i "%%B"=="%%V" set "CONF_LOGO=%%V"
+    if /i "%%A"=="PMS"    if not defined CONF_PMS    for %%V in (on off) do if /i "%%B"=="%%V" set "CONF_PMS=%%V"
 )
 exit /b 0
 
@@ -243,6 +245,7 @@ exit /b 0
 rem ---- :arduino_build: BUILD (ColdPunk.ino.bin, .elf, ...) ------------------
 :arduino_build
 set "BUILD=%TD%\build\%PROFILE%"
+call :pms || exit /b 1
 call :update_key || exit /b 1
 rem 2026-11-28: src\config\users_config.h, the account slots of this build
 rem (USERS= of coldpunk.conf, for the layout configure chose).
@@ -279,6 +282,51 @@ fc /b "%BUILD%\partitions.csv" "%ROOT%\%PT_CSV%" >nul 2>nul || (
     exit /b 1
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\build\check_app.ps1" -Csv "%ROOT%\%PT_CSV%" -Bin "%BUILD%\ColdPunk.ino.bin" -Layout %LAYOUT% || exit /b 1
+exit /b 0
+
+rem ---- :pms: the core libraries with PMS (0.3.46, tools\core_pms\README.md) --
+rem The Arduino core 3.3.11 ships its ESP-IDF libraries with the ESP32-S3
+rem memory protection (PMS) compiled out. Before every build the S3 libraries
+rem of the core in toolchain\data are swapped for the ColdPunk build with PMS
+rem (tools\core_pms, the stock ones kept as *.stock) - or put back with
+rem PMS=off in coldpunk.conf or COLDPUNK_PMS=off. Nothing happens when they
+rem already are what is wanted; after a swap toolchain\build and toolchain\cache
+rem are removed (compiled against the other sdkconfig.h).
+:pms
+set "PMS_MODE=on"
+if /i "%CONF_PMS%"=="off" set "PMS_MODE=off"
+if /i "%COLDPUNK_PMS%"=="off" set "PMS_MODE=off"
+if /i "%COLDPUNK_PMS%"=="on" set "PMS_MODE=on"
+set "PMS_PS1=%ROOT%\tools\core_pms\install-pms-libs.ps1"
+if not exist "%PMS_PS1%" (
+    if /i "%PMS_MODE%"=="on" echo PMS: tools\core_pms is missing - building with the stock core ^(no PMS^).
+    exit /b 0
+)
+set "PMS_ARGS=-Data "%TD%\data" -Cache "%TD%\cache" -Build "%TD%\build""
+if /i "%PMS_MODE%"=="off" goto :pms_off
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PMS_PS1%" %PMS_ARGS%
+if errorlevel 4 exit /b 1
+if not errorlevel 3 (
+    if errorlevel 1 exit /b 1
+    exit /b 0
+)
+rem First build: arduino-cli downloads the core for the profile; the
+rem compilation database alone is enough for that. Then swap.
+echo PMS: downloading the ESP32 core first...
+"%CLI%" --config-file "%CFG%" compile --profile %PROFILE% --build-path "%BUILD%" --only-compilation-database "%ROOT%" >nul || exit /b 1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PMS_PS1%" %PMS_ARGS%
+if errorlevel 4 exit /b 1
+if errorlevel 3 (
+    echo PMS: WARNING: the core's esp32s3-libs 3.3.11 not found in toolchain\data - building without PMS.
+    exit /b 0
+)
+if errorlevel 1 exit /b 1
+exit /b 0
+:pms_off
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PMS_PS1%" -Restore %PMS_ARGS%
+if errorlevel 4 exit /b 1
+if errorlevel 3 exit /b 0
+if errorlevel 1 exit /b 1
 exit /b 0
 
 rem ---- :layout_files: layout.txt, elf_sha256.txt and the layout checks of the

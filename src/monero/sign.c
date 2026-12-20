@@ -422,6 +422,9 @@ mw_err_t mw_sign_transaction(const mw_account_keys_t* keys, mw_transaction_t* tx
     mw_scalar_t out_mask[MW_MAX_OUTPUTS];
     mw_scalar_t pseudo_mask[MW_MAX_INPUTS];
     mw_seckey_t add_sec[MW_MAX_OUTPUTS];
+    // 0.3.44: the transaction secret key r lives on this (internal) stack
+    // only; it used to be a field of the transaction, which sits in PSRAM.
+    mw_seckey_t tx_sec;
     mw_pubkey_t add_pub[MW_MAX_OUTPUTS];
     uint64_t out_amount[MW_MAX_OUTPUTS];
     uint8_t  nonce[1 + 32];
@@ -431,6 +434,7 @@ mw_err_t mw_sign_transaction(const mw_account_keys_t* keys, mw_transaction_t* tx
     memset(out_mask, 0, sizeof(out_mask));
     memset(pseudo_mask, 0, sizeof(pseudo_mask));
     memset(add_sec, 0, sizeof(add_sec));
+    memset(&tx_sec, 0, sizeof(tx_sec));
     memset(add_pub, 0, sizeof(add_pub));
     memset(out_amount, 0, sizeof(out_amount));
     memset(nonce, 0, sizeof(nonce));
@@ -573,19 +577,19 @@ mw_err_t mw_sign_transaction(const mw_account_keys_t* keys, mw_transaction_t* tx
             uint8_t ctx[32 + 32];
             memcpy(ctx, keys->sec.spend.b, 32);
             memcpy(ctx + 32, tx->sources[0].key_image.b, 32);
-            mw_random_hedged_scalar(&tx->tx_secret_key, ctx, sizeof(ctx));
+            mw_random_hedged_scalar(&tx_sec, ctx, sizeof(ctx));
             mw_memzero(ctx, sizeof(ctx));
         }
 
         // A single-destination transfer to a subaddress: R = r * D.
         if (n_std == 0 && n_sub == 1 && single_sub != NULL) {
-            if (mw_point_scalarmult(&tx->tx_public_key, &tx->tx_secret_key,
+            if (mw_point_scalarmult(&tx->tx_public_key, &tx_sec,
                                     &single_sub->addr.spend) != 0) {
                 err = MW_ERR_FORMAT;
                 goto done;
             }
         } else {
-            mw_point_scalarmult_base(&tx->tx_public_key, &tx->tx_secret_key);
+            mw_point_scalarmult_base(&tx->tx_public_key, &tx_sec);
         }
 
         // Change of a subaddress account: its spend key carries m(acct, minor).
@@ -637,7 +641,7 @@ mw_err_t mw_sign_transaction(const mw_account_keys_t* keys, mw_transaction_t* tx
                                                  &keys->sec.view, &derivation);
             } else {
                 const mw_seckey_t* sec = (need_additional && d->is_subaddress)
-                                             ? &add_sec[i] : &tx->tx_secret_key;
+                                             ? &add_sec[i] : &tx_sec;
                 err = mw_generate_key_derivation(&d->addr.view, sec, &derivation);
             }
             if (err != MW_OK) {
@@ -664,7 +668,8 @@ mw_err_t mw_sign_transaction(const mw_account_keys_t* keys, mw_transaction_t* tx
             mw_scalar_t amount_sc;
             amount_to_scalar(d->amount, &amount_sc);
             mw_commit(&o->commitment, &out_mask[i], &amount_sc);
-            o->mask = out_mask[i];
+            // 0.3.44: the output mask is not copied into the transaction
+            // (PSRAM); out_mask[] on this stack is all the signer needs.
 
             // Our own change: its key image goes back to the online wallet in
             // tx_key_images, so it knows the output is ours once it arrives.
@@ -693,7 +698,7 @@ mw_err_t mw_sign_transaction(const mw_account_keys_t* keys, mw_transaction_t* tx
                 err = MW_ERR_NOT_SUPPORTED;
                 goto done;
             }
-            err = encrypt_payment_id(pid, pid_view, &tx->tx_secret_key);
+            err = encrypt_payment_id(pid, pid_view, &tx_sec);
             if (err != MW_OK) {
                 goto done;
             }
@@ -708,7 +713,7 @@ mw_err_t mw_sign_transaction(const mw_account_keys_t* keys, mw_transaction_t* tx
             // "if we have neither long nor short payment id, add a dummy
             // short one" - encrypted zeros, indistinguishable from a real id.
             memset(pid, 0, sizeof(pid));
-            err = encrypt_payment_id(pid, pid_view, &tx->tx_secret_key);
+            err = encrypt_payment_id(pid, pid_view, &tx_sec);
             if (err != MW_OK) {
                 goto done;
             }
@@ -838,6 +843,7 @@ done:
     mw_memzero(out_mask, sizeof(out_mask));
     mw_memzero(pseudo_mask, sizeof(pseudo_mask));
     mw_memzero(add_sec, sizeof(add_sec));
+    mw_memzero(&tx_sec, sizeof(tx_sec));
     if (err != MW_OK) {
         mw_memzero(out, sizeof(*out));
     }

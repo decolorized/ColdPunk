@@ -113,13 +113,16 @@ typedef struct {
 
 // Working memory for one signing session (large: keep in PSRAM).
 // file_key: the envelope key derived by the inspect (cn_slow_hash, ~16 s on
-// the device), reused to seal the signed set; wiped by mw_ops_unsigned_sign
-// and by the caller's wiping free of the session.
+// the device), reused to seal the signed set. 0.3.44: it is derived from the
+// private view key, so it is NOT kept in the session (PSRAM) but in internal
+// RAM inside wallet_ops.c; file_key only points there while has_file_key.
+// Wiped by mw_ops_unsigned_sign and by mw_ops_sign_session_end(), which the
+// caller runs on every exit path (a declined or refused set included).
 typedef struct {
     mw_unsigned_set_t set;
     mw_transaction_t  tx;
     mw_signed_data_t  sd;
-    mw_chacha_key     file_key;
+    mw_chacha_key*    file_key;
     bool              has_file_key;
     // 0.3.6: the number the first transaction of the set gets in the list of
     // signed transactions (mw_ki_cache_tx_next_seq() before signing; 0 = not
@@ -144,6 +147,10 @@ mw_err_t mw_ops_unsigned_inspect(const mw_account_keys_t* keys, mw_network_t net
                                  uint8_t* file, size_t file_len,
                                  mw_sign_session_t* s, bool require_known_ki,
                                  mw_tx_review_t* review, mw_ops_error_t* er);
+
+// 0.3.44: wipes the envelope key of the session (internal RAM) and clears
+// s->file_key / s->has_file_key. Safe to call more than once, s may be NULL.
+void mw_ops_sign_session_end(mw_sign_session_t* s);
 
 // Signs every transaction of the inspected set and writes the SEALED
 // "Monero signed tx set" into `out`. Updates the key image cache (inputs

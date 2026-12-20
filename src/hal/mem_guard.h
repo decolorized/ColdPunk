@@ -16,12 +16,27 @@
 // SPDX-License-Identifier: MIT
 #pragma once
 
+#include <stddef.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 // Writes one line per protection to the log at boot.
 void mw_mem_guard_report(void);
+
+// 0.3.45: the PMS state as read back from the chip, for the About page.
+typedef enum {
+    MW_PMS_ABSENT = 0,    // core built without CONFIG_ESP_SYSTEM_MEMPROT_FEATURE
+    MW_PMS_ERROR,         // esp_mprot_* failed
+    MW_PMS_OFF,           // built in, but not active (a debugger attached?)
+    MW_PMS_ON_UNLOCKED,   // active, settings could still be changed
+    MW_PMS_ON_LOCKED      // active and locked until reset (the normal case)
+} mw_pms_state_t;
+mw_pms_state_t mw_mem_guard_pms(void);
+// 0.3.46: raw lock bits and library results, e.g.
+// "locks 7FF/7FF, api L/0/0" (empty without PMS in the core).
+void mw_mem_guard_pms_detail(char* out, size_t cap);
 
 #ifdef __cplusplus
 }

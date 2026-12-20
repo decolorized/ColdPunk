@@ -341,6 +341,8 @@ void mw_ui_page_destroy(mw_page_t* p) {
     MW_UNUSED(overlay);
 
     MW_OBJ_DEL_ASYNC(scr);
+    // 0.3.44: once LVGL has freed the page, wipe what it left in the pool.
+    mw_ui_secret_scrub_later();
 }
 
 void mw_ui_page_cancel_active(void) {

@@ -4,10 +4,12 @@
  * Generated from the library's lv_conf_template.h with only these settings
  * changed from their defaults:
  *
- *   LV_MEM_SIZE         48 KiB      widget objects only; the draw buffers are
- *                                   allocated from PSRAM in lvgl_port.cpp
- *   LV_MEM_POOL_ALLOC   PSRAM       0.3.39: the 48 KiB pool is allocated at
- *                                   lv_init(), PSRAM first (not .bss)
+ *   LV_MEM_SIZE         48 KiB      only with LV_STDLIB_BUILTIN (up to 0.3.44)
+ *   LV_USE_STDLIB_MALLOC CUSTOM     0.3.45: no pool; lv_malloc/lv_free go to
+ *                                   src/hal/ui_heap.c via lvgl_port.cpp:
+ *                                   internal RAM per block while enough
+ *                                   stays free, every block wiped when
+ *                                   freed (keys must not stay in PSRAM)
  *   LV_USE_OS           FREERTOS    real mutexes: TZ 4.1 splits UI (core 0)
  *                                   and crypto (core 1) across two tasks
  *   LV_DEF_REFR_PERIOD  30 ms       ~33 FPS; TZ 4.1 requires >= 20 FPS
@@ -62,7 +64,9 @@
  *  - LV_STDLIB_RTTHREAD
  *  - LV_STDLIB_CUSTOM: Custom (implemented externally)
  */
-#define LV_USE_STDLIB_MALLOC LV_STDLIB_BUILTIN
+/* 0.3.45: CUSTOM - lv_mem_init, lv_malloc_core, lv_realloc_core, lv_free_core,
+ * lv_mem_monitor_core and friends are in src/ui/lvgl_port.cpp (ColdPunk). */
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CUSTOM
 
 /** String functions source
  *  Possible values:
@@ -88,11 +92,24 @@
 
 /** 0.3.39: the pool is no longer a 48 KB static array in internal DRAM (DRAM
  *  was 75 % full with Bluetooth). On the ESP32 it is allocated once in
- *  lv_init(), from PSRAM if the board has it, else from internal RAM. */
+ *  lv_init().
+ *  0.3.44 ("keys must not get into PSRAM"): the labels of the seed, password,
+ *  PIN and view key screens live in this pool, so mw_lv_pool_alloc() in
+ *  src/ui/lvgl_port.cpp takes INTERNAL RAM in builds without Bluetooth
+ *  (MW_LVGL_POOL_INTERNAL, app_config.h) and PSRAM only in BLE builds, where
+ *  internal RAM is short. It also remembers the pool, so that every closed
+ *  page has the free blocks of the pool wiped (mw_ui_secret_scrub). */
 #if defined(ESP_PLATFORM)
 #define LV_MEM_POOL_INCLUDE "esp_heap_caps.h"
-#define LV_MEM_POOL_ALLOC(size) heap_caps_malloc_prefer((size), 2, \
-        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#if !defined(__ASSEMBLY__)
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" void * mw_lv_pool_alloc(size_t size);
+#else
+void * mw_lv_pool_alloc(size_t size);
+#endif
+#endif
+#define LV_MEM_POOL_ALLOC(size) mw_lv_pool_alloc(size)
 #endif
 
 /** Place the pool at a fixed address instead of allocating it as a normal array.

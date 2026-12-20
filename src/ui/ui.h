@@ -84,6 +84,9 @@ typedef struct {
     // itself is not shown): one wide key that names what it opens, e.g.
     // "ID 7F3A-91C2" on the login.
     bool            alt_wide;
+    // 0.3.45, free text only: the name of the field on the typed line
+    // ("Password: ab_", "Name: ..."); NULL = the generic "Input".
+    const char*     label;
 } mw_kb_ctx_t;
 
 // Runs one word / one string of input. Returns MW_OK and fills `out`, or

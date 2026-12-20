@@ -48,14 +48,42 @@ typedef struct {
     bool        mask;
     bool        dot;          // 0.3.9: '.' key for amounts
     const char* alt;          // 2026-11-28: label of the "letters" button (NULL: none)
+    const char* format;       // 0.3.45: "YYYY-MM" mask (mw_pad_opts_t), or NULL
+    size_t      fmt_len;
     lv_obj_t*   lbl_value;
     bool        done;
 } pin_ctx_t;
 
 static pin_ctx_t s_pin;
 
+// A place for a digit in the mask; anything else is a separator.
+static bool fmt_slot(char f) {
+    return (f >= '0' && f <= '9') || (f >= 'A' && f <= 'Z') || (f >= 'a' && f <= 'z') ||
+           (unsigned char)f >= 0x80;      // UTF-8 letters ("ГГГГ-ММ")
+}
+
 static void pin_paint(pin_ctx_t* c) {
     if (!c->lbl_value) return;
+    if (c->format) {
+        // "2026-MM": what is typed, then the rest of the mask. The rest
+        // starts at the same byte offset: the typed part is ASCII, and the
+        // mask's own letters are skipped whole (UTF-8 continuation bytes).
+        char shown[PIN_SHOW * 3 + 8];
+        size_t o = 0, f = 0, i = 0;
+        for (; i < c->len && o + 1 < sizeof(shown); i++) {
+            shown[o++] = c->buf[i];
+            // step over one mask character (1..4 bytes)
+            if (f < c->fmt_len) {
+                f++;
+                while (f < c->fmt_len && ((unsigned char)c->format[f] & 0xC0) == 0x80) f++;
+            }
+        }
+        while (f < c->fmt_len && o + 1 < sizeof(shown)) shown[o++] = c->format[f++];
+        shown[o] = '\0';
+        lv_label_set_text(c->lbl_value, shown);
+        mw_memzero(shown, sizeof(shown));
+        return;
+    }
     char shown[PIN_SHOW + 8];
     size_t from = 0, o = 0;
     if (c->len > PIN_SHOW) {
@@ -76,8 +104,35 @@ static void pin_finish(pin_ctx_t* c, int32_t r) {
     mw_ui_modal_done(r);
 }
 
+// Mask position (in mask characters) of the next typed character.
+static size_t fmt_pos(const pin_ctx_t* c) { return c->len; }
+
+// The mask character at position `pos` (first byte), or 0 past its end.
+static char fmt_at(const pin_ctx_t* c, size_t pos) {
+    size_t f = 0;
+    for (size_t k = 0; k < pos && f < c->fmt_len; k++) {
+        f++;
+        while (f < c->fmt_len && ((unsigned char)c->format[f] & 0xC0) == 0x80) f++;
+    }
+    return f < c->fmt_len ? c->format[f] : 0;
+}
+
 static void pin_put(pin_ctx_t* c, char ch) {
     if (c->len >= c->cap || c->len >= PIN_MAX) return;
+    if (c->format) {
+        // Separators first ("2026" + '1' -> "2026-1"), then the digit if the
+        // mask still has a place for it.
+        char f;
+        while ((f = fmt_at(c, fmt_pos(c))) != 0 && !fmt_slot(f)) {
+            if (c->len >= c->cap) return;
+            c->buf[c->len++] = f;
+            c->buf[c->len]   = '\0';
+        }
+        if (fmt_at(c, fmt_pos(c)) == 0 || c->len >= c->cap) {    // mask full
+            pin_paint(c);
+            return;
+        }
+    }
     c->buf[c->len++] = ch;
     c->buf[c->len]   = '\0';
     pin_paint(c);
@@ -100,6 +155,9 @@ static void pin_bksp_cb(lv_event_t* e) {
     MW_UNUSED(e);
     pin_ctx_t* c = &s_pin;
     if (c->len > 0) c->buf[--c->len] = '\0';
+    // A separator the pad put in goes with the digit before it.
+    while (c->format && c->len > 0 && !fmt_slot(fmt_at(c, c->len - 1)))
+        c->buf[--c->len] = '\0';
     pin_paint(c);
 }
 
@@ -381,6 +439,8 @@ mw_err_t mw_screen_pad_run(const mw_pad_opts_t* o, char* out, size_t out_cap,
     s_pin.hint  = o->hint;
     s_pin.mask  = o->mask;
     s_pin.dot   = o->dot;
+    s_pin.format  = (o->format && o->format[0]) ? o->format : NULL;
+    s_pin.fmt_len = s_pin.format ? strlen(s_pin.format) : 0;
 
     const int32_t r = mw_ui_modal_call(pin_build, &s_pin);
     if (r == 1 || (r == 2 && alt_out)) snprintf(out, out_cap, "%s", s_pin.buf);

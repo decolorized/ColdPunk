@@ -34,9 +34,15 @@
 //
 //  Buffer policy: files and signing state are far too large for a task
 //  stack; they come from PSRAM, are wiped with mw_memzero() and freed on
-//  every exit path.
+//  every exit path. 0.3.44: what lands there is ciphertext or data the PC
+//  sent or gets anyway (the unsigned set, the transaction being built
+//  without its secret key r and masks). Secrets - the SLIP-39 shares, the
+//  pairing table, the envelope key of a signing - come from
+//  mw_secure_alloc() (internal RAM, hal/secure_mem.h); keys and seeds stay
+//  on the stack or in internal statics.
 // ---------------------------------------------------------------------------
 #include "../hal/psram_static.h"
+#include "../hal/secure_mem.h"
 #include "screen_common.h"
 #include "keyboard.h"
 
@@ -147,14 +153,30 @@ static void hex32(const uint8_t* in, char out[65]) {
 
 static mw_network_t active_network(void);   // the open wallet's (below)
 
-static mw_err_t ask_text(const char* title, char* out, size_t cap) {
+// `label` names the field on the typed line ("Password: ...", 0.3.45).
+static mw_err_t ask_text(const char* title, const char* label, char* out, size_t cap) {
     mw_kb_ctx_t kc;
     memset(&kc, 0, sizeof(kc));
     kc.mode       = MW_KB_MODE_FREE_TEXT;
     kc.type       = mw_ui_settings()->keyboard;
     kc.title      = title;
+    kc.label      = label;
     kc.allow_back = false;
     return mw_kb_run(&kc, out, cap);
+}
+
+// 0.3.45: numbers on the digit pad instead of the letter keyboard. `format`
+// (e.g. "YYYY-MM") is shown in place of what is not typed yet and its
+// separators are put in by the pad; NULL = a plain number. Empty + OK
+// returns MW_OK with "" like the keyboard did.
+static mw_err_t ask_number(const char* title, const char* hint, const char* format,
+                           char* out, size_t cap) {
+    mw_pad_opts_t po;
+    memset(&po, 0, sizeof(po));
+    po.title  = title;
+    po.hint   = hint;
+    po.format = format;
+    return mw_screen_pad_run(&po, out, cap, NULL);
 }
 
 static bool lock_requested(void) { return mw_ui_lock_requested(); }
@@ -164,7 +186,7 @@ static bool ask_pp_hint(char* out, size_t cap) {
     mw_ui_message(TX(XSTR_PP_HINT), TX(XSTR_PP_HINT_WARN));
     for (;;) {
         memset(out, 0, cap);
-        if (ask_text(TX(XSTR_PP_HINT_ASK), out, cap) != MW_OK) { out[0] = 0; return false; }
+        if (ask_text(TX(XSTR_PP_HINT_ASK), TX(XSTR_FLD_HINT), out, cap) != MW_OK) { out[0] = 0; return false; }
         if (strlen(out) < MW_PP_HINT_LEN) return true;
         mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PP_HINT_RULES));
     }
@@ -178,7 +200,7 @@ static uint64_t ask_birth_month(void) {
     char in[16];
     for (;;) {
         memset(in, 0, sizeof(in));
-        if (ask_text(TX(XSTR_BIRTH_MONTH), in, sizeof(in)) != MW_OK || !in[0]) return 0;
+        if (ask_number(TX(XSTR_BIRTH_MONTH), TX(XSTR_DATE_YM_HINT), TX(XSTR_DATE_YM_FMT), in, sizeof(in)) != MW_OK || !in[0]) return 0;
         unsigned y = 0, m = 0;
         if (sscanf(in, "%u%*[-./ ]%u", &y, &m) == 2 && y >= 2021 && y <= 2200 &&
             m >= 1 && m <= 12) {
@@ -411,7 +433,7 @@ static void device_id_page(const char* id) {
         if (!mw_ui_confirm(TX(XSTR_DEVID_TITLE), body, TX(XSTR_DEVID_CHECK), T(STR_BACK)))
             break;
         memset(phrase, 0, sizeof(phrase));
-        if (ask_text(TX(XSTR_DEVID_PHRASE), phrase, sizeof(phrase)) != MW_OK) continue;
+        if (ask_text(TX(XSTR_DEVID_PHRASE), TX(XSTR_FLD_PHRASE), phrase, sizeof(phrase)) != MW_OK) continue;
         const mw_err_t e = mw_device_challenge(phrase, NULL, ans);
         mw_memzero(phrase, sizeof(phrase));
         if (e != MW_OK) { ui_err(e); break; }
@@ -428,7 +450,7 @@ static void device_id_page(const char* id) {
 // and the field is the plain one.
 static mw_err_t ask_login_password(char* out, size_t cap) {
     char id[MW_DEVICE_ID_STR];
-    if (mw_device_id(id) != MW_OK) return ask_text(TX(XSTR_PW_ENTER), out, cap);
+    if (mw_device_id(id) != MW_OK) return ask_text(TX(XSTR_PW_ENTER), TX(XSTR_FLD_PASSWORD), out, cap);
     // 0.3.24 (owner): the ID itself is the key, in the caption's place.
     char title[32];
     snprintf(title, sizeof(title), "ID %s", id);
@@ -442,6 +464,7 @@ static mw_err_t ask_login_password(char* out, size_t cap) {
         kc.mode      = MW_KB_MODE_FREE_TEXT;
         kc.type      = mw_ui_settings()->keyboard;
         kc.title     = TX(XSTR_PW_ENTER);
+        kc.label     = TX(XSTR_FLD_PASSWORD);
         kc.initial   = keep[0] ? keep : NULL;
         kc.alt_label = title;
         kc.alt_wide  = true;
@@ -538,7 +561,7 @@ static bool device_auth(void) {
         MW_LOGI("auth", "no device password yet: asking the user to set one");
         mw_ui_message(TX(XSTR_PW_TITLE), TX(XSTR_PW_SET_HINT));
         for (;;) {
-            if (ask_text(TX(XSTR_PW_ENTER), pw, sizeof(pw)) != MW_OK) break;
+            if (ask_text(TX(XSTR_PW_ENTER), TX(XSTR_FLD_PASSWORD), pw, sizeof(pw)) != MW_OK) break;
             if (strlen(pw) < MW_DEVICE_PW_MIN_NEW || strlen(pw) > MW_DEVICE_PW_MAX) {
                 mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PW_RULES));
                 continue;
@@ -547,7 +570,7 @@ static bool device_auth(void) {
                 !mw_ui_confirm(TX(XSTR_PW_TITLE), TX(XSTR_PW_WEAK), TX(XSTR_YES), TX(XSTR_NO))) {
                 continue;
             }
-            if (ask_text(TX(XSTR_PW_REPEAT), again, sizeof(again)) != MW_OK) break;
+            if (ask_text(TX(XSTR_PW_REPEAT), TX(XSTR_FLD_PASSWORD), again, sizeof(again)) != MW_OK) break;
             if (strcmp(pw, again) != 0) {
                 mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PW_MISMATCH));
                 continue;
@@ -754,7 +777,7 @@ static mw_err_t flow_create_wallet(void) {
 
     if (!ensure_secure_key()) return MW_ERR_ABORTED;
 
-    if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
+    if (ask_text(TX(XSTR_WALLET_NAME), TX(XSTR_FLD_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
     if (name[0] == '\0') snprintf(name, sizeof(name), "%s", TX(XSTR_CREATE_TITLE));
 
     const char* fmt_items[] = { T(STR_SEED_LEGACY25), T(STR_SEED_POLYSEED16) };
@@ -900,7 +923,7 @@ enum { HEX_OK = 1, HEX_EMPTY = 0, HEX_CANCEL = -1, HEX_BAD = -2 };
 static int ask_hex32(const char* title, uint8_t out[32]) {
     char hex[80];
     memset(hex, 0, sizeof(hex));
-    if (ask_text(title, hex, sizeof(hex)) != MW_OK) {
+    if (ask_text(title, TX(XSTR_FLD_KEY_HEX), hex, sizeof(hex)) != MW_OK) {
         mw_memzero(hex, sizeof(hex));
         return HEX_CANCEL;
     }
@@ -939,7 +962,7 @@ static mw_err_t flow_import_keys(void) {
     memset(&keys, 0, sizeof(keys));
 
     if (!ensure_secure_key()) return MW_ERR_ABORTED;
-    if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
+    if (ask_text(TX(XSTR_WALLET_NAME), TX(XSTR_FLD_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
     if (name[0] == '\0') snprintf(name, sizeof(name), "%s", TX(XSTR_IMPORT_TITLE));
 
     r = ask_hex32(TX(XSTR_KEY_SPEND_SEC), spend.b);
@@ -978,7 +1001,7 @@ static mw_err_t flow_import_keys(void) {
         mw_ui_message(TX(XSTR_IMPORT_KEYS), TX(XSTR_KEY_VIEW_ONLY));
     }
 
-    if (ask_text(TX(XSTR_RESTORE_HEIGHT_HINT), height_txt, sizeof(height_txt)) == MW_OK) {
+    if (ask_number(T(STR_RESTORE_HEIGHT), TX(XSTR_RESTORE_HEIGHT_HINT), NULL, height_txt, sizeof(height_txt)) == MW_OK) {
         restore_height = (uint32_t)strtoul(height_txt, NULL, 10);
     }
 
@@ -1140,7 +1163,7 @@ static mw_err_t ask_foreign_passphrase(char* out, size_t cap) {
         const int c = mw_ui_choose(TX(XSTR_IMP_PP_TITLE), items, 2, 0);
         if (c < 0) return MW_ERR_ABORTED;
         if (c == 0) return MW_OK;
-        if (ask_text(TX(XSTR_IMP_PP_TITLE), out, cap) != MW_OK) continue;
+        if (ask_text(TX(XSTR_IMP_PP_TITLE), T(STR_PASSPHRASE), out, cap) != MW_OK) continue;
         if (out[0]) return MW_OK;
     }
 }
@@ -1191,7 +1214,7 @@ static mw_err_t store_foreign_wallet(const char* name, const uint8_t legacy[32],
     mw_account_keys_t keys;
     memset(&keys, 0, sizeof(keys));
     memset(height_txt, 0, sizeof(height_txt));
-    if (ask_text(TX(XSTR_RESTORE_HEIGHT_HINT), height_txt, sizeof(height_txt)) == MW_OK) {
+    if (ask_number(T(STR_RESTORE_HEIGHT), TX(XSTR_RESTORE_HEIGHT_HINT), NULL, height_txt, sizeof(height_txt)) == MW_OK) {
         restore_height = (uint32_t)strtoul(height_txt, NULL, 10);
     }
     mw_err_t e = store_seed_wallet(name, MW_SEED_MONERO_LEGACY, legacy, 32,
@@ -1247,7 +1270,7 @@ static mw_err_t flow_import_bip39(void) {
         if (c < 0) return MW_ERR_ABORTED;
         n = vals[c];
     }
-    if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
+    if (ask_text(TX(XSTR_WALLET_NAME), TX(XSTR_FLD_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
     if (name[0] == '\0') snprintf(name, sizeof(name), "%s", TX(XSTR_IMPORT_TITLE));
 
     e = ask_words_ex(MW_KB_MODE_SEED_POLYSEED, wl, TX(XSTR_IMPORT_TITLE), idx, 0, n, n, -1);
@@ -1324,8 +1347,13 @@ static mw_err_t flow_import_slip39(void) {
     int      n = MW_SLIP39_WORDS_128;
     mw_err_t e = MW_OK;
     const mw_wordlist_t* wl = mw_wordlist(MW_WL_SLIP39_EN);
-    mw_slip39_set_t* set = (mw_slip39_set_t*)calloc(1, sizeof(mw_slip39_set_t));
-    if (set == NULL || wl == NULL) { free(set); ui_err(MW_ERR_MEMORY); return MW_ERR_MEMORY; }
+    // 0.3.44: the shares are seed material: internal RAM only (secure_mem.h).
+    mw_slip39_set_t* set = (mw_slip39_set_t*)mw_secure_alloc(sizeof(mw_slip39_set_t));
+    if (set == NULL || wl == NULL) {
+        mw_secure_free(set, sizeof(mw_slip39_set_t));
+        ui_err(MW_ERR_MEMORY);
+        return MW_ERR_MEMORY;
+    }
 
     memset(name, 0, sizeof(name));
     memset(pass, 0, sizeof(pass));
@@ -1342,7 +1370,7 @@ static mw_err_t flow_import_slip39(void) {
         if (c < 0) { e = MW_ERR_ABORTED; goto fail; }
         n = c == 0 ? MW_SLIP39_WORDS_128 : MW_SLIP39_WORDS_256;
     }
-    if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK) { e = MW_ERR_ABORTED; goto fail; }
+    if (ask_text(TX(XSTR_WALLET_NAME), TX(XSTR_FLD_NAME), name, sizeof(name)) != MW_OK) { e = MW_ERR_ABORTED; goto fail; }
     if (name[0] == '\0') snprintf(name, sizeof(name), "%s", TX(XSTR_IMPORT_TITLE));
 
     for (int part = 1; ; ) {
@@ -1411,7 +1439,7 @@ static mw_err_t flow_import_slip39(void) {
 
 fail:
     mw_slip39_set_wipe(set);
-    free(set);
+    mw_secure_free(set, sizeof(mw_slip39_set_t));
     mw_memzero(name, sizeof(name));
     mw_memzero(pass, sizeof(pass));
     mw_memzero(idx, sizeof(idx));
@@ -1465,7 +1493,7 @@ static mw_err_t flow_import_wallet(void) {
     wl = wl_for(type);
 
     if (!ensure_secure_key()) return MW_ERR_ABORTED;
-    if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
+    if (ask_text(TX(XSTR_WALLET_NAME), TX(XSTR_FLD_NAME), name, sizeof(name)) != MW_OK) return MW_ERR_ABORTED;
     if (name[0] == '\0') snprintf(name, sizeof(name), "%s", TX(XSTR_IMPORT_TITLE));
 
     for (;;) {
@@ -1533,7 +1561,7 @@ static mw_err_t flow_import_wallet(void) {
 
     if (type == MW_SEED_MONERO_LEGACY) {
         memset(height_txt, 0, sizeof(height_txt));
-        if (ask_text(TX(XSTR_RESTORE_HEIGHT_HINT), height_txt, sizeof(height_txt)) == MW_OK) {
+        if (ask_number(T(STR_RESTORE_HEIGHT), TX(XSTR_RESTORE_HEIGHT_HINT), NULL, height_txt, sizeof(height_txt)) == MW_OK) {
             restore_height = (uint32_t)strtoul(height_txt, NULL, 10);
         }
     }
@@ -2027,6 +2055,7 @@ static void handle_unsigned(const mw_account_keys_t* keys, uint8_t* file, size_t
     }
 
 done:
+    mw_ops_sign_session_end(s);          // 0.3.44: the envelope key (internal RAM)
     big_free(rv, sizeof(mw_tx_review_t));
     big_free(s, sizeof(mw_sign_session_t));
 }
@@ -2202,21 +2231,20 @@ static mw_pair_table_t* s_pairs;            // loaded while an exchange screen i
 
 static void pairs_open(void) {
     if (s_pairs) return;
-    s_pairs = (mw_pair_table_t*)calloc(1, sizeof *s_pairs);
+    // 0.3.44: the table holds the device's static pairing key: internal RAM.
+    s_pairs = (mw_pair_table_t*)mw_secure_alloc(sizeof *s_pairs);
     if (!s_pairs) return;
     if (mw_pairs_load(s_pairs) != MW_OK) {
         // no pairing in this opening (the PCs use the code), nothing overwritten
         MW_LOGE("pair", "paired PCs: store unreadable");
-        mw_memzero(s_pairs, sizeof *s_pairs);
-        free(s_pairs);
+        mw_secure_free(s_pairs, sizeof *s_pairs);
         s_pairs = NULL;
     }
 }
 
 static void pairs_close(void) {
     if (!s_pairs) return;
-    mw_memzero(s_pairs, sizeof *s_pairs);
-    free(s_pairs);
+    mw_secure_free(s_pairs, sizeof *s_pairs);
     s_pairs = NULL;
 }
 
@@ -2233,7 +2261,7 @@ static bool pairs_has(const uint8_t pub[32]) {
 // caller then hands the table to the link and sends PAIRED. false = shown why.
 static bool pairs_remember(const char* title, const uint8_t pub[32], const char* name) {
     if (!s_pairs) { mw_ui_message(title, TX(XSTR_PAIR_SAVE_ERR)); return false; }
-    mw_pair_table_t* t = (mw_pair_table_t*)calloc(1, sizeof *t);
+    mw_pair_table_t* t = (mw_pair_table_t*)mw_secure_alloc(sizeof *t);
     if (!t) { mw_ui_message(title, TX(XSTR_PAIR_SAVE_ERR)); return false; }
     *t = *s_pairs;
     if (!t->have_key) mw_pair_new_dev_key(t, NULL);
@@ -2249,8 +2277,7 @@ static bool pairs_remember(const char* title, const uint8_t pub[32], const char*
         *s_pairs = *t;
         MW_LOGI("pair", "PC remembered (%d paired)", s_pairs->n);
     }
-    mw_memzero(t, sizeof *t);
-    free(t);
+    mw_secure_free(t, sizeof *t);
     return ok;
 }
 
@@ -3094,7 +3121,7 @@ static bool delete_wallet(uint32_t id) {
 static void rename_wallet(uint32_t id) {
     char name[WALLET_NAME_LEN];
     memset(name, 0, sizeof(name));
-    if (ask_text(TX(XSTR_WALLET_NAME), name, sizeof(name)) != MW_OK || !name[0]) return;
+    if (ask_text(TX(XSTR_WALLET_NAME), TX(XSTR_FLD_NAME), name, sizeof(name)) != MW_OK || !name[0]) return;
     const mw_err_t e = mw_wallet_rename(id, name);
     if (e == MW_OK) {
         snprintf(s_open.name, sizeof(s_open.name), "%s", name);
@@ -3952,15 +3979,16 @@ static void wallets_menu(void) {
     int focus = 0;
     for (;;) {
         if (lock_requested()) return;
-        // Off the crypto task stack: up to 64 wallets (the directory copy in
-        // PSRAM, the short lists static).
+        // Off the crypto task stack: up to 64 wallets (the short lists
+        // static). 0.3.45: the directory copy (passphrase hints, the sealed
+        // PIN/passphrase records) in internal RAM only (secure_mem.h).
         static uint32_t ids[MAX_WALLETS];
         MW_PSRAM_STATIC(char, labels, [MAX_WALLETS][WALLET_NAME_LEN + 8]);
         static const char* items[MAX_WALLETS + 2];
         static const char* icons[MAX_WALLETS + 2];
         int n = 0;
 
-        wallet_store_t* store = (wallet_store_t*)big_alloc(sizeof(wallet_store_t));
+        wallet_store_t* store = (wallet_store_t*)mw_secure_alloc(sizeof(wallet_store_t));
         if (store && mw_wallet_store_load(store) == MW_OK) {
             for (uint32_t i = 0; i < store->count && n < MAX_WALLETS; i++) {
                 const wallet_entry_t* w = &store->wallets[i];
@@ -3972,7 +4000,7 @@ static void wallets_menu(void) {
                 n++;
             }
         }
-        big_free(store, sizeof(wallet_store_t));
+        mw_secure_free(store, sizeof(wallet_store_t));
         const int n_wallets = n;
         items[n] = T(STR_WALLET_CREATE); icons[n] = LV_SYMBOL_PLUS;     n++;
         items[n] = T(STR_WALLET_IMPORT); icons[n] = LV_SYMBOL_DOWNLOAD; n++;

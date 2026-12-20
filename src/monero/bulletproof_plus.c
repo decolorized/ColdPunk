@@ -42,6 +42,10 @@
 // --------------------------------------------------------------- memory
 // The working set is 2*MN scalars plus 2*MN expanded points; for the maximum
 // of 16 outputs that is ~390 KiB, which on the ESP32-S3 must come from PSRAM.
+// 0.3.44: only the public point tables do; the two scalar vectors a and b
+// (amount bits and blinding, 2*MN*32 bytes: 8 KiB for 2 outputs, 64 KiB for
+// 16) come from internal RAM (secure_mem.h), or the proof fails with
+// MW_ERR_MEMORY instead of putting them in PSRAM.
 // Everything is allocated per proof through bpp_alloc() and freed (and wiped)
 // before returning, so nothing large stays resident between signatures.
 #include "bulletproof_plus.h"
@@ -52,6 +56,7 @@
 #include "serialize.h"
 #include "../crypto/hash.h"
 #include "../crypto/memzero.h"
+#include "../hal/secure_mem.h"
 #include "../crypto/random.h"
 
 #ifndef MW_BPP_USE_CRYPTO_GET_EXPONENT
@@ -355,14 +360,9 @@ typedef struct {
 
 static void work_free(bpp_work_t* w, uint32_t mn)
 {
-    if (w->a != NULL) {
-        mw_memzero(w->a, mn * sizeof(mw_scalar_t));
-        free(w->a);
-    }
-    if (w->b != NULL) {
-        mw_memzero(w->b, mn * sizeof(mw_scalar_t));
-        free(w->b);
-    }
+    // 0.3.44: a and b carry the amount bits and the blinding: internal RAM.
+    mw_secure_free(w->a, mn * sizeof(mw_scalar_t));
+    mw_secure_free(w->b, mn * sizeof(mw_scalar_t));
     free(w->Gp);
     free(w->Hp);
     memset(w, 0, sizeof(*w));
@@ -371,8 +371,10 @@ static void work_free(bpp_work_t* w, uint32_t mn)
 static mw_err_t work_alloc(bpp_work_t* w, uint32_t mn)
 {
     memset(w, 0, sizeof(*w));
-    w->a = (mw_scalar_t*)calloc(mn, sizeof(mw_scalar_t));
-    w->b = (mw_scalar_t*)calloc(mn, sizeof(mw_scalar_t));
+    // 0.3.44: the secret vectors (amount bits, blinding) in internal RAM
+    // only; the point tables Gp/Hp are public and may live in PSRAM.
+    w->a = (mw_scalar_t*)mw_secure_alloc(mn * sizeof(mw_scalar_t));
+    w->b = (mw_scalar_t*)mw_secure_alloc(mn * sizeof(mw_scalar_t));
     w->Gp = (mw_ge_p3*)calloc(mn, sizeof(mw_ge_p3));
     w->Hp = (mw_ge_p3*)calloc(mn, sizeof(mw_ge_p3));
     if (w->a == NULL || w->b == NULL || w->Gp == NULL || w->Hp == NULL) {

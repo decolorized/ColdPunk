@@ -103,6 +103,7 @@ static mw_err_t run_keyboard(const char* title, char* buf, size_t cap,
     kc.mode       = MW_KB_MODE_FREE_TEXT;
     kc.type       = mw_ui_settings()->keyboard;
     kc.title      = title;
+    kc.label      = T(STR_PASSPHRASE);     // 0.3.45: names the typed line
     kc.word_index = 0;
     kc.word_total = 0;
     kc.allow_back = false;
@@ -162,6 +163,7 @@ mw_err_t mw_screen_passphrase_open_run(const char* wallet_name, char* out,
             kc.mode      = MW_KB_MODE_FREE_TEXT;
             kc.type      = mw_ui_settings()->keyboard;
             kc.title     = title;
+            kc.label     = T(STR_PASSPHRASE);
             kc.alt_label = "123";
             kc.alt_hit   = &sw;
             const mw_err_t e = mw_kb_run(&kc, sess, sess_cap);

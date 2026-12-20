@@ -406,6 +406,20 @@ typedef enum {
     XSTR_PAIRS_DEL_ALL,
     XSTR_PAIRS_DEL_ALL_Q,
     XSTR_PAIRS_LOAD_ERR,
+    // 0.3.45: names of input fields, date mask, PMS on the About page
+    XSTR_FLD_PASSWORD,
+    XSTR_FLD_NAME,
+    XSTR_FLD_HINT,
+    XSTR_FLD_PHRASE,
+    XSTR_FLD_KEY_HEX,
+    XSTR_DATE_YM_FMT,
+    XSTR_DATE_YM_HINT,
+    XSTR_PMS_LINE,
+    XSTR_PMS_LOCKED,
+    XSTR_PMS_UNLOCKED,
+    XSTR_PMS_OFF,
+    XSTR_PMS_ABSENT,
+    XSTR_PMS_ERR,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -545,6 +559,12 @@ void      mw_ui_page_create(mw_page_t* p, const char* title, bool with_status);
 // nest safely and do not count as a second screen.
 void      mw_ui_overlay_create(mw_page_t* p, const char* title);
 void      mw_ui_page_destroy(mw_page_t* p);      // idempotent
+// 0.3.44 (lvgl_port.cpp): wipes the free blocks of LVGL's pool and the draw
+// buffer, so that text of a closed page (seed words, typed password, view
+// key) does not linger in RAM - PSRAM in BLE builds. _later() runs it on the
+// UI task 120 ms on (after the async delete); mw_ui_page_destroy() calls it.
+void      mw_ui_secret_scrub(void);
+void      mw_ui_secret_scrub_later(void);
 lv_obj_t* mw_ui_page_footer(mw_page_t* p);       // bottom row, horizontal
 void      mw_ui_focus_add(mw_page_t* p, lv_obj_t* obj);
 void      mw_ui_page_set_escape(mw_page_t* p, void (*cb)(void*), void* user);
@@ -726,6 +746,12 @@ mw_err_t mw_screen_pin_run_alt(const char* title, const char* hint, char* out,
 //   initial    the text the pad opens with (may be `out` itself); any
 //              characters, digits are appended to it.
 //   dot        a '.' key (one per number) for amounts.
+//   format     0.3.45: a mask for dates and the like, e.g. "YYYY-MM": every
+//              letter or digit is a place for one digit, anything else
+//              ('-', '.', ' ', ':') is a separator the pad puts in by itself.
+//              The not yet typed rest of the mask is shown after the value
+//              ("2026-MM"), so the format is always on screen; no more
+//              characters than the mask has.
 // Up to out_cap - 1 characters (at most 256).
 typedef struct {
     const char* title;
@@ -734,6 +760,7 @@ typedef struct {
     bool        dot;
     const char* alt_label;
     const char* initial;
+    const char* format;
 } mw_pad_opts_t;
 mw_err_t mw_screen_pad_run(const mw_pad_opts_t* o, char* out, size_t out_cap,
                            bool* alt_out);

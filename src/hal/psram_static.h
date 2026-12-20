@@ -9,6 +9,11 @@
 // old `static char msg[2600];`. Use it only for buffers the CPU touches from
 // task code (not from ISRs, not handed to DMA).
 //
+// 0.3.44: NEVER for secrets (keys, seed words, passwords, PINs, session
+// keys, anything derived from them): PSRAM sits on an external bus. Those go
+// to the stack, to a plain static (.bss is internal RAM) or to
+// mw_secure_alloc() (secure_mem.h).
+//
 // SPDX-License-Identifier: MIT
 #pragma once
 

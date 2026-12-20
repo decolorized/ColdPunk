@@ -49,6 +49,7 @@
 #include "../crypto/hash.h"
 #include "../crypto/aes_gcm.h"
 #include "../crypto/memzero.h"
+#include "../hal/secure_mem.h"
 #include "../crypto/random.h"
 #include "file_store.h"
 #include "../hal/log.h"
@@ -308,16 +309,10 @@ mw_err_t mw_host_wallet_store_write_legacy(const wallet_store_t* s, uint32_t nex
 
 // ---- v9 user directory files ---------------------------------------------
 // The plaintext of a directory may hold the other key of a password change:
-// internal RAM when there is room, not PSRAM.
-static void* dir_alloc(size_t n)
-{
-#if defined(MW_WS_ESP_HEAP)
-    void* p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (p) return p;
-#endif
-    return malloc(n);
-}
-static void  dir_free(void* p, size_t n) { if (p) { mw_memzero(p, n); free(p); } }
+// internal RAM only (0.3.44: no fallback to malloc, which can be PSRAM; no
+// room -> MW_ERR_MEMORY).
+static void* dir_alloc(size_t n) { return mw_secure_alloc(n); }
+static void  dir_free(void* p, size_t n) { mw_secure_free(p, n); }
 
 // Non-secret scratch (decoy bytes): PSRAM when there is.
 static void* rnd_alloc(size_t n)

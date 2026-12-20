@@ -1,0 +1,178 @@
+diff --git a/configs/defconfig.esp32s3 b/configs/defconfig.esp32s3
+index 4389782..7c1a0ff 100644
+--- a/configs/defconfig.esp32s3
++++ b/configs/defconfig.esp32s3
+@@ -14,7 +14,8 @@ CONFIG_ESP32S3_UNIVERSAL_MAC_ADDRESSES_TWO=y
+ # CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1 is not set
+ CONFIG_FREERTOS_WATCHPOINT_END_OF_STACK=y
+ CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=3120
+-CONFIG_ESP_SYSTEM_MEMPROT_FEATURE=n
++CONFIG_ESP_SYSTEM_MEMPROT_FEATURE=y
++CONFIG_ESP_SYSTEM_MEMPROT_FEATURE_LOCK=y
+ 
+ # ULP Setting for IDF 5.x
+ CONFIG_ULP_COPROC_ENABLED=y
+diff --git a/main/idf_component.yml b/main/idf_component.yml
+index 20b6750..dc37353 100644
+--- a/main/idf_component.yml
++++ b/main/idf_component.yml
+@@ -1,28 +1,48 @@
+ dependencies:
++  espressif/dl_fft:
++    version: "==0.6.0"
++  espressif/esp-nn:
++    version: "==1.2.3"
++  espressif/esp_cam_sensor:
++    version: "==2.3.0"
++  espressif/esp_jpeg:
++    version: "==1.3.1"
++  espressif/esp_sccb_intf:
++    version: "==0.0.8"
++  espressif/esp_secure_cert_mgr:
++    version: "==2.9.2"
++  espressif/rmaker_common_events:
++    version: "==1.0.0"
++  espressif/rmaker_console:
++    version: "==1.0.0"
++  espressif/rmaker_work_queue:
++    version: "==1.0.0"
++  espressif/usb_host_uvc:
++    version: "==2.5.1"
+   # Required IDF version
+   idf: ">=5.3"
+   espressif/esp32-camera:
+-    version: "master"
++    version: "202df95d7b1dc72e9303ad78f47b8dc9f339e6a1"
+     git: https://github.com/espressif/esp32-camera.git
+     require: public
+     rules:
+       - if: "target in [esp32, esp32s2, esp32s3]"
+   espressif/esp-tflite-micro:
+-    version: ">=1.2.0"
++    version: "==1.3.7"
+     require: public
+     rules:
+       - if: "target not in [esp32c2]"
+   espressif/esp-sr:
+-    version: ">=1.4.2"
++    version: "==2.4.6"
+     rules:
+       - if: "target in [esp32s3]"
+   espressif/esp_matter:
+-    version: "1.5"
++    version: "==1.5.0"
+     require: public
+     rules:
+       - if: "target not in [esp32c2, esp32p4, esp32c61]"
+   espressif/esp_video:
+-    version: ">=2.3.0"
++    version: "==2.3.0"
+     require: public
+     rules:
+       - if: "idf_version >= 5.4 && target in [esp32s3, esp32p4]"
+diff --git a/tools/install-arduino.sh b/tools/install-arduino.sh
+index 15a000d..be225d6 100755
+--- a/tools/install-arduino.sh
++++ b/tools/install-arduino.sh
+@@ -10,6 +10,9 @@ if [ ! -d "$AR_COMPS/arduino" ]; then
+ 	git clone $AR_REPO_URL "$AR_COMPS/arduino"
+ fi
+ 
++if [ -n "$AR_PIN_COMMIT" ]; then
++	git -C "$AR_COMPS/arduino" fetch --all && git -C "$AR_COMPS/arduino" checkout -q "$AR_PIN_COMMIT"; exit $?
++fi
+ if [ -z $AR_SOURCE_BRANCH ]; then
+ 	if [ -n "$IDF_COMMIT" ]; then
+ 		IDF_REF="$IDF_COMMIT"
+diff --git a/tools/update-components.sh b/tools/update-components.sh
+index 298783c..62f4f26 100755
+--- a/tools/update-components.sh
++++ b/tools/update-components.sh
+@@ -10,6 +10,8 @@ TINYUSB_REPO_URL="https://github.com/hathach/tinyusb.git"
+ TINYUSB_REPO_DIR="$AR_COMPS/arduino_tinyusb/tinyusb"
+ if [ ! -d "$TINYUSB_REPO_DIR" ]; then
+     git clone "$TINYUSB_REPO_URL" "$TINYUSB_REPO_DIR"
++elif [ -n "$TINYUSB_PIN" ]; then
++    git -C "$TINYUSB_REPO_DIR" checkout -q "$TINYUSB_PIN"
+ else
+     git -C "$TINYUSB_REPO_DIR" fetch && \
+     git -C "$TINYUSB_REPO_DIR" pull --ff-only
+--- components/arduino:
+diff --git a/idf_component.yml b/idf_component.yml
+index 641d253cb..3e2d8042a 100644
+--- a/idf_component.yml
++++ b/idf_component.yml
+@@ -50,10 +50,10 @@ files:
+ dependencies:
+   idf: ">=5.3,<6.2"
+   espressif/mdns:
+-    version: "^1.11.2"
++    version: "==1.11.3"
+     require: public
+   espressif/esp_modem:
+-    version: "^2.0.2"
++    version: "==2.0.2"
+   espressif/esp-zboss-lib:
+     version: "==1.6.4" # compatible with esp-zigbee-lib 1.6.8
+     require: public
+@@ -65,7 +65,7 @@ dependencies:
+     rules:
+       - if: "target not in [esp32c2, esp32c61, esp32p4]"
+   espressif/esp-dsp:
+-    version: "^1.8.0"
++    version: "==1.8.0"
+     rules:
+       - if: "target not in [esp32c2, esp32c61]"
+   # RainMaker Start (Fixed versions, because Matter supports only Insights 1.0.1)
+@@ -79,17 +79,17 @@ dependencies:
+       - if: idf_version < 6.0
+         version: "1.0.2"
+   espressif/esp_rainmaker:
+-    version: ">=1.15.0"
++    version: "==1.16.0"
+     rules:
+       - if: "target not in [esp32c2, esp32p4]"
+       - if: idf_version < 6.0
+   espressif/rmaker_common:
+-    version: ">=1.8.5"
++    version: "==1.8.5"
+     rules:
+       - if: "target not in [esp32c2, esp32p4]"
+       - if: idf_version < 6.0
+   espressif/esp_insights:
+-    version: ">=1.3.3"
++    version: "==1.3.4"
+     rules:
+       - if: "target not in [esp32c2, esp32p4]"
+       - if: idf_version < 6.0
+@@ -99,7 +99,7 @@ dependencies:
+       - if: "target not in [esp32c2, esp32p4]"
+       - if: idf_version < 6.0
+   espressif/esp_diagnostics:
+-    version: ">=1.3.3"
++    version: "==1.3.3"
+     rules:
+       - if: "target not in [esp32c2, esp32p4]"
+       - if: idf_version < 6.0
+@@ -115,7 +115,7 @@ dependencies:
+       - if: idf_version < 6.0
+   # RainMaker End
+   espressif/esp-sr:
+-    version: "^2.4.5"
++    version: "==2.4.6"
+     rules:
+       - if: "target in [esp32s3, esp32p4]"
+       - if: idf_version < 6.0
+@@ -133,10 +133,10 @@ dependencies:
+     rules:
+       - if: idf_version < 6.0
+   espressif/esp-modbus:
+-    version: "^2.1.3"
++    version: "==2.1.3"
+     require: public
+   joltwallet/littlefs:
+-    version: "^1.22.1"
++    version: "==1.22.2"
+   chmorgan/esp-libhelix-mp3:
+     version: "1.0.3"
+     require: public

@@ -143,7 +143,7 @@ cp_init() {
 # CONF_BOARD, CONF_LAYOUT, CONF_TYPE (plain|secure), CONF_KIND; empty without
 # the file. Read line by line, never run as a script.
 cp_conf() {
-    CONF_BOARD=; CONF_LAYOUT=; CONF_TYPE=; CONF_KIND=; CONF_USERS=; CONF_LINKS=; CONF_LOGO=
+    CONF_BOARD=; CONF_LAYOUT=; CONF_TYPE=; CONF_KIND=; CONF_USERS=; CONF_LINKS=; CONF_LOGO=; CONF_PMS=
     f="$ROOT/coldpunk.conf"
     [ -f "$f" ] || return 0
     conf_get() { sed -n "s/^$1=//p" "$f" | head -n 1 | tr -d ' \t\r'; }
@@ -159,6 +159,7 @@ cp_conf() {
         CONF_LINKS=$CP_LINKS_DEFAULT
     v=$(conf_get USERS);  case "$v" in ''|*[!0-9]*) ;; *) CONF_USERS=$v ;; esac
     v=$(conf_get LOGO);   case "$v" in auto|raw|lz4|svg|none) CONF_LOGO=$v ;; esac
+    v=$(conf_get PMS);    case "$v" in on|off) CONF_PMS=$v ;; esac
 }
 
 # ---- the Monero logo (2026-11-30, src/ui/logo_select.h) -----------------------
@@ -312,11 +313,88 @@ cp_board_version() {
     VERSION=$(sed -n 's/^#define[[:space:]]\{1,\}MW_FIRMWARE_VERSION[[:space:]]\{1,\}"\([^"]*\)".*/\1/p' src/config/app_config.h)
 }
 
+# ---- the core libraries with PMS (0.3.46, tools/core_pms/README.md) ----------
+# The Arduino core 3.3.11 ships its ESP-IDF libraries with the ESP32-S3 memory
+# protection (PMS) compiled out. Before every build the S3 libraries of the
+# core in toolchain/data are swapped for the ColdPunk build with PMS
+# (tools/core_pms, the stock ones kept as *.stock) - or put back with PMS=off
+# in coldpunk.conf or COLDPUNK_PMS=off. Nothing happens when they already are
+# what is wanted; after a swap toolchain/build and toolchain/cache are removed.
+cp_pms_dirs() {   # the core's S3 library folders (with sdkconfig) under toolchain/data
+    for sub in packages/esp32/tools internal; do
+        [ -d "$TC/data/$sub" ] || continue
+        find "$TC/data/$sub" -maxdepth 4 -type f -name sdkconfig 2>/dev/null
+    done | sed 's|/sdkconfig$||' | grep 'esp32s3-libs' | grep '3\.3\.11' |
+        grep -v -E '\.(stock|new-|pms)' | sort -u
+}
+cp_is_pms() { grep -q '^CONFIG_ESP_SYSTEM_MEMPROT_FEATURE=y' "$1/sdkconfig"; }
+cp_pms() {
+    mode=${COLDPUNK_PMS:-${CONF_PMS:-on}}
+    kit="$ROOT/tools/core_pms"
+    if [ ! -d "$kit" ]; then
+        [ "$mode" = off ] || echo "PMS: tools/core_pms is missing - building with the stock core (no PMS)."
+        return 0
+    fi
+    dirs=$(cp_pms_dirs)
+    if [ -z "$dirs" ] && [ "$mode" != off ]; then
+        # First build: arduino-cli downloads the core for the profile; the
+        # compilation database alone is enough for that.
+        echo "PMS: downloading the ESP32 core first..."
+        "$CLI" --config-file "$CFG" compile --profile "$PROFILE" --build-path "$BUILD" \
+            --only-compilation-database "$ROOT" >/dev/null || die "arduino-cli could not set up the core"
+        dirs=$(cp_pms_dirs)
+        if [ -z "$dirs" ]; then
+            echo "PMS: WARNING: the core's esp32s3-libs 3.3.11 not found under $TC/data - building without PMS"
+            return 0
+        fi
+    fi
+    changed=
+    for d in $dirs; do
+        if [ "$mode" = off ]; then
+            cp_is_pms "$d" || continue
+            [ -d "$d.stock" ] || { echo "PMS: $d has PMS but no stock copy - left as it is"; continue; }
+            rm -rf "$d.pms"
+            mv "$d" "$d.pms" && mv "$d.stock" "$d" || die "PMS: could not restore $d"
+            echo "PMS off: stock libraries back in $d"; changed=1
+            continue
+        fi
+        cp_is_pms "$d" && continue
+        if [ -d "$d.pms" ] && cp_is_pms "$d.pms"; then      # kept by PMS=off before
+            if [ -d "$d.stock" ]; then rm -rf "$d"; else mv "$d" "$d.stock"; fi
+            mv "$d.pms" "$d"
+            echo "PMS on: core libraries with PMS back in $d"; changed=1
+            continue
+        fi
+        zip="$kit/esp32s3-libs-3.3.11-pms.zip"
+        if [ ! -f "$zip" ]; then
+            ls "$kit"/esp32s3-libs-3.3.11-pms.zip.part* >/dev/null 2>&1 || die "PMS: no archive in $kit"
+            cat "$kit"/esp32s3-libs-3.3.11-pms.zip.part* > "$zip.tmp" && mv "$zip.tmp" "$zip"
+        fi
+        [ "$(sha256 "$zip")" = "$CP_PMS_ZIP_SHA" ] || die "PMS: $zip checksum mismatch"
+        tmp="$d.new-$$"
+        rm -rf "$tmp"; mkdir -p "$tmp"
+        echo "PMS: unpacking the core libraries with PMS (about 230 MB)..."
+        unzip -q "$zip" -d "$tmp" || die "PMS: could not unpack $zip (unzip installed?)"
+        cp_is_pms "$tmp/esp32s3-libs" || die "PMS: the archive is not the PMS build"
+        if [ -d "$d.stock" ]; then rm -rf "$d"; else mv "$d" "$d.stock"; fi
+        mv "$tmp/esp32s3-libs" "$d" && rm -rf "$tmp"
+        echo "PMS on: core libraries with PMS in $d (stock kept as $d.stock)"; changed=1
+    done
+    if [ -n "$changed" ]; then
+        rm -rf "$TC/build" "$TC/cache"
+        echo "PMS: toolchain/build and toolchain/cache removed (rebuilt from scratch)"
+    else
+        [ "$mode" = off ] && echo "PMS: off (stock core libraries)" || echo "PMS: core libraries with PMS already in place"
+    fi
+}
+CP_PMS_ZIP_SHA=f86a4ea92a0cbf45a8342eb29e2524235061cce7d11fa01fa9d0ca0ac5e3e849
+
 # Builds the sketch; BUILD: the folder with ColdPunk.ino.{bin,elf,...}.
 # Then checks that the build took the layout's partition table and that the
 # firmware fits its app0 (and app1).
 cp_arduino_build() {
     BUILD="$TC/build/$PROFILE"
+    cp_pms
     cp_update_key
     cp_users
     cp_links

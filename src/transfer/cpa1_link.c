@@ -18,6 +18,7 @@
 #include "../crypto/x25519.h"
 #include "../crypto/pair.h"
 #include "../crypto/pake.h"
+#include "../hal/secure_mem.h"
 
 #define REC_HELLO     1
 #define REC_HELLO_R   2
@@ -52,6 +53,13 @@ typedef struct { uint32_t a, b, shown, acked; } txrec_t;
 typedef struct { uint16_t idx; uint8_t len; bool used; uint8_t data[CPA1_DATA_PAYLOAD]; } rxslot_t;
 
 typedef enum { SS_IDLE, SS_WAIT_CONFIRM, SS_CONFIRMED, SS_ABORTED, SS_CLOSED } sstate_t;
+
+// 0.3.44: the secrets of a link, in internal RAM only (never PSRAM).
+typedef struct {
+    uint8_t tag_pc[16];
+    uint8_t k_tx[32], k_rx[32], a_tx[32], a_rx[32];
+    char    code[8];                // the code on the screen (§10.2)
+} cpa1_sec_t;
 
 struct cpa1_dev {
     cpa1_dev_port_t port;
@@ -108,12 +116,12 @@ struct cpa1_dev {
     // ---- session
     sstate_t ss;
     uint8_t  abort_reason;
-    uint8_t  tag_pc[16];
-    uint8_t  k_tx[32], k_rx[32], a_tx[32], a_rx[32];
+    // 0.3.44: tag, session keys and the code live in internal RAM (`s`,
+    // secure_mem.h); the device struct itself and its buffers are in PSRAM.
+    cpa1_sec_t* s;
     bool     keys;
     uint64_t ctr_tx, ctr_rx;
     // ---- the code on the screen (survives link resets, §10.2)
-    char     code[8];
     bool     attempt;            // HELLO_R sent for this session: a guess was spent
     bool     used;               // a session was confirmed with the current code
     uint8_t  fails;
@@ -141,9 +149,11 @@ static uint64_t get64(const uint8_t* p) { uint64_t v = 0; for (int i = 7; i >= 0
 
 // ------------------------------------------------------------------ reset
 static void wipe_session(cpa1_dev_t* d) {
-    mw_memzero(d->tag_pc, sizeof d->tag_pc); mw_memzero(d->k_tx, sizeof d->k_tx);
-    mw_memzero(d->k_rx, sizeof d->k_rx); mw_memzero(d->a_tx, sizeof d->a_tx);
-    mw_memzero(d->a_rx, sizeof d->a_rx);
+    if (d->s) {
+        mw_memzero(d->s->tag_pc, sizeof d->s->tag_pc); mw_memzero(d->s->k_tx, sizeof d->s->k_tx);
+        mw_memzero(d->s->k_rx, sizeof d->s->k_rx); mw_memzero(d->s->a_tx, sizeof d->s->a_tx);
+        mw_memzero(d->s->a_rx, sizeof d->s->a_rx);
+    }
     d->keys = false;
 }
 
@@ -153,7 +163,8 @@ static void get_random(cpa1_dev_t* d, void* out, size_t n) {
 }
 
 static void new_code(cpa1_dev_t* d) {
-    mw_pake_random_code(d->code, d->port.random);
+    if (!d->s) return;
+    mw_pake_random_code(d->s->code, d->port.random);
     d->used = false;
 }
 
@@ -230,9 +241,11 @@ cpa1_dev_t* cpa1_dev_create(const cpa1_dev_port_t* port, unsigned pct) {
     // built straight in tbuf, on_link_msg), and bits_work sized for the
     // largest burst cpa1_dev_build can make, not A0 x 64 blocks (~1 MB).
     d->bits_work = (uint8_t*)dalloc(d, bits_work_size());
-    d->pairs = (mw_pair_table_t*)dalloc(d, sizeof *d->pairs);
-    if (!d->tbuf || !d->obuf || !d->bits_work || !d->pairs) { cpa1_dev_destroy(d); return NULL; }
-    memset(d->pairs, 0, sizeof *d->pairs);
+    // 0.3.44: the pairing table (device key) and the session secrets in
+    // internal RAM only (secure_mem.h), not from port.alloc (PSRAM).
+    d->pairs = (mw_pair_table_t*)mw_secure_alloc(sizeof *d->pairs);
+    d->s = (cpa1_sec_t*)mw_secure_alloc(sizeof *d->s);
+    if (!d->tbuf || !d->obuf || !d->bits_work || !d->pairs || !d->s) { cpa1_dev_destroy(d); return NULL; }
     link_reset(d, 0);
     new_code(d);
     return d;
@@ -242,7 +255,10 @@ void cpa1_dev_destroy(cpa1_dev_t* d) {
     if (!d) return;
     link_reset(d, 0);
     dfree(d, d->tbuf); dfree(d, d->obuf); dfree(d, d->bits_work);
-    if (d->pairs) { mw_memzero(d->pairs, sizeof *d->pairs); dfree(d, d->pairs); }
+    mw_secure_free(d->pairs, sizeof *d->pairs);
+    mw_secure_free(d->s, sizeof *d->s);
+    d->pairs = NULL;
+    d->s = NULL;
     void (*fr)(void*) = d->port.free;
     mw_memzero(d, sizeof *d);
     if (fr) fr(d); else free(d);
@@ -466,7 +482,7 @@ static void seal_inner_finish(cpa1_dev_t* d, size_t inner_len) {
     uint8_t nonce[12] = {0}, aad[17];
     put64(nonce + 4, ctr);
     memcpy(aad, "CPA1", 4); put32(aad + 4, d->link_id); aad[8] = REC_SEALED; put64(aad + 9, ctr);
-    mw_aead_chacha_seal(d->k_tx, nonce, aad, sizeof aad, p + 13, inner_len, p + 13);
+    mw_aead_chacha_seal(d->s->k_tx, nonce, aad, sizeof aad, p + 13, inner_len, p + 13);
     tx_commit(d, 5 + body);
 }
 
@@ -516,7 +532,7 @@ static void on_hello(cpa1_dev_t* d, const uint8_t* b, uint32_t n) {
     const uint8_t* sid = b + 2;                       // link_id | nonce_pc
     const uint8_t* y_pc = b + 22;
     uint8_t g[32], y[32], isk[32], hr[68];
-    mw_pake_generator(g, d->code, "cpa2", sid, 20);
+    mw_pake_generator(g, d->s->code, "cpa2", sid, 20);
     get_random(d, y, 32);
     hr[0] = CPA1_HS_VERSION; hr[1] = 0;
     bool ok = mw_pake_share(hr + 2, y, g);             // Y_dev
@@ -537,12 +553,12 @@ static void on_hello(cpa1_dev_t* d, const uint8_t* b, uint32_t n) {
     mw_sha256_update(&c, hr, 52);
     mw_sha256_final(&c, th);
     mw_hkdf_extract(prk, th, 32, isk, 32);
-    hkdf_expand_str(d->k_rx, 32, prk, "cpa2 key pc->dev");
-    hkdf_expand_str(d->k_tx, 32, prk, "cpa2 key dev->pc");
-    hkdf_expand_str(d->a_rx, 32, prk, "cpa2 ack pc->dev");
-    hkdf_expand_str(d->a_tx, 32, prk, "cpa2 ack dev->pc");
+    hkdf_expand_str(d->s->k_rx, 32, prk, "cpa2 key pc->dev");
+    hkdf_expand_str(d->s->k_tx, 32, prk, "cpa2 key dev->pc");
+    hkdf_expand_str(d->s->a_rx, 32, prk, "cpa2 ack pc->dev");
+    hkdf_expand_str(d->s->a_tx, 32, prk, "cpa2 ack dev->pc");
     hkdf_expand_str(hr + 52, 16, prk, "cpa2 confirm dev");
-    hkdf_expand_str(d->tag_pc, 16, prk, "cpa2 confirm pc");
+    hkdf_expand_str(d->s->tag_pc, 16, prk, "cpa2 confirm pc");
     d->keys = true;
     mw_memzero(isk, sizeof isk); mw_memzero(prk, sizeof prk); mw_memzero(th, sizeof th);
     tx_record(d, REC_HELLO_R, hr, sizeof hr);
@@ -594,12 +610,12 @@ static void on_hello_paired(cpa1_dev_t* d, const uint8_t* b, uint32_t n) {
     mw_sha256_update(&c, hr, 52);
     mw_sha256_final(&c, th);
     mw_hkdf_extract(prk, th, 32, isk, 32);
-    hkdf_expand_str(d->k_rx, 32, prk, "cpa2 key pc->dev");
-    hkdf_expand_str(d->k_tx, 32, prk, "cpa2 key dev->pc");
-    hkdf_expand_str(d->a_rx, 32, prk, "cpa2 ack pc->dev");
-    hkdf_expand_str(d->a_tx, 32, prk, "cpa2 ack dev->pc");
+    hkdf_expand_str(d->s->k_rx, 32, prk, "cpa2 key pc->dev");
+    hkdf_expand_str(d->s->k_tx, 32, prk, "cpa2 key dev->pc");
+    hkdf_expand_str(d->s->a_rx, 32, prk, "cpa2 ack pc->dev");
+    hkdf_expand_str(d->s->a_tx, 32, prk, "cpa2 ack dev->pc");
     hkdf_expand_str(hr + 52, 16, prk, "cpa2 confirm dev");
-    hkdf_expand_str(d->tag_pc, 16, prk, "cpa2 confirm pc");
+    hkdf_expand_str(d->s->tag_pc, 16, prk, "cpa2 confirm pc");
     d->keys = true;
     mw_memzero(isk, sizeof isk); mw_memzero(prk, sizeof prk); mw_memzero(th, sizeof th);
     tx_record(d, REC_HELLO_R, hr, sizeof hr);
@@ -612,13 +628,13 @@ static void on_hello_paired(cpa1_dev_t* d, const uint8_t* b, uint32_t n) {
 // CONFIRM v2: the PC proves it used the code on the screen. Only here does
 // the device accept the PC; a wrong one ends the session with ABORT 9.
 static void on_confirm(cpa1_dev_t* d, const uint8_t* b, uint32_t n) {
-    if (n != 16 || !mw_ct_equal(b, d->tag_pc, 16)) {
+    if (n != 16 || !mw_ct_equal(b, d->s->tag_pc, 16)) {
         // a failed pairing proof counts like a wrong code (N_FAIL)
         if (d->paired && d->fails < 255) d->fails++;
         abort_session(d, d->paired ? CPA1_E_PAIR : CPA1_E_CODE);
         return;
     }
-    mw_memzero(d->tag_pc, sizeof d->tag_pc);
+    mw_memzero(d->s->tag_pc, sizeof d->s->tag_pc);
     d->attempt = false;
     if (!d->paired) { d->fails = 0; d->used = true; }
     d->ss = SS_CONFIRMED;
@@ -664,7 +680,7 @@ static void session_feed(cpa1_dev_t* d, uint8_t t, uint8_t* b, uint32_t n) {
         memcpy(aad, "CPA1", 4); put32(aad + 4, d->link_id); aad[8] = REC_SEALED; memcpy(aad + 9, b, 8);
         uint8_t* inner = b + 8;
         size_t ilen = n - 8 - MW_AEAD_TAG_LEN;
-        if (mw_aead_chacha_open(d->k_rx, nonce, aad, sizeof aad, b + 8, n - 8, inner) != 0) {
+        if (mw_aead_chacha_open(d->s->k_rx, nonce, aad, sizeof aad, b + 8, n - 8, inner) != 0) {
             close_session(d, 6);
             return;
         }
@@ -807,7 +823,7 @@ static void ack_bytes(cpa1_dev_t* d, const uint8_t* hdr, uint8_t ack[CPA1_ACK_LE
     ack[39] = (uint8_t)d->vol_req;
     ack[40] = d->heard_bad;
     ack[41] = (uint8_t)(int8_t)-60;
-    if (d->ss == SS_CONFIRMED) ack_tag(d->a_tx, hdr, ack, ack + 44);
+    if (d->ss == SS_CONFIRMED) ack_tag(d->s->a_tx, hdr, ack, ack + 44);
 }
 
 static void rung_down(cpa1_dev_t* d) {
@@ -826,7 +842,7 @@ static int ack_auth(cpa1_dev_t* d, const uint8_t* ack, const uint8_t* hdr) {
     // even a valid one, can only come from a man in the middle.
     if (!confirmed || !d->keys) return -1;
     uint8_t t[8];
-    ack_tag(d->a_rx, hdr, ack, t);
+    ack_tag(d->s->a_rx, hdr, ack, t);
     return mw_ct_equal(t, ack + 44, 8) ? 1 : -1;
 }
 
@@ -1043,7 +1059,7 @@ void cpa1_dev_status(const cpa1_dev_t* d, cpa1_status_t* st) {
     default:             st->state = CPA1_S_CLOSED; break;
     }
     st->abort_reason = d->abort_reason;
-    if (d->ss != SS_CONFIRMED) memcpy(st->code, d->code, sizeof st->code);
+    if (d->ss != SS_CONFIRMED) memcpy(st->code, d->s->code, sizeof st->code);
     st->fails = d->fails;
     st->locked = d->fails >= CPA1_N_FAIL && d->ss != SS_CONFIRMED;
     memcpy(st->peer_name, d->peer_name, sizeof st->peer_name);

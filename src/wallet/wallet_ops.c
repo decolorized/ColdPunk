@@ -475,6 +475,20 @@ static void log_summary(uint32_t i, const mw_transaction_t* tx, const mw_tx_summ
     }
 }
 
+// 0.3.44: the envelope key of the open signing session. Derived from the
+// private view key, so it stays in internal RAM (.bss), never in the session
+// struct, which the caller keeps in PSRAM. One signing at a time.
+static mw_chacha_key s_file_key;
+
+void mw_ops_sign_session_end(mw_sign_session_t* s)
+{
+    mw_memzero(&s_file_key, sizeof s_file_key);
+    if (s) {
+        s->file_key = NULL;
+        s->has_file_key = false;
+    }
+}
+
 mw_err_t mw_ops_unsigned_inspect(const mw_account_keys_t* keys, mw_network_t net,
                                  uint8_t* file, size_t file_len,
                                  mw_sign_session_t* s, bool require_known_ki,
@@ -491,14 +505,16 @@ mw_err_t mw_ops_unsigned_inspect(const mw_account_keys_t* keys, mw_network_t net
         return fail(er, MW_ERR_NOT_SUPPORTED, "a view-only wallet cannot sign");
 
     // The envelope key is kept to seal the signed set (saves a second
-    // cn_slow_hash).
-    mw_file_key(keys, &s->file_key);
+    // cn_slow_hash). 0.3.44: in internal RAM (s_file_key), not in the
+    // session, which lives in PSRAM.
+    mw_ops_sign_session_end(s);
+    s->file_key = &s_file_key;
+    mw_file_key(keys, s->file_key);
     s->has_file_key = true;
-    e = open_file(&MW_FILE_UNSIGNED_TX, "Monero unsigned tx set", keys, &s->file_key,
+    e = open_file(&MW_FILE_UNSIGNED_TX, "Monero unsigned tx set", keys, s->file_key,
                   file, file_len, &plen, er);
     if (e != MW_OK) {
-        mw_memzero(&s->file_key, sizeof s->file_key);
-        s->has_file_key = false;
+        mw_ops_sign_session_end(s);
         return e;
     }
 
@@ -801,7 +817,7 @@ mw_err_t mw_ops_unsigned_sign(const mw_account_keys_t* keys, mw_sign_session_t* 
         progress(cb, "sealing", 0, 1000u);
         if (cb && cb->progress) mw_cn_slow_hash_set_progress(seal_progress, (void*)cb);
         e = mw_file_seal_k(&MW_FILE_SIGNED_TX, out + off, pt_len, keys,
-                           s->has_file_key ? &s->file_key : NULL, out, out_cap, &sealed);
+                           s->has_file_key ? s->file_key : NULL, out, out_cap, &sealed);
         mw_cn_slow_hash_set_progress(NULL, NULL);
         if (e == MW_OK) progress(cb, "sealing", 1000u, 1000u);
         if (e != MW_OK) {
@@ -822,8 +838,7 @@ done:
     // The last transaction's tx secret key, input/output masks and one-time
     // key material: in the signed set now, not needed in RAM any more.
     mw_memzero(&s->tx, sizeof s->tx);
-    mw_memzero(&s->file_key, sizeof s->file_key);
-    s->has_file_key = false;
+    mw_ops_sign_session_end(s);
     scratch_free(&sc);
     return e;
 }

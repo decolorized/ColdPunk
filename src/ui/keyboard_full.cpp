@@ -331,9 +331,12 @@ void mw_kb_update_header(mw_kb_state_t* st) {
     if (st->lbl_prefix) {
         // task2 item 7: say what the line IS instead of "Prefix". Dictionary
         // mode collects the start of a seed word; free-text mode collects the
-        // value named by the screen title ("Wallet name", "Passphrase", ...).
+        // value the caller names (0.3.45: "Password", "Name", ...; owner:
+        // "вместо input - password"). The header caption is cut to a few
+        // letters on 128x64, so this line is what says what is typed there.
         const char* caption = mw_kb_is_dict(st) ? TX(XSTR_WORD_START)
-                                                : TX(XSTR_INPUT);
+                            : (st->ctx.label && st->ctx.label[0]) ? st->ctx.label
+                                                                  : TX(XSTR_INPUT);
         set_typed_line(st, caption, typed);
     }
 }
@@ -548,7 +551,9 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
         for (int i = 0; i < slots && i < MW_KB_MAX_CAND; i++) {
             lv_obj_t* b = MW_BTN_CREATE(st->cand_cont);
             mw_theme_button_fixed(b, cw, m->cand_h);
-            lv_obj_set_style_bg_color(b, mw_palette()->surface2, LV_PART_MAIN);
+            // 0.3.45: not on 1-bit panels - surface2 is white there, like the
+            // text, and the words were invisible (found rendering 128x64).
+            if (!m->mono) lv_obj_set_style_bg_color(b, mw_palette()->surface2, LV_PART_MAIN);
             lv_obj_add_flag(b, LV_OBJ_FLAG_EVENT_BUBBLE);
             lv_obj_t* l = lv_label_create(b);
             lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);

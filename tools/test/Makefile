@@ -41,6 +41,7 @@ CORE_SRC := $(sort $(wildcard $(SRC)/crypto/*.c) \
                    $(wildcard $(SRC)/transfer/*.c) \
                    $(SRC)/hal/hal_host.c \
                    $(SRC)/hal/log.c \
+                   $(wildcard $(SRC)/hal/ui_heap.c) \
                    $(wildcard $(SRC)/hal/touch_map.c) \
                    $(wildcard $(SRC)/ui/game_model.c) \
                    $(wildcard $(SRC)/ui/keyboard_nav.c) \

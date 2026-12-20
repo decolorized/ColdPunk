@@ -21,13 +21,18 @@
 //                a084f01d1437a09c6985401b60d43554ae105802c5f5d8a9b3253649c0be6605
 #include "chacha.h"
 #include "memzero.h"
+#include "random.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 #if !defined(MW_HOST_BUILD) && defined(ARDUINO)
 #include "esp_heap_caps.h"
+#include "esp_flash_encrypt.h"     // esp_flash_encryption_enabled
 #endif
+
+void mw_cn_slow_hash_test_mask(int on);   // host tests (0.3.45)
+const uint8_t* mw_cn_slow_hash_test_scratch(void);
 
 // Raw Keccak sponge helpers from keccak.c (not part of hash.h).
 void mw_keccak1600(const uint8_t* data, size_t len, uint8_t out[200]);
@@ -684,6 +689,21 @@ static void skein512_256(const uint8_t* data, size_t len, uint8_t out[32]) {
 
 // The scratchpad is allocated once at boot (PSRAM on the ESP32-S3) so that
 // signing can never fail on a late 2 MiB allocation.
+// 0.3.44 (keys out of PSRAM): the one secret-derived buffer that must stay
+// there - 2 MiB do not fit the S3's 512 KiB of internal SRAM. It never holds
+// the input or the result: only AES rounds of the Keccak state, which stays
+// on the (internal) stack like the result. Wiped after every hash (below).
+// With flash encryption on, the S3 also encrypts PSRAM.
+//
+// 0.3.45 (owner: "Доделай отсутствие ключей в psram"): even so, a copy of
+// the scratchpad would let a password or passphrase be guessed cheaply
+// (its first 128 bytes are 10 AES rounds of Keccak(password): no 2 MiB, no
+// 524288 iterations per guess). Without flash encryption every 16-byte line
+// is therefore stored XOR a mask, ChaCha8(k, line / 4), with a fresh random
+// k per hash that lives only on the stack. PSRAM then holds what looks like
+// noise; the hash result does not change. It costs about 1.5 million
+// ChaCha8 blocks per hash. With flash encryption the hardware already
+// encrypts PSRAM and the mask is skipped.
 static uint8_t* g_cn_scratchpad = NULL;
 static int      g_cn_scratchpad_owned = 0;
 
@@ -751,6 +771,70 @@ static inline void cn_progress(int permille) {
     if (g_cn_progress) g_cn_progress(permille, g_cn_progress_user);
 }
 
+// --- 0.3.45: scratchpad mask -----------------------------------------------
+#ifndef MW_CN_MASK
+#define MW_CN_MASK 1
+#endif
+
+static int g_cn_mask_test_off = 0;      // host tests: compare with / without
+
+void mw_cn_slow_hash_test_mask(int on) { g_cn_mask_test_off = !on; }
+const uint8_t* mw_cn_slow_hash_test_scratch(void) { return g_cn_scratchpad; }
+
+static int cn_mask_wanted(void) {
+#if !MW_CN_MASK
+    return 0;
+#else
+    if (g_cn_mask_test_off) return 0;
+#  if !defined(MW_HOST_BUILD) && defined(ARDUINO)
+    return !esp_flash_encryption_enabled();    // encrypted PSRAM needs no mask
+#  else
+    return 1;
+#  endif
+#endif
+}
+
+#define CN_QR(a, b, c, d)                                   \
+    a += b; d ^= a; d = (d << 16) | (d >> 16);              \
+    c += d; b ^= c; b = (b << 12) | (b >> 20);              \
+    a += b; d ^= a; d = (d << 8) | (d >> 24);               \
+    c += d; b ^= c; b = (b << 7) | (b >> 25)
+
+// One ChaCha8 block (64 bytes) for counter `ctr` under key k (8 words).
+static void cn_mask_block(const uint32_t k[8], uint32_t ctr, uint32_t out[16]) {
+    uint32_t x[16] = {
+        0x61707865u, 0x3320646eu, 0x79622d32u, 0x6b206574u,
+        k[0], k[1], k[2], k[3], k[4], k[5], k[6], k[7],
+        ctr, 0x434e4d4bu /* "KMNC" */, 0, 0 };
+    uint32_t w[16];
+    memcpy(w, x, sizeof w);
+    for (int r = 0; r < 4; ++r) {             // 4 double rounds = 8 rounds
+        CN_QR(w[0], w[4], w[8],  w[12]);
+        CN_QR(w[1], w[5], w[9],  w[13]);
+        CN_QR(w[2], w[6], w[10], w[14]);
+        CN_QR(w[3], w[7], w[11], w[15]);
+        CN_QR(w[0], w[5], w[10], w[15]);
+        CN_QR(w[1], w[6], w[11], w[12]);
+        CN_QR(w[2], w[7], w[8],  w[13]);
+        CN_QR(w[3], w[4], w[9],  w[14]);
+    }
+    for (int i = 0; i < 16; ++i) out[i] = w[i] + x[i];
+    mw_memzero(w, sizeof w);
+    mw_memzero(x, sizeof x);
+}
+
+// Same for the 128 bytes at offset `off` (a multiple of 128): two blocks.
+static inline void cn_mask_128(const uint32_t k[8], uint8_t* p, size_t off) {
+    uint32_t blk[16];
+    const uint32_t c0 = (uint32_t)(off / 64u);
+    for (uint32_t b = 0; b < 2; ++b) {
+        cn_mask_block(k, c0 + b, blk);
+        const uint8_t* m = (const uint8_t*)blk;
+        for (int i = 0; i < 64; ++i) p[64u * b + (uint32_t)i] ^= m[i];
+    }
+    mw_memzero(blk, sizeof blk);
+}
+
 int mw_cn_slow_hash(const void* data, size_t len, uint8_t hash[32]) {
     uint8_t  state[200];
     uint8_t  text[CN_INIT_SIZE_BYTE];
@@ -758,6 +842,8 @@ int mw_cn_slow_hash(const void* data, size_t len, uint8_t hash[32]) {
     uint8_t  a[16], a1[16], b[16], c1[16], c2[16], d[16];
     uint8_t* sp;
     int      allocated_here = 0;
+    uint32_t mk[8];                       // 0.3.45: scratchpad mask key (stack only)
+    const int masked = cn_mask_wanted();
 
     if (g_cn_scratchpad == NULL) {
         if (mw_cn_slow_hash_init() != 0) {
@@ -766,6 +852,8 @@ int mw_cn_slow_hash(const void* data, size_t len, uint8_t hash[32]) {
         allocated_here = 1;
     }
     sp = g_cn_scratchpad;
+    if (masked) mw_random_bytes(mk, sizeof mk);
+    else memset(mk, 0, sizeof mk);
 
     // --- 1. Keccak the input into the 200-byte state -----------------------
     mw_keccak1600((const uint8_t*)data, len, state);
@@ -782,6 +870,7 @@ int mw_cn_slow_hash(const void* data, size_t len, uint8_t hash[32]) {
             aes_pseudo_round(text + CN_AES_BLOCK * j, expanded);
         }
         memcpy(sp + i * CN_INIT_SIZE_BYTE, text, CN_INIT_SIZE_BYTE);
+        if (masked) cn_mask_128(mk, sp + i * CN_INIT_SIZE_BYTE, i * CN_INIT_SIZE_BYTE);
     }
 
     for (int i = 0; i < 16; ++i) {
@@ -798,13 +887,30 @@ int mw_cn_slow_hash(const void* data, size_t len, uint8_t hash[32]) {
 
         // Iteration 1: one AES round keyed with `a`, result mixed with `b`.
         j = cn_e2i(a) * CN_AES_BLOCK;
-        aes_round(c1, sp + j, a);
-        memcpy(sp + j, c1, 16);
-        for (int i = 0; i < 16; ++i) { sp[j + i] ^= b[i]; }
+        if (masked) {
+            // the line comes out unmasked into c2 (stack), goes back masked
+            uint32_t blk[16];
+            cn_mask_block(mk, (uint32_t)((j / CN_AES_BLOCK) >> 2), blk);
+            const uint8_t* m = (const uint8_t*)blk + ((j / CN_AES_BLOCK) & 3u) * CN_AES_BLOCK;
+            for (int i = 0; i < 16; ++i) { c2[i] = (uint8_t)(sp[j + i] ^ m[i]); }
+            aes_round(c1, c2, a);
+            for (int i = 0; i < 16; ++i) { sp[j + i] = (uint8_t)(c1[i] ^ b[i] ^ m[i]); }
+            mw_memzero(blk, sizeof blk);
+        } else {
+            aes_round(c1, sp + j, a);
+            memcpy(sp + j, c1, 16);
+            for (int i = 0; i < 16; ++i) { sp[j + i] ^= b[i]; }
+        }
 
         // Iteration 2: 64x64->128 multiply and a 128-bit add.
         j = cn_e2i(c1) * CN_AES_BLOCK;
+        uint32_t m2[16];                      // this line's mask (one ChaCha8 block)
+        const uint8_t* m2b = (const uint8_t*)m2 + ((j / CN_AES_BLOCK) & 3u) * CN_AES_BLOCK;
         memcpy(c2, sp + j, 16);
+        if (masked) {
+            cn_mask_block(mk, (uint32_t)((j / CN_AES_BLOCK) >> 2), m2);
+            for (int i = 0; i < 16; ++i) { c2[i] ^= m2b[i]; }
+        }
         memcpy(a1, a, 16);
         {
             uint64_t hi, lo;
@@ -827,7 +933,12 @@ int mw_cn_slow_hash(const void* data, size_t len, uint8_t hash[32]) {
             for (int i = 0; i < 16; ++i) { a1[i] ^= c2[i]; }
             mw_memzero(tmp, sizeof(tmp));
         }
-        memcpy(sp + j, c2, 16);
+        if (masked) {
+            for (int i = 0; i < 16; ++i) { sp[j + i] = (uint8_t)(c2[i] ^ m2b[i]); }
+            mw_memzero(m2, sizeof m2);
+        } else {
+            memcpy(sp + j, c2, 16);
+        }
         memcpy(b, c1, 16);
         memcpy(a, a1, 16);
     }
@@ -839,12 +950,16 @@ int mw_cn_slow_hash(const void* data, size_t len, uint8_t hash[32]) {
         if ((i & 2047u) == 0) {
             cn_progress((int)(900u + 100u * i / (CN_MEMORY / CN_INIT_SIZE_BYTE)));
         }
+        uint8_t line[CN_INIT_SIZE_BYTE];       // unmasked copy on the stack
+        memcpy(line, sp + i * CN_INIT_SIZE_BYTE, CN_INIT_SIZE_BYTE);
+        if (masked) cn_mask_128(mk, line, i * CN_INIT_SIZE_BYTE);
         for (size_t j = 0; j < CN_INIT_SIZE_BLK; ++j) {
             uint8_t* blk = text + j * CN_AES_BLOCK;
-            const uint8_t* src = sp + i * CN_INIT_SIZE_BYTE + j * CN_AES_BLOCK;
+            const uint8_t* src = line + j * CN_AES_BLOCK;
             for (int k = 0; k < 16; ++k) { blk[k] ^= src[k]; }
             aes_pseudo_round(blk, expanded);
         }
+        mw_memzero(line, sizeof line);
     }
     memcpy(state + 64, text, CN_INIT_SIZE_BYTE);
     mw_keccak_permute_bytes(state);
@@ -863,6 +978,7 @@ int mw_cn_slow_hash(const void* data, size_t len, uint8_t hash[32]) {
     mw_memzero(a, sizeof(a));   mw_memzero(a1, sizeof(a1));
     mw_memzero(b, sizeof(b));   mw_memzero(c1, sizeof(c1));
     mw_memzero(c2, sizeof(c2)); mw_memzero(d, sizeof(d));
+    mw_memzero(mk, sizeof(mk));
     if (allocated_here) {
         mw_cn_slow_hash_free();
     } else {

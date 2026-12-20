@@ -8,6 +8,7 @@
 
 #include "aes_gcm.h"
 #include "memzero.h"
+#include "../hal/secure_mem.h"
 
 #include <string.h>
 
@@ -510,8 +511,7 @@ static void stream_wipe_free(mw_gcm_stream_t* s)
 #if defined(MW_AES_GCM_USE_MBEDTLS)
     if (s->hw) mbedtls_gcm_free(&s->mc);
 #endif
-    mw_memzero(s, sizeof *s);
-    free(s);
+    mw_secure_free(s, sizeof *s);         // 0.3.44: key schedule, internal RAM
 }
 
 #if defined(MW_AES_GCM_USE_MBEDTLS)
@@ -594,7 +594,9 @@ static mw_gcm_stream_t* stream_new(const uint8_t key[32], const uint8_t* iv, siz
                                    int decrypting, int allow_hw)
 {
     if (!key || !iv || iv_len == 0) return NULL;
-    mw_gcm_stream_t* s = (mw_gcm_stream_t*)calloc(1, sizeof *s);
+    // 0.3.44: the stream holds the AES key schedule and the GHASH key:
+    // internal RAM only (secure_mem.h), never PSRAM.
+    mw_gcm_stream_t* s = (mw_gcm_stream_t*)mw_secure_alloc(sizeof *s);
     if (!s) return NULL;
     s->decrypting = decrypting ? 1 : 0;
 #if defined(MW_AES_GCM_USE_MBEDTLS)

@@ -999,6 +999,20 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_PAIRS_DEL_ALL] = "Удалить все",
     [XSTR_PAIRS_DEL_ALL_Q] = "Удалить все привязки (%d)?\nКлюч привязки устройства тоже\nбудет удалён.",
     [XSTR_PAIRS_LOAD_ERR] = "Не удалось прочитать список\nпривязанных ПК.",
+    // 0.3.45
+    [XSTR_FLD_PASSWORD] = "Пароль",
+    [XSTR_FLD_NAME] = "Имя",
+    [XSTR_FLD_HINT] = "Подсказка",
+    [XSTR_FLD_PHRASE] = "Фраза",
+    [XSTR_FLD_KEY_HEX] = "Ключ hex",
+    [XSTR_DATE_YM_FMT] = "ГГГГ-ММ",
+    [XSTR_DATE_YM_HINT] = "Сейчас: ГГГГ-ММ",
+    [XSTR_PMS_LINE] = "\nPMS: %s",
+    [XSTR_PMS_LOCKED] = "вкл., заблокирована",
+    [XSTR_PMS_UNLOCKED] = "вкл., НЕ заблокирована",
+    [XSTR_PMS_OFF] = "выкл. (отладчик?)",
+    [XSTR_PMS_ABSENT] = "нет в этом ядре",
+    [XSTR_PMS_ERR] = "ошибка чтения",
 };
 
 static const char* const X_EN[XSTR_COUNT] = {
@@ -1832,6 +1846,20 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_PAIRS_DEL_ALL] = "Remove all",
     [XSTR_PAIRS_DEL_ALL_Q] = "Remove all pairings (%d)?\nThe device pairing key goes too.",
     [XSTR_PAIRS_LOAD_ERR] = "Could not read the list of\npaired PCs.",
+    // 0.3.45
+    [XSTR_FLD_PASSWORD] = "Password",
+    [XSTR_FLD_NAME] = "Name",
+    [XSTR_FLD_HINT] = "Hint",
+    [XSTR_FLD_PHRASE] = "Phrase",
+    [XSTR_FLD_KEY_HEX] = "Key hex",
+    [XSTR_DATE_YM_FMT] = "YYYY-MM",
+    [XSTR_DATE_YM_HINT] = "Now: YYYY-MM",
+    [XSTR_PMS_LINE] = "\nPMS: %s",
+    [XSTR_PMS_LOCKED] = "on, locked",
+    [XSTR_PMS_UNLOCKED] = "on, NOT locked",
+    [XSTR_PMS_OFF] = "off (debugger?)",
+    [XSTR_PMS_ABSENT] = "not in this core",
+    [XSTR_PMS_ERR] = "read error",
 };
 
 /* ------------------------------------------------------------------ */

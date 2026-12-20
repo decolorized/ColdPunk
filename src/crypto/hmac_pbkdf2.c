@@ -1,6 +1,7 @@
 // HMAC-SHA256/512 (RFC 2104), PBKDF2 (RFC 8018) and CRC32 (IEEE).
 #include "hash.h"
 #include "memzero.h"
+#include "../hal/secure_mem.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -322,7 +323,8 @@ void mw_pbkdf2_sha256(const uint8_t* pw, size_t pw_len,
         if (block_len <= sizeof(stack_buf)) {
             block = stack_buf;
         } else {
-            heap_buf = (uint8_t*)malloc(block_len);
+            // 0.3.44: BIP39 puts the passphrase in the salt: internal RAM.
+            heap_buf = (uint8_t*)mw_secure_alloc(block_len);
             if (heap_buf == NULL) {
                 // Fail closed: an all-zero "derived key" would seal data
                 // under a public key. There is no safe value to return.
@@ -354,9 +356,7 @@ void mw_pbkdf2_sha256(const uint8_t* pw, size_t pw_len,
             counter++;
         }
         mw_memzero(block, block_len);
-        if (heap_buf != NULL) {
-            free(heap_buf);
-        }
+        mw_secure_free(heap_buf, block_len);
     }
 
     mw_memzero(u, sizeof(u));
@@ -386,7 +386,8 @@ void mw_pbkdf2_sha512(const uint8_t* pw, size_t pw_len,
         if (block_len <= sizeof(stack_buf)) {
             block = stack_buf;
         } else {
-            heap_buf = (uint8_t*)malloc(block_len);
+            // 0.3.44: BIP39 puts the passphrase in the salt: internal RAM.
+            heap_buf = (uint8_t*)mw_secure_alloc(block_len);
             if (heap_buf == NULL) {
                 // Fail closed: an all-zero "derived key" would seal data
                 // under a public key. There is no safe value to return.
@@ -425,9 +426,7 @@ void mw_pbkdf2_sha512(const uint8_t* pw, size_t pw_len,
             counter++;
         }
         mw_memzero(block, block_len);
-        if (heap_buf != NULL) {
-            free(heap_buf);
-        }
+        mw_secure_free(heap_buf, block_len);
     }
 
     mw_memzero(u, sizeof(u));

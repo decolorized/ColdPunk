@@ -91,7 +91,11 @@
 #endif
 #if MW_HAS_ESP_HEAP
 #  include <esp_heap_caps.h>
+#  include <esp_memory_utils.h>
+#  include <esp_flash_encrypt.h>     // esp_flash_encryption_enabled (PSRAM encrypted too)
 #endif
+#include "../crypto/memzero.h"
+#include "../hal/ui_heap.h"
 
 #if LV_COLOR_DEPTH != 16
 #warning "The HAL blit takes uint16_t pixels; build LVGL with LV_COLOR_DEPTH 16. \
@@ -274,6 +278,33 @@ static void alloc_draw_buffer(const mw_hal_caps_t* caps) {
     if (want == 0) want = caps->width;
 
 #if MW_HAS_ESP_HEAP
+    // 0.3.44: the pixels of the seed / password / view key screens pass
+    // through this buffer: internal RAM first (at most
+    // MW_DRAW_BUF_INTERNAL_MAX_PX, whole rows; LVGL then renders in more
+    // strips). PSRAM only if there is no internal block.
+    // 0.3.45: Bluetooth builds too, when MW_LVGL_INTERNAL_RESERVE (the
+    // radio's start threshold + 8 KB) stays free after it.
+    {
+        uint32_t in_px = want;
+        if (in_px > MW_DRAW_BUF_INTERNAL_MAX_PX) in_px = MW_DRAW_BUF_INTERNAL_MAX_PX;
+        in_px = (in_px / caps->width) * caps->width;
+        if (in_px == 0) in_px = caps->width;
+        const size_t bytes = in_px * sizeof(uint16_t);
+        const size_t fr = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        const bool room = !MW_USE_BLE || (fr > bytes && fr - bytes >= (size_t)MW_LVGL_INTERNAL_RESERVE);
+        void* p = room ? heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
+                       : NULL;
+        if (p) {
+            s_draw_px  = (uint16_t*)p;
+            s_draw_len = in_px;
+            MW_LOGI("ui", "draw buffer: internal RAM %lu px", (unsigned long)in_px);
+            return;
+        }
+        MW_LOGE("ui", "draw buffer: no internal RAM for %lu px, screen pixels go via PSRAM",
+                (unsigned long)in_px);
+    }
+#endif
+#if MW_HAS_ESP_HEAP
     if (caps->has_psram) {
         void* p = heap_caps_malloc(want * sizeof(uint16_t),
                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -302,6 +333,170 @@ static void alloc_draw_buffer(const mw_hal_caps_t* caps) {
     s_draw_len = (cap < MW_DRAW_BUF_MIN_PX) ? cap : MW_DRAW_BUF_MIN_PX;
     if (caps->width && s_draw_len >= caps->width) s_draw_len = (s_draw_len / caps->width) * caps->width;
     MW_LOGD("ui", "draw buffer: static %lu px", (unsigned long)s_draw_len);
+}
+
+// ---------------------------------------------------------------------------
+// 0.3.44: secrets on screen and PSRAM (owner: "Ключи не должны попадать в
+// psram").
+//
+// Everything a page shows is a copy in LVGL's pool: seed words, the typed
+// password / passphrase / PIN line, the private view key as text or QR.
+// lv_free() does not clear, so the text stays in the pool after the page is
+// gone, until the block is reused.
+//
+//   mw_lv_pool_alloc()   the pool itself (LV_MEM_POOL_ALLOC in lv_conf.h):
+//                        internal RAM when MW_LVGL_POOL_INTERNAL (builds
+//                        without Bluetooth), else PSRAM; remembered here.
+//   mw_ui_secret_scrub() zeroes every FREE block of the pool (TLSF walk; the
+//                        free-list links at the start of a block and the
+//                        neighbour's back link at its end are kept) and the
+//                        draw buffer. Scheduled by every page destroy, it
+//                        runs 120 ms later on the UI task, after LVGL's
+//                        async delete of the page has freed its objects.
+//
+// 0.3.45 (owner: "Доделай отсутствие ключей в psram"): the lv_conf.h of this
+// version sets LV_STDLIB_CUSTOM. There is no pool then: lv_malloc /
+// lv_realloc / lv_free below go to src/hal/ui_heap.c - internal RAM while
+// MW_LVGL_INTERNAL_RESERVE stays free, every block wiped at its lv_free.
+// That also covers Bluetooth builds, which had the whole pool in PSRAM.
+// The pool code above stays for a 0.3.44 lv_conf.h (LV_STDLIB_BUILTIN);
+// the scrub then still sweeps it.
+// ---------------------------------------------------------------------------
+static void*  s_lv_pool     = NULL;     // what LV_MEM_POOL_ALLOC returned
+static size_t s_lv_pool_len = 0;
+static bool   s_lv_pool_int = false;    // in internal RAM
+
+extern "C" void* mw_lv_pool_alloc(size_t size) {
+    void* p = NULL;
+#if MW_HAS_ESP_HEAP
+#  if MW_LVGL_POOL_INTERNAL
+    p = heap_caps_malloc(size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!p) p = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#  else
+    p = heap_caps_malloc_prefer(size, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
+                                MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#  endif
+    s_lv_pool_int = p && esp_ptr_internal(p);
+#else
+    p = malloc(size);
+    s_lv_pool_int = true;
+#endif
+    s_lv_pool = p;
+    s_lv_pool_len = p ? size : 0;
+    return p;
+}
+
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_CUSTOM
+// LVGL's memory core (lv_mem.h), see src/hal/ui_heap.h.
+extern "C" {
+void lv_mem_init(void) {}
+void lv_mem_deinit(void) {}
+lv_mem_pool_t lv_mem_add_pool(void* mem, size_t bytes) { LV_UNUSED(mem); LV_UNUSED(bytes); return NULL; }
+void lv_mem_remove_pool(lv_mem_pool_t pool) { LV_UNUSED(pool); }
+void* lv_malloc_core(size_t size) { return mw_ui_heap_alloc(size); }
+void* lv_realloc_core(void* p, size_t new_size) { return mw_ui_heap_realloc(p, new_size); }
+void lv_free_core(void* p) { mw_ui_heap_free(p); }
+void lv_mem_monitor_core(lv_mem_monitor_t* mon) {
+    mw_ui_heap_stats_t st;
+    mw_ui_heap_stats(&st);
+    lv_memzero(mon, sizeof *mon);
+    mon->used_cnt  = st.blocks;
+    mon->max_used  = st.peak;
+#if MW_HAS_ESP_HEAP
+    mon->free_size = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    mon->free_biggest_size = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#endif
+    mon->total_size = mon->free_size + st.live_int + st.live_ps;
+    mon->used_pct = mon->total_size ? (uint8_t)(100u * (st.live_int + st.live_ps) / mon->total_size) : 0;
+}
+lv_result_t lv_mem_test_core(void) { return LV_RESULT_OK; }
+}
+#endif
+
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
+// From LVGL's own TLSF (src/stdlib/builtin/lv_tlsf.c), not in lvgl.h.
+extern "C" {
+size_t lv_tlsf_size(void);
+void   lv_tlsf_walk_pool(void* pool, void (*walker)(void* ptr, size_t size, int used, void* user),
+                         void* user);
+}
+
+static void scrub_walker(void* ptr, size_t size, int used, void* user) {
+    if (used) return;
+    size_t* wiped = (size_t*)user;
+    // A free TLSF block: next_free + prev_free at its start, the next
+    // block's prev_phys_block in its last word. Only the bytes between.
+    const size_t head = 2 * sizeof(void*);
+    const size_t tail = sizeof(void*);
+    if (size <= head + tail) return;
+    mw_memzero((uint8_t*)ptr + head, size - head - tail);
+    *wiped += size - head - tail;
+}
+#endif
+
+void mw_ui_secret_scrub(void) {
+    size_t wiped = 0;
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_BUILTIN
+    if (s_lv_pool) {
+        lv_tlsf_walk_pool((uint8_t*)s_lv_pool + lv_tlsf_size(), scrub_walker, &wiped);
+    }
+#endif
+    if (s_draw_px && s_draw_len) mw_memzero(s_draw_px, s_draw_len * sizeof(uint16_t));
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_CUSTOM
+    // Freed blocks were wiped at lv_free already. Say when LVGL had to use
+    // PSRAM since the last page (internal RAM short, e.g. Bluetooth on).
+    static uint32_t s_ps_seen = 0;
+    mw_ui_heap_stats_t st;
+    mw_ui_heap_stats(&st);
+    if (st.to_psram != s_ps_seen) {
+        MW_LOGI("ui", "LVGL: %u blocks went to PSRAM (internal RAM short), %u bytes there now, "
+                      "wiped when freed", (unsigned)(st.to_psram - s_ps_seen), (unsigned)st.live_ps);
+        s_ps_seen = st.to_psram;
+    }
+    MW_LOGD("ui", "LVGL heap: %u B internal, %u B PSRAM, peak %u B",
+            (unsigned)st.live_int, (unsigned)st.live_ps, (unsigned)st.peak);
+    (void)wiped;
+#else
+    MW_LOGD("ui", "scrub: %u bytes of free LVGL memory wiped", (unsigned)wiped);
+#endif
+}
+
+static lv_timer_t* s_scrub_timer = NULL;
+
+static void scrub_timer_cb(lv_timer_t* t) {
+    MW_UNUSED(t);
+    s_scrub_timer = NULL;                 // one-shot: LVGL deletes it after this run
+    mw_ui_secret_scrub();
+}
+
+void mw_ui_secret_scrub_later(void) {
+    if (s_scrub_timer) {                  // one pending run is enough: push it back
+        lv_timer_reset(s_scrub_timer);
+        return;
+    }
+    s_scrub_timer = lv_timer_create(scrub_timer_cb, 120, NULL);
+    if (s_scrub_timer) lv_timer_set_repeat_count(s_scrub_timer, 1);
+}
+
+static void log_secret_memory(void) {
+#if MW_HAS_ESP_HEAP
+    // With flash encryption the S3 also encrypts PSRAM (ESP-IDF, External RAM).
+    MW_LOGI("ui", "PSRAM contents: %s", esp_flash_encryption_enabled()
+            ? "encrypted (flash encryption on)" : "NOT encrypted (no flash encryption)");
+    MW_LOGI("ui", "draw buffer: %s", esp_ptr_internal(s_draw_px) ? "internal RAM" : "PSRAM");
+#endif
+#if LV_USE_STDLIB_MALLOC == LV_STDLIB_CUSTOM
+    MW_LOGI("ui", "LVGL heap: per block, internal RAM while %u KB stay free, wiped on free",
+            (unsigned)(MW_LVGL_INTERNAL_RESERVE / 1024u));
+    return;
+#endif
+    if (!s_lv_pool) {
+        MW_LOGE("ui", "LVGL pool: not from mw_lv_pool_alloc - an old lv_conf.h is used "
+                      "(copy the new one next to the lvgl library); no pool wipe");
+        return;
+    }
+    MW_LOGI("ui", "LVGL pool: %u KB in %s RAM, free blocks wiped on every page close",
+            (unsigned)(s_lv_pool_len / 1024u), s_lv_pool_int ? "internal" : "PSRAM (BLE build)");
 }
 
 // ---------------------------------------------------------------------------
@@ -875,6 +1070,7 @@ mw_err_t mw_ui_init(void) {
 
     lv_init();
     alloc_draw_buffer(caps);
+    log_secret_memory();
 
 #if LVGL_VERSION_MAJOR >= 9
     lv_tick_set_cb(mw_millis);

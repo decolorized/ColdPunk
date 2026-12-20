@@ -108,7 +108,8 @@ typedef struct {
     mw_pubkey_t out_pubkey;     // one-time P
     uint64_t    amount;         // cleartext amount (0 on the wire for RCT)
     mw_point_t  commitment;     // outPk mask
-    mw_scalar_t mask;           // secret blinding
+    // 0.3.44: no `mask` (secret blinding) here any more: the transaction
+    // lives in PSRAM; sign.c keeps the masks on its stack.
     uint8_t     ecdh_amount[8];
     uint8_t     view_tag;
     bool        has_view_tag;
@@ -132,7 +133,8 @@ typedef struct {
     uint8_t             extra_in[MW_MAX_TX_EXTRA];
     uint16_t            extra_in_len;
     uint64_t            fee;
-    mw_seckey_t         tx_secret_key;     // r
+    // 0.3.44: the secret key r is not stored here (the transaction lives in
+    // PSRAM): sign.c keeps it on its stack and wipes it.
     mw_pubkey_t         tx_public_key;     // R
     uint8_t             rct_type;          // 6 = BulletproofPlus
     bool                use_view_tags;
