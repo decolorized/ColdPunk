@@ -15,7 +15,9 @@
 #   * that the keys this folder was built with are YOUR keys: the signing key
 #     digest against keys/secure_boot_key_digest.txt and the flash
 #     encryption key file against flash_encryption_key_sha256.txt
-#     (keys folder: ../../keys, or $COLDPUNK_KEYS);
+#     (keys folder: $COLDPUNK_KEYS, else keys/ next to this script, ../keys or
+#     ../../keys; a key ZIP from the website has no digest file: then only the
+#     flash key is checked and you confirm the digest on the device);
 #   * keys/devices.txt (written by secure-first-flash): which bootloader the
 #     device got, so "full" is suggested only when it changed;
 #   * you confirm that the digest shown matches Settings -> About -> "SB key"
@@ -73,12 +75,20 @@ else
 fi
 
 # ---- the keys ----------------------------------------------------------------
-KEYS="${COLDPUNK_KEYS:-$here/../../keys}"
+if [ -n "${COLDPUNK_KEYS:-}" ]; then KEYS=$COLDPUNK_KEYS
+elif [ -f "$here/keys/flash_encryption_key.bin" ]; then KEYS=$here/keys
+elif [ -f "$here/../keys/flash_encryption_key.bin" ]; then KEYS=$here/../keys
+else KEYS=$here/../../keys; fi
 DIGEST=$(tr -d ' \r\n' < secure_boot_key_digest.txt)
-[ -f "$KEYS/secure_boot_key_digest.txt" ] ||
-    die "no keys in $KEYS (set COLDPUNK_KEYS to the keys folder of make-keys)"
-[ "$(tr -d ' \r\n' < "$KEYS/secure_boot_key_digest.txt")" = "$DIGEST" ] ||
-    die "this folder is signed with a DIFFERENT key than $KEYS - the device would not boot it"
+[ -f "$KEYS/flash_encryption_key.bin" ] ||
+    die "no flash_encryption_key.bin in $KEYS: put your key files into keys/ next to this script or set COLDPUNK_KEYS (the images are already signed; the keys only prove they are yours)"
+if [ -f "$KEYS/secure_boot_key_digest.txt" ]; then
+    [ "$(tr -d ' \r\n' < "$KEYS/secure_boot_key_digest.txt")" = "$DIGEST" ] ||
+        die "this folder is signed with a DIFFERENT key than $KEYS - the device would not boot it"
+else
+    echo "Note: no secure_boot_key_digest.txt in $KEYS - the signing key is not checked here;"
+    echo "      compare the digest with the device below."
+fi
 [ -f "$KEYS/flash_encryption_key.bin" ] || die "no $KEYS/flash_encryption_key.bin"
 [ "$(sha "$KEYS/flash_encryption_key.bin")" = "$(tr -d ' \r\n' < flash_encryption_key_sha256.txt)" ] ||
     die "this folder is encrypted with a DIFFERENT flash encryption key than $KEYS"
@@ -203,7 +213,7 @@ fi
 # shellcheck disable=SC2086
 "$ESPTOOL" --chip esp32s3 $PORT_ARGS --baud "$BAUD" --no-stub \
     --before "$BEFORE" --after hard-reset \
-    write-flash --force -z --flash-mode keep --flash-freq keep --flash-size keep "$@"
+    write-flash --force -u --flash-mode keep --flash-freq keep --flash-size keep "$@"
 
 if [ "$FULL" = 1 ] && [ -f "$REG" ]; then
     # Remember the bootloader now on the device(s) with these keys.
