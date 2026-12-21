@@ -172,6 +172,14 @@ static void build_metrics(const mw_hal_caps_t* c) {
         s_m.kb_footer = false;
         s_m.cand_cols = 1; s_m.cand_rows = 3;
         f_small = 10; f_body = 12; f_title = 12; f_mono = 10;
+        // 0.3.51 (owner: "На очень маленьких экранах уменьши шрифт"):
+        // Montserrat 8 for small text (hints, buttons, status) on every
+        // tiny panel; on panels 64 px or less high (128x64 OLED) also
+        // 10 px body/title, so a message shows 5 lines instead of 4.
+        f_small = 8;
+        if ((c->width < c->height ? c->width : c->height) <= 64) {
+            f_body = 10; f_title = 10; f_mono = 8;
+        }
         break;
 
     case MW_TIER_SMALL:

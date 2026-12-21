@@ -419,6 +419,32 @@ static void game_build(void* arg) {
             (lv_style_selector_t)LV_PART_ITEMS | LV_STATE_FOCUSED;
         lv_obj_set_style_border_width(g->board, 2, sel_focus);
         lv_obj_set_style_border_color(g->board, mw_palette()->focus_outline, sel_focus);
+        if (m->mono) {
+            // 0.3.51 (owner: "в майнсвипере на oled чб экране не видно
+            // выделенную ячейку"): on 1-bit panels a closed cell is white
+            // (surface2) and the outline is white too, so the selection
+            // vanished. Invert the selected cell instead: a closed one turns
+            // black with a 1 px white frame, an opened one (black) turns
+            // white with a black digit. FOCUS_KEY variants too: the keypad
+            // sets it on the item and it outranks plain FOCUSED.
+            static const lv_state_t focus_states[2] = {
+                LV_STATE_FOCUSED, (lv_state_t)(LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY)
+            };
+            for (int i = 0; i < 2; i++) {
+                const lv_style_selector_t closed =
+                    (lv_style_selector_t)LV_PART_ITEMS | focus_states[i];
+                const lv_style_selector_t opened = closed | LV_STATE_CHECKED;
+                lv_obj_set_style_bg_color(g->board, lv_color_black(), closed);
+                lv_obj_set_style_bg_opa(g->board, LV_OPA_COVER, closed);
+                lv_obj_set_style_text_color(g->board, lv_color_white(), closed);
+                lv_obj_set_style_border_width(g->board, 1, closed);
+                lv_obj_set_style_border_color(g->board, lv_color_white(), closed);
+                lv_obj_set_style_bg_color(g->board, lv_color_white(), opened);
+                lv_obj_set_style_bg_opa(g->board, LV_OPA_COVER, opened);
+                lv_obj_set_style_text_color(g->board, lv_color_black(), opened);
+                lv_obj_set_style_border_width(g->board, 0, opened);
+            }
+        }
         mw_ui_set_button_hook(game_btn_hook, NULL);
     } else {
         g->sel = -1;
