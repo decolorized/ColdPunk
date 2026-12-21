@@ -424,6 +424,21 @@ cp_arduino_build() {
     [ "$fw" -le $((a0)) ] ||
         die "the firmware ($fw bytes) does not fit app0 of layout $LAYOUT ($((a0)) bytes)"
     echo "Layout $LAYOUT: the firmware takes $fw of $((a0)) bytes of app0 ($((fw * 100 / a0))%)."
+    cp_check_version "$BUILD/ColdPunk.ino.bin"
+}
+
+# cp_check_version BIN (2026-12-21, 0.3.52): the image's app description (esp_app_desc_t
+# right after the first segment header, src/hal/app_desc_esp32.c) carries
+# MW_FIRMWARE_VERSION as its version - what the web flasher and esptool show.
+cp_check_version() {
+    want=$(sed -n 's/^[[:space:]]*#define[[:space:]]\{1,\}MW_FIRMWARE_VERSION[[:space:]]\{1,\}"\([^"]*\)".*/\1/p' "$ROOT/src/config/app_config.h" | head -n 1)
+    [ -n "$want" ] || die "no MW_FIRMWARE_VERSION in src/config/app_config.h"
+    magic=$(od -An -tx1 -j 32 -N 4 "$1" | tr -d ' \n')
+    [ "$magic" = 3254cdab ] || die "no app description at the start of $1"
+    got=$(dd if="$1" bs=1 skip=48 count=32 2>/dev/null | tr -d '\000')
+    [ "$got" = "$want" ] ||
+        die "the image says version '$got', app_config.h says '$want' (src/hal/app_desc_esp32.c not linked first?)"
+    echo "Version in the image: $got"
 }
 
 # cp_layout_files: layout.txt (this folder's layout), elf_sha256.txt (what
