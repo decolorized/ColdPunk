@@ -299,3 +299,6 @@ wiring.py перерисован: ESP32-S3 DevKitC-1 по центру с реа
 - Пресет ST7789_240x240 (FULL) получил новый id эмулятора c239d9106c5f, собран и положен в site/emulator/profiles/.
 - Сапёр на ч/б экранах: выделенная клетка мигает инверсией (600 мс инверсия / 300 мс обычный вид, при каждом шаге сначала), рамки нет — так её не спутать ни с открытой, ни с закрытой. src/ui/screen_game.cpp, версия 0.3.56. Собирается в эмуляторе, на экране игры не проверено.
 - Тесты сайта 84 прошли. Копии: /mnt/project-files/new3-fix18-2026-12-21/, ColdPunk-pc/fw056/.
+
+### 2026-12-21 — сайт new3 fix19: /flash/ «Sign & encrypt» падал на bootloader.bin
+- Ошибка «bootloader.bin: does not match the published standard distribution (SHA-256)» была всегда: secure-kit отдаёт защищённый (secure) загрузчик вместо обычного, а flash.js сверял его с хешем обычного bootloader.bin. Теперь bootloader.bin сверяется с secure_bootloader.sha256 из манифеста стока, остальные файлы как раньше. site/flash/flash.js (v10) + регрессионный тест. Копия /mnt/project-files/new3-fix19-2026-12-21/.
