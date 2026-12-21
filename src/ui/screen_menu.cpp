@@ -119,8 +119,9 @@ static void menu_build(void* arg) {
     }
 
     // 0.3.50, slim (128x64 + buttons): no [Back] row, BACK does it and the
-    // list keeps the room.
-    if (m->back && !mt->slim) {
+    // list keeps the room. 0.3.53: boards without a BACK key (2 / 3
+    // buttons) always get the row - it is their only way back.
+    if (m->back && (!mt->slim || !mw_ui_has_back_key())) {
         lv_obj_t* f = mw_ui_page_footer(&c->page);
         lv_obj_t* b = mw_ui_button(f, m->back_label ? m->back_label : T(STR_BACK),
                                    back_cb, NULL);

@@ -13,10 +13,17 @@
 //  above the board. Landscape: the same controls in a column on the right so
 //  the board gets the full height.
 //
-//  Controls: tap reveals, long press (or the F mode) flags. Button boards:
-//  arrows move the selection, SELECT taps, holding SELECT flags, Back toggles
-//  the F mode and a long Back starts a new game. The first reveal of a game
-//  never hits a mine.
+//  Controls: tap reveals, long press (or the F mode) flags. Button boards
+//  (0.3.53, button_modes.h):
+//    6 buttons   arrows move, SELECT taps, holding SELECT flags, Back toggles
+//                the F mode, a long Back starts a new game
+//    4 / 3       PREV/NEXT short = previous/next cell, held = row up/down;
+//                SELECT taps, holding SELECT flags (after the game: new
+//                game); Back (4 buttons) as above
+//    2 buttons   raw PREV/NEXT through mw_game_gest_* (game_model.h): short =
+//                cell, long = row, double short = flag, double long = open,
+//                both = open (after a loss: unlock tap)
+//  The first reveal of a game never hits a mine.
 //
 //  Exit invariant: mw_ui_modal_done(1) is the last access to s_g in any
 //  callback path. The crypto task wakes up right after it and wipes s_g
@@ -74,6 +81,9 @@ typedef struct {
     // 0.3.46, no LEFT/RIGHT (button_modes.h): held UP/DOWN walk by rows.
     uint32_t    row_next_ms;     // hold time of the next row step
     bool        row_moved;       // this hold already moved by rows
+    // 0.3.53, two buttons: gesture recognizer + its clock.
+    mw_game_gest_t gest;
+    lv_timer_t* gest_timer;
     bool        done;
 } game_t;
 
@@ -112,9 +122,14 @@ static void new_game(game_t* g) {
 }
 
 // Leaves the game. Nothing may touch s_g after mw_ui_modal_done(1).
+static void gest_stop(game_t* g) {
+    if (g->gest_timer) { MW_TIMER_DEL(g->gest_timer); g->gest_timer = NULL; }
+}
+
 static void game_finish(void) {
     s_g.done = true;
-    mw_ui_set_button_hook(NULL, NULL);
+    gest_stop(&s_g);
+    mw_ui_set_button_hook(NULL, NULL);   // also turns raw buttons off
     mw_ui_page_destroy(&s_g.page);
     mw_ui_modal_done(1);
 }
@@ -183,6 +198,46 @@ static void flag_cb(lv_event_t* e) {
 #define MW_GAME_ROW_HOLD_MS   400
 #define MW_GAME_ROW_REPEAT_MS 300
 
+// Two buttons (0.3.53): runs the recognizer. dir -1/+1 with down = an edge
+// of PREV/NEXT, dir 0 = time only. Returns true when the game has finished
+// (s_g wiped soon after: the caller must return at once).
+static bool gest_run(game_t* g, int dir, bool down) {
+    mw_game_act_t acts[8];
+    const uint32_t now = mw_millis();
+    int n = dir ? mw_game_gest_feed(&g->gest, dir, down, now, acts, 8)
+                : mw_game_gest_poll(&g->gest, now, acts, 8);
+    bool repaint = false, moved = false;
+    for (int i = 0; i < n; i++) {
+        bool fresh = false;
+        const mw_game_input_t r = mw_game_gest_apply(&g->m, &g->sel, acts[i], now, &fresh);
+        if (r == MW_GAME_IN_UNLOCK) { game_finish(); return true; }
+        if (fresh) { new_game(g); repaint = false; moved = false; continue; }
+        if (r == MW_GAME_IN_PAINT) {
+            if (acts[i] <= MW_GACT_ROW_NEXT) moved = true; else repaint = true;
+        }
+    }
+    if (repaint) paint(g);
+    else if (moved) {
+        GM_SET_SELECTED(g->board, (uint32_t)g->sel);
+        lv_obj_invalidate(g->board);
+    }
+    return false;
+}
+
+// The page can go away without game_finish() (any other modal close).
+static void board_delete_cb(lv_event_t* e) {
+    MW_UNUSED(e);
+    gest_stop(&s_g);
+    s_g.board = NULL;
+    if (mw_ui_button_mode() == MW_BMODE_TWO) mw_ui_set_button_raw(false);
+}
+
+static void gest_timer_cb(lv_timer_t* t) {
+    MW_UNUSED(t);
+    if (s_g.done || !s_g.board) return;
+    (void)gest_run(&s_g, 0, false);
+}
+
 // Button-only boards: the keypad indev would turn UP/DOWN into PREV/NEXT
 // and move focus off the board, so the game reads the buttons directly.
 
@@ -195,17 +250,15 @@ static bool game_btn_hook(mw_button_t b, uint32_t hold_ms, bool released, void* 
     switch (b) {
     case MW_BTN_UP: case MW_BTN_DOWN:
         if (mode != MW_BMODE_FULL) {
-            // Owner 0.3.46: "в сапере при двух кнопках нет возможности
-            // поменять столбец или строку". Without LEFT/RIGHT:
+            // Without LEFT/RIGHT (UP = previous, DOWN = next):
             //   short UP/DOWN  previous/next cell, wrapping into the next row
-            //   held UP/DOWN   a row up/down (repeats), wrapping (four buttons)
-            //   TWO buttons:   NAV tap = next cell, NAV double = next row
-            //                  (the double arrives as UP, see button_modes.h)
+            //   held UP/DOWN   a row up/down (repeats), wrapping (3/4 buttons)
+            //   TWO buttons    raw edges into the gesture recognizer
             const int d = b == MW_BTN_UP ? -1 : 1;
             if (mode == MW_BMODE_TWO) {
-                if (!edge) return true;
-                g->sel = b == MW_BTN_UP ? mw_game_row_wrap(&g->m, g->sel, 1)
-                                        : mw_game_step_wrap(&g->m, g->sel, 1);
+                if (edge || released) (void)gest_run(g, d, edge);
+                else                  (void)gest_run(g, 0, false);
+                return true;
             } else if (edge) {
                 g->row_moved   = false;
                 g->row_next_ms = MW_GAME_ROW_HOLD_MS;
@@ -239,9 +292,13 @@ static bool game_btn_hook(mw_button_t b, uint32_t hold_ms, bool released, void* 
         } else if (!released) {
             if (!g->sel_long && hold_ms >= MW_BACK_LONG_MS) {
                 g->sel_long = true;
+                // 3 buttons have no Back: a long SELECT after the game
+                // starts a new one (4 / 6 buttons too, it is harmless).
+                if (g->m.state != MW_GAME_PLAY) { new_game(g); return true; }
                 (void)apply(mw_game_on_long_press(&g->m, g->sel));
             }
         } else {
+            if (g->sel_long && g->m.state != MW_GAME_PLAY) return true;
             // After a long press the model swallows this release.
             (void)apply(mw_game_on_release(&g->m, g->sel, mw_millis()));
         }
@@ -402,6 +459,7 @@ static void game_build(void* arg) {
     lv_obj_add_event_cb(g->board, board_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(g->board, board_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(g->board, board_cb, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_add_event_cb(g->board, board_delete_cb, LV_EVENT_DELETE, NULL);
 #if LVGL_VERSION_MAJOR >= 9
     lv_obj_add_flag(g->board, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
     lv_obj_add_event_cb(g->board, board_draw_cb, LV_EVENT_DRAW_TASK_ADDED, NULL);
@@ -446,6 +504,13 @@ static void game_build(void* arg) {
             }
         }
         mw_ui_set_button_hook(game_btn_hook, NULL);
+        if (mw_ui_button_mode() == MW_BMODE_TWO) {
+            // Raw PREV/NEXT: the game reads presses, releases and timing
+            // itself (no "long next = select" translation here).
+            mw_game_gest_init(&g->gest);
+            mw_ui_set_button_raw(true);
+            g->gest_timer = lv_timer_create(gest_timer_cb, 30, NULL);
+        }
     } else {
         g->sel = -1;
     }
@@ -457,6 +522,7 @@ static void game_build(void* arg) {
 // Runs on the UI task, so it cannot overlap a board callback.
 static void wipe_job(void* arg) {
     MW_UNUSED(arg);
+    gest_stop(&s_g);
     memset(&s_g, 0, sizeof(s_g));
 }
 

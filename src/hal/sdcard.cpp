@@ -180,6 +180,11 @@ mw_err_t mw_sd_init(void)
     // DAT3 high at CMD0 selects SD (not SPI) mode.
     if (IOEXP_SD_CS >= 0) mw_ioexp_write(IOEXP_SD_CS, true);
 #endif
+#if SD_DAT3_PIN >= 0
+    // 0.3.54: same, for a slot whose DAT3 is on a plain GPIO (Waveshare 2.8).
+    pinMode(SD_DAT3_PIN, OUTPUT);
+    digitalWrite(SD_DAT3_PIN, HIGH);
+#endif
     if (!sd_mount_sdmmc()) { SD_MMC.end(); return MW_ERR_IO; }
     if (SD_MMC.cardType() == CARD_NONE) { SD_MMC.end(); return MW_ERR_IO; }
     s_sd_ready = true;

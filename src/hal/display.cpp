@@ -116,6 +116,7 @@ static constexpr bool MW_BLIT_BIG_ENDIAN = (MW_LVGL_COLOR_16_SWAP != 0);
 
 #include <SPI.h>
 #include <Arduino_GFX_Library.h>
+#include "panel_init_ops.h"
 
 static Arduino_DataBus* s_bus = nullptr;
 static Arduino_GFX*     s_gfx = nullptr;
@@ -201,16 +202,41 @@ static bool mw_gfx_build(void)
     // partial window.  Arduino_Canvas allocates its 300 KB frame in PSRAM.
     s_bus = new Arduino_ESP32QSPI(TFT_CS, TFT_SCK, TFT_D0, TFT_D1, TFT_D2, TFT_D3);
     if (!s_bus) return false;
+#if DISPLAY_DRIVER == DISPLAY_RM67162
+    // 0.3.54: LILYGO T-Display-S3 AMOLED (240x536).  No backlight: the
+    // brightness is a panel register (setBrightness), the driver sets full.
+    static_assert(DISPLAY_WIDTH == 240 && DISPLAY_HEIGHT == 536,
+                  "RM67162: Arduino_GFX drives it as a 240x536 panel");
+    s_panel_gfx = new Arduino_RM67162(s_bus, TFT_RST, 0 /* rotation */,
+                                      DISPLAY_IPS ? true : false);
+#else
     s_panel_gfx = new Arduino_AXS15231B(s_bus, TFT_RST, 0 /* rotation */,
                                         DISPLAY_IPS ? true : false,
                                         DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                         0, 0, 0, 0,
                                         LCD_AXS15231B_INIT_OPS,
                                         sizeof(LCD_AXS15231B_INIT_OPS));
+#endif
     if (!s_panel_gfx) return false;
     s_canvas = new Arduino_Canvas(DISPLAY_WIDTH, DISPLAY_HEIGHT, s_panel_gfx,
                                   0, 0, eff_rotation());
     s_gfx = s_canvas;
+    return s_gfx != nullptr;
+
+#elif MW_DISPLAY_PAR8
+    // ---- ST7789 on an 8-bit i80 bus (LILYGO T-Display-S3, 170x320) ----
+    // Arduino_ESP32LCD8 drives the bus through the LCD_CAM peripheral with
+    // DMA.  ST7789_COL_OFFSET 35 centres the 170 columns in the 240-column
+    // controller RAM.
+    s_bus = new Arduino_ESP32LCD8(TFT_DC, TFT_CS, TFT_WR, TFT_RD,
+                                  TFT_D0, TFT_D1, TFT_D2, TFT_D3,
+                                  TFT_D4, TFT_D5, TFT_D6, TFT_D7);
+    if (!s_bus) return false;
+    s_gfx = new Arduino_ST7789(s_bus, TFT_RST, eff_rotation(),
+                               DISPLAY_IPS ? true : false,
+                               DISPLAY_WIDTH, DISPLAY_HEIGHT,
+                               ST7789_COL_OFFSET, ST7789_ROW_OFFSET,
+                               ST7789_COL_OFFSET2, ST7789_ROW_OFFSET2);
     return s_gfx != nullptr;
 
 #else   // ---- SPI colour panels -------------------------------------------
@@ -251,6 +277,11 @@ static bool mw_gfx_build(void)
                                DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                ST7735S_COL_OFFSET, ST7735S_ROW_OFFSET,
                                ST7735S_COL_OFFSET2, ST7735S_ROW_OFFSET2);
+#elif DISPLAY_DRIVER == DISPLAY_ST7796
+    // 0.3.54: 320x480 ST7796 (Waveshare ESP32-S3-Touch-LCD-3.5).
+    s_gfx = new Arduino_ST7796(s_bus, TFT_RST, eff_rotation(),
+                               DISPLAY_IPS ? true : false,
+                               DISPLAY_WIDTH, DISPLAY_HEIGHT);
 #elif DISPLAY_DRIVER == DISPLAY_GC9A01
     s_gfx = new Arduino_GC9A01(s_bus, TFT_RST, eff_rotation(),
                                DISPLAY_IPS ? true : false);
@@ -270,6 +301,13 @@ static bool mw_gfx_build(void)
 mw_err_t mw_display_init(void)
 {
     if (s_gfx) return MW_OK;
+
+#if LCD_POWER_EN >= 0
+    // 0.3.54: boards that switch the panel supply with a GPIO.
+    pinMode(LCD_POWER_EN, OUTPUT);
+    digitalWrite(LCD_POWER_EN, HIGH);
+    delay(20);
+#endif
 
 #if HAS_IO_EXPANDER
     // Boards whose panel reset (and SD DAT3, camera PWDN) sit on an I2C

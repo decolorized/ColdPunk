@@ -190,6 +190,40 @@
 #define BUTTON_ACTIVE_LOW 1            // internal pull-up, switch to GND
 #endif
 
+// 0.3.53 (owner 2026-12-21: "Если установлены пины вверх и влево и тп не
+// давать собрать, писать ошибку"). Allowed button sets (button_modes.h):
+//   6  UP DOWN LEFT RIGHT SELECT BACK
+//   4  previous (UP or LEFT), next (DOWN or RIGHT), SELECT, BACK
+//   3  previous (UP or LEFT), next (DOWN or RIGHT), SELECT  (Back on screen)
+//   2  previous (UP, LEFT or BACK), next (DOWN, RIGHT or SELECT)
+// The same rule is mw_bmode_valid() and the site's profiles.py.
+#if HAS_BUTTONS
+  #define MW_BTN_N_   ((BUTTON_UP >= 0) + (BUTTON_DOWN >= 0) + (BUTTON_LEFT >= 0) + \
+                       (BUTTON_RIGHT >= 0) + (BUTTON_SELECT >= 0) + (BUTTON_BACK >= 0))
+  #define MW_BTN_PREV_ ((BUTTON_UP >= 0) + (BUTTON_LEFT >= 0))
+  #define MW_BTN_NEXT_ ((BUTTON_DOWN >= 0) + (BUTTON_RIGHT >= 0))
+  #if MW_BTN_N_ == 1
+    #error "Buttons: one button is not enough. Use 2, 3, 4 or 6 buttons."
+  #elif MW_BTN_N_ == 5
+    #error "Buttons: 5 buttons are not supported. Use 2, 3, 4 or 6 buttons."
+  #elif MW_BTN_N_ == 2
+    #if (MW_BTN_PREV_ + (BUTTON_BACK >= 0)) != 1 || (MW_BTN_NEXT_ + (BUTTON_SELECT >= 0)) != 1
+      #error "Buttons: 2 buttons must be one 'previous' (UP, LEFT or BACK) and one 'next' (DOWN, RIGHT or SELECT), e.g. not UP and LEFT."
+    #endif
+  #elif MW_BTN_N_ == 3
+    #if MW_BTN_PREV_ != 1 || MW_BTN_NEXT_ != 1 || BUTTON_SELECT < 0
+      #error "Buttons: 3 buttons must be 'previous' (UP or LEFT), 'next' (DOWN or RIGHT) and SELECT."
+    #endif
+  #elif MW_BTN_N_ == 4
+    #if MW_BTN_PREV_ != 1 || MW_BTN_NEXT_ != 1 || BUTTON_SELECT < 0 || BUTTON_BACK < 0
+      #error "Buttons: 4 buttons must be 'previous' (UP or LEFT), 'next' (DOWN or RIGHT), SELECT and BACK."
+    #endif
+  #endif
+  #undef MW_BTN_N_
+  #undef MW_BTN_PREV_
+  #undef MW_BTN_NEXT_
+#endif
+
 // Storage / power / misc.
 #ifndef HAS_SD
 #define HAS_SD 0
@@ -274,6 +308,30 @@
 #endif
 #ifndef IOEXP_PA_EN
 #define IOEXP_PA_EN -1
+#endif
+// 0.3.54: more expander lines.  BL_EN: backlight on (driven high, Waveshare
+// 4"), TP_RST: touch reset (pulsed with the panel reset), LCD_CS: panel chip
+// select held low (Waveshare 3.5" ST7796, the panel is the only SPI device).
+#ifndef IOEXP_BL_EN
+#define IOEXP_BL_EN -1
+#endif
+#ifndef IOEXP_TP_RST
+#define IOEXP_TP_RST -1
+#endif
+#ifndef IOEXP_LCD_CS
+#define IOEXP_LCD_CS -1
+#endif
+// GPIO that powers the panel (LILYGO T-Display-S3: GPIO15 must be high on
+// battery; AMOLED: GPIO38 enables the panel supply).  -1 = none.
+#ifndef LCD_POWER_EN
+#define LCD_POWER_EN -1
+#endif
+// SD_MMC 1-bit on a slot wired for SPI: DAT3 (= the SPI CS line) sits on a
+// GPIO and is driven high so the card stays in SD mode.  -1 = not wired.
+// (SD_D3 itself is left undefined on purpose: defined SD_D1..SD_D3 make
+// sdcard.cpp try 4-bit first.)
+#ifndef SD_DAT3_PIN
+#define SD_DAT3_PIN -1
 #endif
 #ifndef HAS_CAMERA
 #define HAS_CAMERA 0
@@ -377,12 +435,30 @@
 // Arduino_Canvas in PSRAM and pushed whole (MW_DISPLAY_CANVAS): blits only
 // write the canvas, mw_display_flush() sends it, and lvgl_port.cpp calls
 // that once per LVGL frame (on the last flushed area).
-#if (DISPLAY_DRIVER == DISPLAY_AXS15231B)
+//
+// 0.3.54: the RM67162 AMOLED (LILYGO T-Display-S3 AMOLED) is QSPI too.  It
+// does take partial windows, but its column start must be even and the
+// canvas keeps one code path for both panels (240x536x2 = 257 KB of PSRAM).
+#if (DISPLAY_DRIVER == DISPLAY_AXS15231B) || (DISPLAY_DRIVER == DISPLAY_RM67162)
 #define MW_DISPLAY_QSPI   1
 #define MW_DISPLAY_CANVAS 1
 #else
 #define MW_DISPLAY_QSPI   0
 #define MW_DISPLAY_CANVAS 0
+#endif
+
+// 0.3.54: ST7789 on an 8-bit Intel 8080 bus driven by the LCD_CAM peripheral
+// (LILYGO T-Display-S3: D0..D7 + WR/RD/DC/CS).
+#if (DISPLAY_DRIVER == DISPLAY_ST7789_P8)
+#define MW_DISPLAY_PAR8 1
+#  ifndef TFT_D0
+#    error "8-bit parallel panel: board_config.h must define TFT_D0..TFT_D7, TFT_WR, TFT_RD"
+#  endif
+#  ifndef TFT_RD
+#    define TFT_RD -1
+#  endif
+#else
+#define MW_DISPLAY_PAR8 0
 #endif
 #if MW_DISPLAY_QSPI
 // QSPI data lines; TFT_CS / TFT_SCK / TFT_RST / TFT_BL are the usual names.
@@ -401,7 +477,7 @@
 // When it does, the GFX backend must be the SPIClass-based Arduino_HWSPI so
 // both users arbitrate through beginTransaction()/endTransaction().
 #if HAS_SD && !MW_DISPLAY_MONO && !MW_DISPLAY_RGB_PANEL && !MW_DISPLAY_QSPI && \
-    !MW_SD_SDMMC && (SD_SCK == TFT_SCK)
+    !MW_DISPLAY_PAR8 && !MW_SD_SDMMC && (SD_SCK == TFT_SCK)
 #define MW_SPI_BUS_SHARED 1
 #else
 #define MW_SPI_BUS_SHARED 0

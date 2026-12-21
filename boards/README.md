@@ -67,6 +67,13 @@ the three routes finds a header, the build stops with a pointer to this file.
 | `esp32s3_st7701s_480x480.h` | ST7701S 480×480 RGB | GT911 (I²C) | — | **no** | no | no | Guition ESP32-S3-4848S040 class; pin-starved |
 | `esp32s3_ssd1306_buttons.h` | SSD1306 128×64 I²C mono | **none** | 6 buttons + EC11 encoder | yes, own bus | no | no | TZ 2.5 reference; minimum viable wallet |
 | `esp32s3_cam_qr.h` | ST7789 240×320 SPI | CST816S (I²C) | — | yes, shared bus | **OV2640** | no | camera fitted but not used by the firmware |
+| `lilygo_t_display_s3.h` | ST7789 170×320, **8-bit parallel** (LCD_CAM), landscape | **none** | 2 buttons (IO0, IO14) | **no** | no | GPIO4 | LILYGO T-Display-S3 (`MW_BOARD_LILYGO_T_DISPLAY_S3`); panel power IO15; 0.3.54, **untested** |
+| `lilygo_t_display_s3_touch.h` | same | CST816 (I²C 0x15) | 2 buttons | **no** | no | GPIO4 | T-Display-S3 Touch (`MW_BOARD_LILYGO_T_DISPLAY_S3_TOUCH`); **untested** |
+| `lilygo_t_display_s3_amoled.h` | RM67162 AMOLED 240×536 **QSPI**, full-frame PSRAM canvas | **none** | 2 buttons (IO0, IO21) | **no** | no | GPIO4 | T-Display-S3 AMOLED 1.91″ (`MW_BOARD_LILYGO_T_DISPLAY_S3_AMOLED`); panel power IO38; **untested** |
+| `lilygo_t_display_s3_amoled_touch.h` | same | CST816T (I²C 0x15) | — (IO21 = touch INT) | **no** | no | GPIO4 | T-Display-S3 AMOLED 1.91″ Touch (`MW_BOARD_LILYGO_T_DISPLAY_S3_AMOLED_TOUCH`); **untested** |
+| `waveshare_touch_lcd_2_8.h` | ST7789 240×320 SPI, landscape | **CST328** (I²C 0x1A) | — | yes, SD_MMC 1-bit (DAT3 IO21 held high) | no | no | Waveshare ESP32-S3-Touch-LCD-2.8 V1 (`MW_BOARD_WAVESHARE_TOUCH_LCD_2_8`); V2 (CST3530) not supported; **untested** |
+| `waveshare_touch_lcd_3_5.h` | **ST7796** 320×480 SPI, landscape; CS/RST on TCA9554 | FT6336 (I²C) | — | yes, SD_MMC 1-bit (DAT3 on TCA9554) | no | no (AXP2101) | Waveshare ESP32-S3-Touch-LCD-3.5, not the 3.5B (`MW_BOARD_WAVESHARE_TOUCH_LCD_3_5`); **untested** |
+| `waveshare_touch_lcd_4.h` | ST7701 480×480 RGB, Waveshare register set (`src/hal/panel_init_ops.h`) | GT911 (I²C) | — | yes, SD_MMC 1-bit (CLK/CMD = panel init SPI) | no | no | Waveshare ESP32-S3-Touch-LCD-4, TCA9554 revision (`MW_BOARD_WAVESHARE_TOUCH_LCD_4`); backlight/resets on the expander; **untested** |
 
 Every board: ESP32-S3, 8 MB PSRAM, HMAC/eFuse, USB OTG. All seven exercise a
 different corner of the HAL, which is the point — between them they cover both

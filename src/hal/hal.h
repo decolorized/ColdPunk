@@ -22,6 +22,12 @@ extern "C" {
 #define DISPLAY_SSD1306 6
 #define DISPLAY_SH1106  7
 #define DISPLAY_AXS15231B 8   // QSPI, built-in touch (Waveshare ESP32-S3-Touch-LCD-3.5B)
+// 0.3.54.  ST7735S used to have no number: "#if DISPLAY_DRIVER ==
+// DISPLAY_ST7735S" only worked because an unknown name reads as 0.
+#define DISPLAY_ST7735S   9
+#define DISPLAY_ST7796    10  // SPI 320x480 (Waveshare ESP32-S3-Touch-LCD-3.5)
+#define DISPLAY_RM67162   11  // AMOLED over QSPI (LILYGO T-Display-S3 AMOLED)
+#define DISPLAY_ST7789_P8 12  // ST7789 on an 8-bit i80 bus (LILYGO T-Display-S3)
 
 // ---------------- touch ----------------------------------------------------
 #define TOUCH_NONE    0
@@ -31,6 +37,7 @@ extern "C" {
 #define TOUCH_GT911   4
 #define TOUCH_XPT2046 5
 #define TOUCH_AXS15231B 6     // touch half of the AXS15231B, I2C 0x3B
+#define TOUCH_CST328  7       // 0.3.54: I2C 0x1A, 16-bit registers (Waveshare 2.8)
 // CST816D / CST816T use the CST816S register map (0x15, regs 0x01..0x06).
 #define TOUCH_CST816D TOUCH_CST816S
 #define TOUCH_CST816T TOUCH_CST816S

@@ -486,7 +486,9 @@ void mw_kb_build_frame(mw_kb_state_t* st) {
     // held 0.6 s / 2 s) and a long SELECT do the same; the room goes to the
     // caption and the keys.
     const bool slim = m->slim;
-    if (!slim) st->btn_back = head_button(st, head, LV_SYMBOL_LEFT, icon_w, kb_close_cb);
+    // 0.3.53: no BACK key (2 / 3 buttons) -> the on-screen [<] stays.
+    if (!slim || !mw_ui_has_back_key())
+        st->btn_back = head_button(st, head, LV_SYMBOL_LEFT, icon_w, kb_close_cb);
     const lv_coord_t ext = (ext_top > ext_bot) ? ext_top : ext_bot;
     if (ext > 0 && st->btn_back) lv_obj_set_ext_click_area(st->btn_back, ext);
 

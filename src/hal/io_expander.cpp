@@ -83,11 +83,17 @@ bool mw_ioexp_init(void)
     set_bit(&s_out, IOEXP_SD_CS, true);      // DAT3 high: SD mode, deselected
     set_bit(&s_out, IOEXP_CAM_PWDN, true);   // camera powered down
     set_bit(&s_out, IOEXP_PA_EN, false);     // speaker amplifier off
+    set_bit(&s_out, IOEXP_BL_EN, true);      // 0.3.54: backlight enable
+    set_bit(&s_out, IOEXP_TP_RST, true);     // touch reset released
+    set_bit(&s_out, IOEXP_LCD_CS, false);    // panel always selected
     s_cfg = 0xFF;
     set_bit(&s_cfg, IOEXP_LCD_RST, false);
     set_bit(&s_cfg, IOEXP_SD_CS, false);
     set_bit(&s_cfg, IOEXP_CAM_PWDN, false);
     set_bit(&s_cfg, IOEXP_PA_EN, false);
+    set_bit(&s_cfg, IOEXP_BL_EN, false);
+    set_bit(&s_cfg, IOEXP_TP_RST, false);
+    set_bit(&s_cfg, IOEXP_LCD_CS, false);
     if (!reg_wr(TCA_REG_OUT, s_out) || !reg_wr(TCA_REG_CFG, s_cfg)) {
         MW_LOGE("ioexp", "TCA9554 register write failed");
         return false;
@@ -111,10 +117,14 @@ bool mw_ioexp_write(int pin, bool high)
 
 void mw_ioexp_lcd_reset(void)
 {
-    if (IOEXP_LCD_RST < 0) return;
-    if (!mw_ioexp_write(IOEXP_LCD_RST, false)) return;
+    // 0.3.54: the touch reset (if it is on the expander) goes with the panel
+    // reset, so the touch controller starts after the panel is powered.
+    if (IOEXP_LCD_RST < 0 && IOEXP_TP_RST < 0) return;
+    if (IOEXP_LCD_RST >= 0 && !mw_ioexp_write(IOEXP_LCD_RST, false)) return;
+    if (IOEXP_TP_RST >= 0) mw_ioexp_write(IOEXP_TP_RST, false);
     delay(20);
-    mw_ioexp_write(IOEXP_LCD_RST, true);
+    if (IOEXP_LCD_RST >= 0) mw_ioexp_write(IOEXP_LCD_RST, true);
+    if (IOEXP_TP_RST >= 0) mw_ioexp_write(IOEXP_TP_RST, true);
     delay(120);
 }
 

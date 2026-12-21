@@ -473,11 +473,17 @@ void mw_ui_set_button_hook(mw_ui_btn_hook_t hook, void* user);
 #define MW_BACK_LONG_MS      600
 #define MW_BACK_VERY_LONG_MS 2000
 
-// 0.3.46: how many buttons the board has (button_modes.h). In
-// MW_BMODE_FOUR / MW_BMODE_TWO there is no LEFT/RIGHT; in MW_BMODE_TWO the
-// hook sees UP, DOWN, SELECT, BACK made from SELECT + one NAV button.
+// How many buttons the board has (button_modes.h, 0.3.53): 2, 3, 4 or 6.
+// Below six there is no LEFT/RIGHT (they play UP/DOWN); with 2 or 3 there is
+// no BACK key either: screens add an on-screen "< Back" (mw_ui_has_back_key).
 #include "button_modes.h"
 mw_bmode_t mw_ui_button_mode(void);
+// A physical BACK key exists (touch-only boards: true - they have Back rows
+// anyway where it matters). False on 2- and 3-button boards.
+bool mw_ui_has_back_key(void);
+// Two buttons: pass PREV/NEXT to the hook as plain UP/DOWN edges and holds
+// (Minesweeper reads its own gestures); off again when the hook goes.
+void mw_ui_set_button_raw(bool raw);
 // Scrolls the text of the focused message / confirm / text viewer one step
 // (dir < 0 up, > 0 down); false when there is none or it is at that end.
 bool mw_ui_scroll_focused_text(int dir);

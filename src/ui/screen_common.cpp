@@ -1410,7 +1410,9 @@ static void choose_build(void* arg) {
     }
 
     // 0.3.50, slim: no [Cancel] row - BACK cancels, and the list gets a row.
-    lv_obj_t* f = mw_metrics()->slim ? NULL : mw_ui_page_footer(&c->page);
+    // 0.3.53: kept when there is no BACK key (2 / 3 buttons).
+    lv_obj_t* f = (mw_metrics()->slim && mw_ui_has_back_key()) ? NULL
+                                                              : mw_ui_page_footer(&c->page);
     if (f) {
         lv_obj_t* b = mw_ui_button(f, T(STR_CANCEL), choose_cancel_cb, c);
         lv_obj_set_flex_grow(b, 1);

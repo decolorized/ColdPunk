@@ -228,3 +228,127 @@ int mw_game_build_map(const mw_game_t* g, char text[][4], const char* map[], siz
         if (strcmp(map[j], "\n") != 0) n++;
     return n;
 }
+
+
+// ---- Two-button gestures (0.3.53) -------------------------------------------
+void mw_game_gest_init(mw_game_gest_t* s) {
+    memset(s, 0, sizeof(*s));
+}
+
+static void gact(mw_game_act_t* out, int cap, int* n, mw_game_act_t a) {
+    if (*n < cap) out[(*n)++] = a;
+}
+
+// A short press whose window ran out becomes a step.
+static void gest_flush(mw_game_gest_t* s, uint32_t now, mw_game_act_t* out, int cap, int* n) {
+    if (s->pend_dir && (int32_t)(now - s->pend_until) >= 0) {
+        gact(out, cap, n, s->pend_dir < 0 ? MW_GACT_STEP_PREV : MW_GACT_STEP_NEXT);
+        s->pend_dir = 0;
+    }
+}
+
+int mw_game_gest_feed(mw_game_gest_t* s, int dir, bool down, uint32_t now,
+                      mw_game_act_t* out, int cap) {
+    int n = 0;
+    const uint32_t bit = dir < 0 ? 1u : 2u;
+    gest_flush(s, now, out, cap, &n);
+    if (down) {
+        if (s->mask & bit) return n;
+        if (s->mask) {
+            // The other button is held: both together = OPEN (unless that
+            // press already did its long action).
+            s->mask |= bit;
+            if (!s->longed && !s->chord) {
+                s->chord = true;
+                s->pend_dir = 0;
+                gact(out, cap, &n, MW_GACT_BOTH);
+            }
+            return n;
+        }
+        // A pending short press of the OTHER button is its own step: only
+        // the same button twice is a double.
+        if (s->pend_dir && s->pend_dir != dir) {
+            gact(out, cap, &n, s->pend_dir < 0 ? MW_GACT_STEP_PREV : MW_GACT_STEP_NEXT);
+            s->pend_dir = 0;
+        }
+        s->mask    = bit;
+        s->dir     = dir;
+        s->down_ms = now;
+        s->longed  = false;
+        s->second  = s->pend_dir != 0;          // inside the window (flushed above otherwise)
+        s->pend_dir = 0;
+        return n;
+    }
+    if (!(s->mask & bit)) return n;
+    s->mask &= ~bit;
+    if (s->chord) {
+        if (!s->mask) { s->chord = false; s->dir = 0; }
+        return n;
+    }
+    if (dir != s->dir) return n;
+    if (!s->longed) {
+        if (s->second) gact(out, cap, &n, MW_GACT_FLAG);
+        else { s->pend_dir = dir; s->pend_until = now + MW_GAME_GEST_DOUBLE_MS; }
+    }
+    s->dir = 0;
+    s->second = false;
+    return n;
+}
+
+int mw_game_gest_poll(mw_game_gest_t* s, uint32_t now, mw_game_act_t* out, int cap) {
+    int n = 0;
+    gest_flush(s, now, out, cap, &n);
+    if (!s->mask || s->chord || !s->dir) return n;
+    if (!s->longed) {
+        if (now - s->down_ms < MW_GAME_GEST_LONG_MS) return n;
+        s->longed = true;
+        if (s->second) { gact(out, cap, &n, MW_GACT_OPEN); return n; }
+        gact(out, cap, &n, s->dir < 0 ? MW_GACT_ROW_PREV : MW_GACT_ROW_NEXT);
+        s->row_next_ms = now + MW_GAME_GEST_REPEAT_MS;
+    } else if (!s->second && (int32_t)(now - s->row_next_ms) >= 0) {
+        gact(out, cap, &n, s->dir < 0 ? MW_GACT_ROW_PREV : MW_GACT_ROW_NEXT);
+        s->row_next_ms = now + MW_GAME_GEST_REPEAT_MS;
+    }
+    return n;
+}
+
+mw_game_input_t mw_game_gest_apply(mw_game_t* g, int* sel, mw_game_act_t a,
+                                   uint32_t now, bool* new_game) {
+    if (new_game) *new_game = false;
+    if (!g || !sel || g->cells <= 0) return MW_GAME_IN_NONE;
+    int i = *sel;
+    if (i < 0 || i >= g->cells) i = 0;
+    switch (a) {
+    case MW_GACT_STEP_PREV: *sel = mw_game_step_wrap(g, i, -1); return MW_GAME_IN_PAINT;
+    case MW_GACT_STEP_NEXT: *sel = mw_game_step_wrap(g, i, 1);  return MW_GAME_IN_PAINT;
+    case MW_GACT_ROW_PREV:  *sel = mw_game_row_wrap(g, i, -1);  return MW_GAME_IN_PAINT;
+    case MW_GACT_ROW_NEXT:  *sel = mw_game_row_wrap(g, i, 1);   return MW_GAME_IN_PAINT;
+    case MW_GACT_BOTH:
+        if (g->state == MW_GAME_PLAY) {
+            g->long_pressed = -1;
+            if (!g->flag[i]) mw_game_reveal(g, i);
+            return MW_GAME_IN_PAINT;
+        }
+        // After the game a chord works like FLAG.
+        // fall through
+    case MW_GACT_FLAG:
+        if (g->state == MW_GAME_PLAY) {
+            if (g->open[i]) return MW_GAME_IN_NONE;
+            mw_game_toggle_flag(g, i);
+            return MW_GAME_IN_PAINT;
+        }
+        if (g->state == MW_GAME_LOST)
+            return mw_game_unlock_tap(g, i, now) ? MW_GAME_IN_UNLOCK : MW_GAME_IN_NONE;
+        if (new_game) *new_game = true;
+        return MW_GAME_IN_NONE;
+    case MW_GACT_OPEN:
+        if (g->state == MW_GAME_PLAY) {
+            g->long_pressed = -1;
+            if (!g->flag[i]) mw_game_reveal(g, i);
+            return MW_GAME_IN_PAINT;
+        }
+        if (new_game) *new_game = true;
+        return MW_GAME_IN_NONE;
+    }
+    return MW_GAME_IN_NONE;
+}

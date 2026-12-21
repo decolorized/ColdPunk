@@ -594,14 +594,28 @@ static uint32_t s_btn_repeat_ms[MW_BTN_BACK + 1];
 static mw_bmap_t s_bmap;
 static bool      s_bmap_ready = false;
 
+static bool      s_btn_raw = false;
+
 mw_bmode_t mw_ui_button_mode(void) {
     return mw_bmode_for(mw_buttons_present());
+}
+
+bool mw_ui_has_back_key(void) {
+    const uint32_t p = mw_buttons_present();
+    if (!p) return true;                         // touch-only: not a button board
+    return mw_bmode_has_back(p);
+}
+
+void mw_ui_set_button_raw(bool raw) {
+    s_btn_raw = raw;
+    if (s_bmap_ready) mw_bmap_set_raw(&s_bmap, raw);
 }
 
 void mw_ui_set_button_hook(mw_ui_btn_hook_t hook, void* user) {
     MW_LOGD("ui", "set_button_hook: hook=%p user=%p", (void*)hook, user);
     s_btn_hook      = hook;
     s_btn_hook_user = user;
+    if (!hook && s_btn_raw) mw_ui_set_button_raw(false);
 }
 
 static void key_push(uint32_t key, uint8_t state) {
@@ -675,14 +689,14 @@ static void poll_buttons(void) {
     // 0.3.46: 2 / 4 / 6 physical buttons -> logical events (button_modes.h).
     if (!s_bmap_ready) {
         mw_bmap_init(&s_bmap, mw_buttons_present());
+        mw_bmap_set_raw(&s_bmap, s_btn_raw);
         s_bmap_ready = true;
         MW_LOGI("ui", "buttons: present=0x%02lX mode=%s",
                 (unsigned long)mw_buttons_present(),
                 s_bmap.mode == MW_BMODE_TWO
-                    ? (s_bmap.chord_sel ? "two, no SELECT (both together=select, NAV: "
-                                          "tap=down, double=up, hold=back)"
-                                        : "two (NAV: tap=down, double=up, hold=back)")
-                : s_bmap.mode == MW_BMODE_FOUR ? "four" : "full");
+                    ? "two (prev/next: tap=move, hold next=select, hold prev=confirm, both=select)"
+                : s_bmap.mode == MW_BMODE_THREE ? "three (prev, next, select; back on screen)"
+                : s_bmap.mode == MW_BMODE_FOUR ? "four (prev, next, select, back)" : "full");
     }
     mw_bev_t ev[12];
     const int nev = mw_bmap_poll(&s_bmap, mask, now, ev, 12);

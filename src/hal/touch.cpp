@@ -81,6 +81,8 @@ static const char* driver_name(void)
     return "GT911";
 #elif TOUCH_DRIVER == TOUCH_AXS15231B
     return "AXS15231B";
+#elif TOUCH_DRIVER == TOUCH_CST328
+    return "CST328";
 #else
     return "XPT2046";
 #endif
@@ -156,7 +158,7 @@ static void to_screen(int32_t u, int32_t v, uint16_t* x, uint16_t* y)
 enum { RAW_NONE = 0, RAW_CONTACT = 1, RAW_LIFT = 2 };
 #if TOUCH_DRIVER != TOUCH_XPT2046
 
-#if TOUCH_DRIVER != TOUCH_GT911
+#if (TOUCH_DRIVER != TOUCH_GT911) && (TOUCH_DRIVER != TOUCH_CST328)
 static bool i2c_rd(uint8_t addr, uint8_t reg, uint8_t* buf, size_t len)
 {
     Wire.beginTransmission(addr);
@@ -200,6 +202,34 @@ static bool gt911_wr8(uint16_t reg, uint8_t val)
     return Wire.endTransmission() == 0;
 }
 #endif  // GT911
+
+#if TOUCH_DRIVER == TOUCH_CST328
+// 0.3.54: Hynitron CST328 (Waveshare ESP32-S3-Touch-LCD-2.8 V1), I2C 0x1A,
+// 16-bit register addresses.  Protocol as in Espressif's esp_lcd_touch_cst328:
+// 0xD005 low nibble = number of points, 0xD000.. = point records
+// (id/state, X 11:4, Y 11:4, X 3:0 | Y 3:0, pressure), 0xD005 written back
+// to 0 after every read, 0xD109 (command, no data) = normal report mode.
+#define CST328_ADDR 0x1A
+static bool cst328_rd(uint16_t reg, uint8_t* buf, size_t len)
+{
+    Wire.beginTransmission(CST328_ADDR);
+    Wire.write((uint8_t)(reg >> 8));
+    Wire.write((uint8_t)(reg & 0xFF));
+    if (Wire.endTransmission(false) != 0) return false;
+    if ((size_t)Wire.requestFrom((int)CST328_ADDR, (int)len) != len) return false;
+    for (size_t i = 0; i < len; ++i) buf[i] = (uint8_t)Wire.read();
+    return true;
+}
+
+static bool cst328_cmd(uint16_t reg, int val)       // val < 0: no data byte
+{
+    Wire.beginTransmission(CST328_ADDR);
+    Wire.write((uint8_t)(reg >> 8));
+    Wire.write((uint8_t)(reg & 0xFF));
+    if (val >= 0) Wire.write((uint8_t)val);
+    return Wire.endTransmission() == 0;
+}
+#endif  // CST328
 
 #if TOUCH_DRIVER == TOUCH_AXS15231B
 // The AXS15231B has no register map on its touch port: the host writes an
@@ -278,6 +308,21 @@ static int raw_read(int32_t* u, int32_t* v)
     *v = (int32_t)(((uint16_t)(b[4] & 0x0F) << 8) | b[5]);
     if (*u >= TOUCH_NATIVE_W || *v >= TOUCH_NATIVE_H) return RAW_NONE;
     return (ev == 1) ? RAW_LIFT : RAW_CONTACT;
+#elif TOUCH_DRIVER == TOUCH_CST328
+    uint8_t n = 0;
+    if (!cst328_rd(0xD005, &n, 1)) return RAW_NONE;
+    n &= 0x0F;
+    if (n == 0 || n > 5) { if (n) cst328_cmd(0xD005, 0); return RAW_NONE; }
+    uint8_t p[5];
+    const bool ok = cst328_rd(0xD000, p, sizeof(p));
+    cst328_cmd(0xD005, 0);                              // ack, always
+    if (!ok) return RAW_NONE;
+    // Like the Espressif driver, a reported point is a contact; the release
+    // shows as a count of 0 on the next poll.
+    *u = (int32_t)(((uint16_t)p[1] << 4) | (p[3] >> 4));
+    *v = (int32_t)(((uint16_t)p[2] << 4) | (p[3] & 0x0F));
+    if (*u >= TOUCH_NATIVE_W || *v >= TOUCH_NATIVE_H) return RAW_NONE;
+    return RAW_CONTACT;
 #else
 #error "TOUCH_DRIVER is not one of the TZ 2.4 controllers"
 #endif
@@ -333,11 +378,16 @@ static mw_err_t bus_init(void)
     const uint8_t addr = 0x15;
 #elif TOUCH_DRIVER == TOUCH_AXS15231B
     const uint8_t addr = AXS_TOUCH_ADDR;
+#elif TOUCH_DRIVER == TOUCH_CST328
+    const uint8_t addr = CST328_ADDR;
 #else
     const uint8_t addr = 0x38;
 #endif
     Wire.beginTransmission(addr);
     if (Wire.endTransmission() != 0) return MW_ERR_IO;
+#if TOUCH_DRIVER == TOUCH_CST328
+    cst328_cmd(0xD109, -1);                             // normal report mode
+#endif
     keep_awake();
     return MW_OK;
 #endif
