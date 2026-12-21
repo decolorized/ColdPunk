@@ -20,9 +20,10 @@
 //    4 / 3       PREV/NEXT short = previous/next cell, held = row up/down;
 //                SELECT taps, holding SELECT flags (after the game: new
 //                game); Back (4 buttons) as above
-//    2 buttons   raw PREV/NEXT through mw_game_gest_* (game_model.h): short =
-//                cell, long = row, double short = flag, double long = open,
-//                both = open (after a loss: unlock tap)
+//    2 buttons   raw PREV/NEXT through mw_game_gest_* (game_model.h, 0.3.55):
+//                short = cell left/right (wraps to the next row), long = row
+//                up/down, both short = flag, both held = open (after a loss:
+//                both short = unlock tap, both held = new game)
 //  The first reveal of a game never hits a mine.
 //
 //  Exit invariant: mw_ui_modal_done(1) is the last access to s_g in any

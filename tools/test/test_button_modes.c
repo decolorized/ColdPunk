@@ -254,25 +254,24 @@ static int count(mw_game_act_t a) {
 #define N 2u
 
 MW_TEST(test_gest_steps) {
+    // 0.3.55: a short press steps on release, no double-tap window.
     greset();
     uint32_t t = grun(0, 0, 20);
     t = grun(N, t, t + 80);
-    t = grun(0, t, t + 200);
-    CHECK_EQ_INT(nacts, 0);                      // still inside the window
-    t = grun(0, t, t + 200);
+    t = grun(0, t, t + 20);
     CHECK_EQ_INT(count(MW_GACT_STEP_NEXT), 1);
     t = grun(P, t, t + 80);
-    t = grun(0, t, t + 400);
+    t = grun(0, t, t + 20);
     CHECK_EQ_INT(count(MW_GACT_STEP_PREV), 1);
-    // next then quickly prev: two steps, not a flag
+    // the same button twice quickly: two steps, never a flag
     nacts = 0;
     t = grun(N, t, t + 60);
     t = grun(0, t, t + 60);
-    t = grun(P, t, t + 60);
+    t = grun(N, t, t + 60);
     t = grun(0, t, t + 400);
-    CHECK_EQ_INT(count(MW_GACT_STEP_NEXT), 1);
-    CHECK_EQ_INT(count(MW_GACT_STEP_PREV), 1);
+    CHECK_EQ_INT(count(MW_GACT_STEP_NEXT), 2);
     CHECK_EQ_INT(count(MW_GACT_FLAG), 0);
+    CHECK_EQ_INT(count(MW_GACT_OPEN), 0);
 }
 
 MW_TEST(test_gest_long_rows_repeat) {
@@ -288,36 +287,38 @@ MW_TEST(test_gest_long_rows_repeat) {
     CHECK_EQ_INT(count(MW_GACT_ROW_PREV), 1);
 }
 
-MW_TEST(test_gest_double_short_flag) {
+MW_TEST(test_gest_both_short_flag) {
     greset();
     uint32_t t = grun(0, 0, 20);
-    t = grun(P, t, t + 60);
-    t = grun(0, t, t + 100);
-    t = grun(P, t, t + 60);
+    t = grun(P, t, t + 30);                      // not quite together
+    t = grun(P | N, t, t + 150);
+    t = grun(N, t, t + 30);                      // released one after the other
     t = grun(0, t, t + 500);
     CHECK_EQ_INT(count(MW_GACT_FLAG), 1);
-    CHECK_EQ_INT(nacts, 1);
+    CHECK_EQ_INT(nacts, 1);                      // no step from either button
 }
 
-MW_TEST(test_gest_double_long_open) {
+MW_TEST(test_gest_both_long_open) {
     greset();
     uint32_t t = grun(0, 0, 20);
-    t = grun(N, t, t + 60);
-    t = grun(0, t, t + 100);
-    t = grun(N, t, t + 1500);                    // second press held: OPEN once
+    t = grun(N, t, t + 20);
+    t = grun(P | N, t, t + 1500);                // OPEN once at 0.6 s, no repeat
+    t = grun(P, t, t + 50);
     t = grun(0, t, t + 500);
     CHECK_EQ_INT(count(MW_GACT_OPEN), 1);
     CHECK_EQ_INT(nacts, 1);
 }
 
-MW_TEST(test_gest_both_once) {
+MW_TEST(test_gest_row_then_other_ignored) {
+    // A press that already moved a row does not become a chord.
     greset();
     uint32_t t = grun(0, 0, 20);
-    t = grun(P, t, t + 30);
+    t = grun(N, t, t + 700);
     t = grun(P | N, t, t + 900);
-    t = grun(N, t, t + 50);
-    t = grun(0, t, t + 500);
-    CHECK_EQ_INT(count(MW_GACT_BOTH), 1);
+    t = grun(0, t, t + 300);
+    CHECK_EQ_INT(count(MW_GACT_ROW_NEXT), 1);
+    CHECK_EQ_INT(count(MW_GACT_FLAG), 0);
+    CHECK_EQ_INT(count(MW_GACT_OPEN), 0);
     CHECK_EQ_INT(nacts, 1);
 }
 
@@ -356,10 +357,10 @@ MW_TEST(test_gest_apply) {
     sel = mine;
     (void)mw_game_gest_apply(&g, &sel, MW_GACT_OPEN, 20, &fresh);
     CHECK_EQ_INT(g.state, MW_GAME_LOST);
-    // Three chords on the exploded cell unlock.
-    CHECK_EQ_INT(mw_game_gest_apply(&g, &sel, MW_GACT_BOTH, 1000, &fresh), MW_GAME_IN_NONE);
-    CHECK_EQ_INT(mw_game_gest_apply(&g, &sel, MW_GACT_BOTH, 1300, &fresh), MW_GAME_IN_NONE);
-    CHECK_EQ_INT(mw_game_gest_apply(&g, &sel, MW_GACT_BOTH, 1600, &fresh), MW_GAME_IN_UNLOCK);
+    // Three short chords (FLAG) on the exploded cell unlock.
+    CHECK_EQ_INT(mw_game_gest_apply(&g, &sel, MW_GACT_FLAG, 1000, &fresh), MW_GAME_IN_NONE);
+    CHECK_EQ_INT(mw_game_gest_apply(&g, &sel, MW_GACT_FLAG, 1300, &fresh), MW_GAME_IN_NONE);
+    CHECK_EQ_INT(mw_game_gest_apply(&g, &sel, MW_GACT_FLAG, 1600, &fresh), MW_GAME_IN_UNLOCK);
     // After a loss OPEN asks for a new game.
     mw_game_init(&g, 6, 4);
     g.state = MW_GAME_LOST;
@@ -381,9 +382,9 @@ int main(void) {
     RUN_TEST(test_two_raw_passes_edges);
     RUN_TEST(test_gest_steps);
     RUN_TEST(test_gest_long_rows_repeat);
-    RUN_TEST(test_gest_double_short_flag);
-    RUN_TEST(test_gest_double_long_open);
-    RUN_TEST(test_gest_both_once);
+    RUN_TEST(test_gest_both_short_flag);
+    RUN_TEST(test_gest_both_long_open);
+    RUN_TEST(test_gest_row_then_other_ignored);
     RUN_TEST(test_game_wrap_moves);
     RUN_TEST(test_gest_apply);
     return mw_test_summary();

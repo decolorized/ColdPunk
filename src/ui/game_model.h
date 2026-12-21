@@ -98,38 +98,36 @@ int mw_game_move(const mw_game_t* g, int i, int dc, int dr);
 int mw_game_step_wrap(const mw_game_t* g, int i, int d);
 int mw_game_row_wrap(const mw_game_t* g, int i, int d);
 
-// ---- Two-button gestures (0.3.53, owner 2026-12-21: "Сапер влево вправо
-// перемещает. Длинное нажатие вверх вниз. Двойная короткая - флаг, двойное
-// длинное открывает"). Fed with the PREV (dir -1) and NEXT (dir +1) button
-// edges; polled for the time-based actions:
-//   short press            STEP  one cell back / forward (reported when the
-//                          double-press window has passed)
-//   long press (0.6 s)     ROW   one row up / down, repeating every 0.3 s
-//   double short           FLAG  (same button again within 0.3 s)
-//   double, second long    OPEN
-//   both together          BOTH  (= OPEN while playing; after a loss it is
-//                          an unlock tap like FLAG, so the three taps fit
-//                          in MW_GAME_UNLOCK_WINDOW_MS easily)
-#define MW_GAME_GEST_DOUBLE_MS  300u
+// ---- Two-button gestures (0.3.55, owner 2026-12-21: "в сапере если
+// короткое нажатие кнопки, то вправо, длинное вниз и тп. ... флаг - короткое
+// нажатие 2х кнопок одновременно, открыть долгое нажатие двух кнопок
+// одновременно"). No double taps any more. Fed with the PREV (dir -1) and
+// NEXT (dir +1) button edges; polled for the time-based actions:
+//   short press, one button  STEP  one cell back / forward, on release
+//                            (past the row end to the next row)
+//   long press (0.6 s)       ROW   one row up / down, repeating every 0.3 s
+//   both, short              FLAG  (on release of the last button)
+//   both, held 0.6 s         OPEN  (fires once while still held)
+// A press that already moved a row does not turn into a chord.
 #define MW_GAME_GEST_LONG_MS    600u
 #define MW_GAME_GEST_REPEAT_MS  300u
 
 typedef enum {
     MW_GACT_STEP_PREV = 1, MW_GACT_STEP_NEXT,
     MW_GACT_ROW_PREV, MW_GACT_ROW_NEXT,
-    MW_GACT_FLAG, MW_GACT_OPEN, MW_GACT_BOTH
+    MW_GACT_FLAG, MW_GACT_OPEN,
+    MW_GACT_BOTH            // legacy (0.3.53); applied like FLAG, never emitted
 } mw_game_act_t;
 
 typedef struct {
     uint32_t mask;          // bit0 PREV, bit1 NEXT held
-    int      dir;           // the press being timed: -1 / +1, 0 none
+    int      dir;           // the single press being timed: -1 / +1, 0 none
     uint32_t down_ms;
-    bool     second;        // this press is the second half of a double
     bool     longed;        // its long action fired
     uint32_t row_next_ms;
-    int      pend_dir;      // a finished short press waiting for the window
-    uint32_t pend_until;
-    bool     chord;         // both held: OPEN sent, wait for both released
+    bool     chord;         // both pressed: wait until both are released
+    uint32_t chord_ms;      // when the second button went down
+    bool     chord_long;    // OPEN already sent for this chord
 } mw_game_gest_t;
 
 void mw_game_gest_init(mw_game_gest_t* s);
@@ -139,10 +137,10 @@ int  mw_game_gest_feed(mw_game_gest_t* s, int dir, bool down, uint32_t now_ms,
 // Time passing (call on every poll).
 int  mw_game_gest_poll(mw_game_gest_t* s, uint32_t now_ms, mw_game_act_t* out, int cap);
 // Applies a two-button action to the game; *sel is the selected cell.
-//   PLAY: OPEN / BOTH reveal, FLAG toggles the flag.
-//   LOST: FLAG / BOTH are unlock taps on the selected cell, OPEN starts a
-//         new game.
-//   WON:  OPEN / FLAG / BOTH start a new game.
+//   PLAY: OPEN reveals, FLAG toggles the flag.
+//   LOST: FLAG (both short) is an unlock tap on the selected cell (x3 on
+//         the mine), OPEN (both held) starts a new game.
+//   WON:  OPEN / FLAG start a new game.
 // Returns MW_GAME_IN_PAINT / MW_GAME_IN_UNLOCK / MW_GAME_IN_NONE; *new_game
 // is set when the view must start a new game.
 mw_game_input_t mw_game_gest_apply(mw_game_t* g, int* sel, mw_game_act_t a,
