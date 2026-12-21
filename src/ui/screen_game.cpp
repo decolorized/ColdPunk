@@ -85,12 +85,24 @@ typedef struct {
     // 0.3.53, two buttons: gesture recognizer + its clock.
     mw_game_gest_t gest;
     lv_timer_t* gest_timer;
+    // 0.3.56, 1-bit panels with buttons: the selected cell blinks (inverted
+    // most of the time), so it never looks like an opened or a closed cell.
+    lv_timer_t* blink_timer;
+    uint8_t     blink_tick;
     bool        done;
 } game_t;
 
 static game_t s_g;
 
 // ---------------------------------------------------------------- view
+// 0.3.56: restart the blink cycle so a moved selection is marked at once.
+static void blink_restart(game_t* g) {
+    if (!g->blink_timer) return;
+    g->blink_tick = 0;
+    lv_timer_reset(g->blink_timer);
+    if (g->board) lv_obj_invalidate(g->board);
+}
+
 static void paint(game_t* g) {
     const int n = mw_game_build_map(&g->m, g->text, g->map, MW_GAME_MAP_LEN);
     if (n != g->m.cells) MW_LOGE("game", "map has %d buttons, want %d", n, g->m.cells);
@@ -104,6 +116,7 @@ static void paint(game_t* g) {
                                 (mw_game_cell_shown(&g->m, i) ? GM_CHECKED : 0)));
     }
     if (g->sel >= 0) GM_SET_SELECTED(g->board, (uint32_t)g->sel);
+    blink_restart(g);                     // a move shows the marker at once
     lv_obj_invalidate(g->board);
     if (g->lbl_mines) {
         if (g->m.state == MW_GAME_WON)       lv_label_set_text(g->lbl_mines, TX(XSTR_GAME_WON));
@@ -125,6 +138,23 @@ static void new_game(game_t* g) {
 // Leaves the game. Nothing may touch s_g after mw_ui_modal_done(1).
 static void gest_stop(game_t* g) {
     if (g->gest_timer) { MW_TIMER_DEL(g->gest_timer); g->gest_timer = NULL; }
+    if (g->blink_timer) { MW_TIMER_DEL(g->blink_timer); g->blink_timer = NULL; }
+}
+
+// Blink cycle: 6 ticks of 150 ms, the first 4 inverted (600 ms marked,
+// 300 ms plain).
+#define GM_BLINK_TICK_MS 150
+#define GM_BLINK_TICKS   6
+#define GM_BLINK_ON      4
+static bool blink_marked(const game_t* g) {
+    return g->blink_timer && g->blink_tick < GM_BLINK_ON;
+}
+static void blink_timer_cb(lv_timer_t* t) {
+    MW_UNUSED(t);
+    if (s_g.done || !s_g.board) return;
+    const bool was = blink_marked(&s_g);
+    s_g.blink_tick = (uint8_t)((s_g.blink_tick + 1) % GM_BLINK_TICKS);
+    if (blink_marked(&s_g) != was) lv_obj_invalidate(s_g.board);
 }
 
 static void game_finish(void) {
@@ -162,16 +192,28 @@ static void board_cb(lv_event_t* e) {
 
 #if LVGL_VERSION_MAJOR >= 9
 // After a loss: the exploded cell red with a white X, other mines dark red.
+// 0.3.56, 1-bit panels: the selected cell blinks inverted instead.
 static void board_draw_cb(lv_event_t* e) {
-    if (s_g.done || s_g.m.state != MW_GAME_LOST) return;
-    // 1-bit panels: danger and surface2 are both white there, which would
-    // hide the X; they keep the CHECKED styling (white glyph on black).
-    if (mw_metrics()->mono) return;
+    if (s_g.done) return;
     lv_draw_task_t* t = lv_event_get_draw_task(e);
     lv_draw_dsc_base_t* base = (lv_draw_dsc_base_t*)lv_draw_task_get_draw_dsc(t);
     if (!base || base->part != LV_PART_ITEMS) return;
     const int id = (int)base->id1;
-    if (id < 0 || id >= s_g.m.cells || !s_g.m.mine[id]) return;
+    if (id < 0 || id >= s_g.m.cells) return;
+    if (mw_metrics()->mono) {
+        // danger and surface2 are both white there, which would hide the
+        // X; mines keep the CHECKED styling (white glyph on black).
+        if (!blink_marked(&s_g) || id != s_g.sel) return;
+        const bool black = mw_game_cell_shown(&s_g.m, id);   // drawn opened
+        lv_draw_fill_dsc_t* f = lv_draw_task_get_fill_dsc(t);
+        if (f) { f->color = black ? lv_color_white() : lv_color_black(); f->opa = LV_OPA_COVER; }
+        lv_draw_label_dsc_t* l = lv_draw_task_get_label_dsc(t);
+        if (l) l->color = black ? lv_color_black() : lv_color_white();
+        lv_draw_border_dsc_t* b = lv_draw_task_get_border_dsc(t);
+        if (b) b->opa = LV_OPA_TRANSP;
+        return;
+    }
+    if (s_g.m.state != MW_GAME_LOST || !s_g.m.mine[id]) return;
     lv_draw_fill_dsc_t* fill = lv_draw_task_get_fill_dsc(t);
     if (fill) {
         fill->color = (id == s_g.m.exploded) ? mw_palette()->danger : lv_color_hex(GM_MINE_BG);
@@ -220,6 +262,7 @@ static bool gest_run(game_t* g, int dir, bool down) {
     if (repaint) paint(g);
     else if (moved) {
         GM_SET_SELECTED(g->board, (uint32_t)g->sel);
+        blink_restart(g);
         lv_obj_invalidate(g->board);
     }
     return false;
@@ -274,6 +317,7 @@ static bool game_btn_hook(mw_button_t b, uint32_t hold_ms, bool released, void* 
                 g->sel = mw_game_step_wrap(&g->m, g->sel, d);
             }
             GM_SET_SELECTED(g->board, (uint32_t)g->sel);
+            blink_restart(g);
             lv_obj_invalidate(g->board);
             return true;
         }
@@ -284,6 +328,7 @@ static bool game_btn_hook(mw_button_t b, uint32_t hold_ms, bool released, void* 
                               b == MW_BTN_LEFT ? -1 : (b == MW_BTN_RIGHT ? 1 : 0),
                               b == MW_BTN_UP ? -1 : (b == MW_BTN_DOWN ? 1 : 0));
         GM_SET_SELECTED(g->board, (uint32_t)g->sel);
+        blink_restart(g);
         lv_obj_invalidate(g->board);
         return true;
     case MW_BTN_SELECT:
@@ -479,30 +524,16 @@ static void game_build(void* arg) {
         lv_obj_set_style_border_width(g->board, 2, sel_focus);
         lv_obj_set_style_border_color(g->board, mw_palette()->focus_outline, sel_focus);
         if (m->mono) {
-            // 0.3.51 (owner: "в майнсвипере на oled чб экране не видно
-            // выделенную ячейку"): on 1-bit panels a closed cell is white
-            // (surface2) and the outline is white too, so the selection
-            // vanished. Invert the selected cell instead: a closed one turns
-            // black with a 1 px white frame, an opened one (black) turns
-            // white with a black digit. FOCUS_KEY variants too: the keypad
-            // sets it on the item and it outranks plain FOCUSED.
-            static const lv_state_t focus_states[2] = {
-                LV_STATE_FOCUSED, (lv_state_t)(LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY)
-            };
-            for (int i = 0; i < 2; i++) {
-                const lv_style_selector_t closed =
-                    (lv_style_selector_t)LV_PART_ITEMS | focus_states[i];
-                const lv_style_selector_t opened = closed | LV_STATE_CHECKED;
-                lv_obj_set_style_bg_color(g->board, lv_color_black(), closed);
-                lv_obj_set_style_bg_opa(g->board, LV_OPA_COVER, closed);
-                lv_obj_set_style_text_color(g->board, lv_color_white(), closed);
-                lv_obj_set_style_border_width(g->board, 1, closed);
-                lv_obj_set_style_border_color(g->board, lv_color_white(), closed);
-                lv_obj_set_style_bg_color(g->board, lv_color_white(), opened);
-                lv_obj_set_style_bg_opa(g->board, LV_OPA_COVER, opened);
-                lv_obj_set_style_text_color(g->board, lv_color_black(), opened);
-                lv_obj_set_style_border_width(g->board, 0, opened);
-            }
+            // 0.3.56 (owner: "по другому показывай выделенную клетку,
+            // иначе непонятно где не открыта, а где выделена"): the 0.3.51
+            // inversion made a selected closed cell look opened. Now the
+            // cell keeps its look and blinks inverted (board_draw_cb);
+            // no outline (white on white would vanish anyway).
+            lv_obj_set_style_border_width(g->board, 0, sel_focus);
+            lv_obj_set_style_border_width(g->board, 0,
+                (lv_style_selector_t)LV_PART_ITEMS | LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY);
+            g->blink_tick = 0;
+            g->blink_timer = lv_timer_create(blink_timer_cb, GM_BLINK_TICK_MS, NULL);
         }
         mw_ui_set_button_hook(game_btn_hook, NULL);
         if (mw_ui_button_mode() == MW_BMODE_TWO) {
