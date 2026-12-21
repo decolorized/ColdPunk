@@ -678,8 +678,10 @@ static void poll_buttons(void) {
         s_bmap_ready = true;
         MW_LOGI("ui", "buttons: present=0x%02lX mode=%s",
                 (unsigned long)mw_buttons_present(),
-                s_bmap.mode == MW_BMODE_TWO ? "two (NAV: tap=down, double=up, "
-                                              "hold=back)"
+                s_bmap.mode == MW_BMODE_TWO
+                    ? (s_bmap.chord_sel ? "two, no SELECT (both together=select, NAV: "
+                                          "tap=down, double=up, hold=back)"
+                                        : "two (NAV: tap=down, double=up, hold=back)")
                 : s_bmap.mode == MW_BMODE_FOUR ? "four" : "full");
     }
     mw_bev_t ev[12];

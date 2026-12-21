@@ -193,6 +193,92 @@ MW_TEST(test_left_right_only) {
     CHECK_EQ_INT(mw_bmode_remap(B(MW_BTN_LEFT), SIX), B(MW_BTN_LEFT));
 }
 
+// 0.3.52: two buttons without SELECT - both together are SELECT.
+static const uint32_t UPDOWN = B(MW_BTN_UP) | B(MW_BTN_DOWN);
+
+MW_TEST(test_pair_mode_detect) {
+    CHECK_EQ_INT(mw_bmode_for(UPDOWN), MW_BMODE_TWO);
+    CHECK_EQ_INT(mw_bmode_for(B(MW_BTN_LEFT) | B(MW_BTN_RIGHT)), MW_BMODE_TWO);
+    CHECK_EQ_INT(mw_bmode_for(B(MW_BTN_UP) | B(MW_BTN_DOWN) | B(MW_BTN_BACK)), MW_BMODE_TWO);
+    CHECK_EQ_INT(mw_bmode_for(B(MW_BTN_DOWN)), MW_BMODE_FOUR);       // one button: nothing to chord
+    mw_bmap_t m; mw_bmap_init(&m, UPDOWN);
+    CHECK_EQ_INT(m.nav, MW_BTN_DOWN);
+    CHECK(m.chord_sel);
+    mw_bmap_init(&m, TWO);
+    CHECK(!m.chord_sel);
+}
+
+MW_TEST(test_pair_both_is_select) {
+    // DOWN first, UP 40 ms later, both held 120 ms
+    mw_bmap_t m; mw_bmap_init(&m, UPDOWN); nev = 0;
+    uint32_t t = run(&m, 0, 0, 20);
+    t = run(&m, B(MW_BTN_DOWN), t, t + 30);
+    t = run(&m, UPDOWN, t, t + 120);
+    t = run(&m, B(MW_BTN_UP), t, t + 20);       // released unevenly
+    t = run(&m, 0, t, t + 600);
+    CHECK_EQ_INT(presses(MW_BTN_SELECT), 1);
+    CHECK_EQ_INT(releases(MW_BTN_SELECT, 0), 1);
+    CHECK_EQ_INT(presses(MW_BTN_UP) + presses(MW_BTN_DOWN) + presses(MW_BTN_BACK), 0);
+    // UP first this time
+    nev = 0;
+    t = run(&m, B(MW_BTN_UP), t, t + 60);
+    t = run(&m, UPDOWN, t, t + 100);
+    t = run(&m, 0, t, t + 600);
+    CHECK_EQ_INT(presses(MW_BTN_SELECT), 1);
+    CHECK_EQ_INT(presses(MW_BTN_UP) + presses(MW_BTN_DOWN) + presses(MW_BTN_BACK), 0);
+}
+
+MW_TEST(test_pair_hold_both_is_long_select) {
+    mw_bmap_t m; mw_bmap_init(&m, UPDOWN); nev = 0;
+    uint32_t t = run(&m, 0, 0, 20);
+    t = run(&m, UPDOWN, t, t + 900);
+    t = run(&m, 0, t, t + 600);
+    CHECK_EQ_INT(presses(MW_BTN_SELECT), 1);
+    CHECK_EQ_INT(releases(MW_BTN_SELECT, 800), 1);
+    CHECK_EQ_INT(presses(MW_BTN_BACK), 0);
+}
+
+MW_TEST(test_pair_single_buttons) {
+    mw_bmap_t m; mw_bmap_init(&m, UPDOWN); nev = 0;
+    uint32_t t = run(&m, 0, 0, 20);
+    t = run(&m, B(MW_BTN_UP), t, t + 60);        // short UP
+    t = run(&m, 0, t, t + 400);
+    t = run(&m, B(MW_BTN_DOWN), t, t + 60);      // short DOWN (NAV)
+    t = run(&m, 0, t, t + 400);
+    t = run(&m, B(MW_BTN_DOWN), t, t + 800);     // hold NAV = BACK
+    t = run(&m, 0, t, t + 400);
+    CHECK_EQ_INT(presses(MW_BTN_UP), 1);
+    CHECK_EQ_INT(presses(MW_BTN_DOWN), 1);
+    CHECK_EQ_INT(presses(MW_BTN_BACK), 1);
+    CHECK_EQ_INT(presses(MW_BTN_SELECT), 0);
+    // UP held long stays UP (held events), no chord
+    nev = 0;
+    t = run(&m, B(MW_BTN_UP), t, t + 700);
+    t = run(&m, 0, t, t + 20);
+    CHECK_EQ_INT(presses(MW_BTN_UP), 1);
+    CHECK_EQ_INT(releases(MW_BTN_UP, 600), 1);
+}
+
+MW_TEST(test_two_select_with_nav_is_select_only) {
+    mw_bmap_t m; mw_bmap_init(&m, TWO); nev = 0;
+    uint32_t t = run(&m, 0, 0, 20);
+    t = run(&m, B(MW_BTN_SELECT), t, t + 30);
+    t = run(&m, TWO, t, t + 150);
+    t = run(&m, 0, t, t + 600);
+    CHECK_EQ_INT(presses(MW_BTN_SELECT), 1);
+    CHECK_EQ_INT(presses(MW_BTN_DOWN) + presses(MW_BTN_UP) + presses(MW_BTN_BACK), 0);
+    nev = 0;                                       // NAV first
+    t = run(&m, B(MW_BTN_DOWN), t, t + 40);
+    t = run(&m, TWO, t, t + 900);                  // held past BACK time
+    t = run(&m, 0, t, t + 600);
+    CHECK_EQ_INT(presses(MW_BTN_SELECT), 1);
+    CHECK_EQ_INT(presses(MW_BTN_DOWN) + presses(MW_BTN_UP) + presses(MW_BTN_BACK), 0);
+    nev = 0;                                       // a NAV tap still works afterwards
+    t = run(&m, B(MW_BTN_DOWN), t, t + 60);
+    t = run(&m, 0, t, t + 400);
+    CHECK_EQ_INT(presses(MW_BTN_DOWN), 1);
+}
+
 int main(void) {
     RUN_TEST(test_mode_detect);
     RUN_TEST(test_full_passthrough);
@@ -206,5 +292,10 @@ int main(void) {
     RUN_TEST(test_game_wrap_moves);
     RUN_TEST(test_three_up_passthrough);
     RUN_TEST(test_left_right_only);
+    RUN_TEST(test_pair_mode_detect);
+    RUN_TEST(test_pair_both_is_select);
+    RUN_TEST(test_pair_hold_both_is_long_select);
+    RUN_TEST(test_pair_single_buttons);
+    RUN_TEST(test_two_select_with_nav_is_select_only);
     return mw_test_summary();
 }

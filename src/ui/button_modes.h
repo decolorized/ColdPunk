@@ -22,6 +22,16 @@
 //                                           long and quick series all work)
 //          A single NAV press is reported after the double-press window
 //          (MW_BMODE_DOUBLE_MS); the other events come at once.
+//          0.3.52: pressing SELECT and NAV together is just SELECT (the NAV
+//          half of the chord is dropped, no extra DOWN or BACK).
+//    TWO without SELECT (0.3.52, owner: "при нажатии на две кнопки
+//          одновременно в двухкнопочной прошивке не срабатывает селект"):
+//          boards with two or more buttons but no SELECT (e.g. UP+DOWN,
+//          LEFT+RIGHT) used to have no SELECT at all. Now BOTH buttons
+//          pressed together are SELECT (hold both = SELECT long); NAV keeps
+//          the gestures above and the other button works as it is (a press
+//          of it is reported after MW_BMODE_CHORD_MS, so a chord does not
+//          leak a stray UP).
 //
 //  Platform independent (host test: tools/test/test_button_modes.c).
 // SPDX-License-Identifier: MIT
@@ -41,6 +51,7 @@ extern "C" {
 #define MW_BMODE_BACK_MS       600    // = MW_BACK_LONG_MS
 #define MW_BMODE_BACK_LONG_MS  2000   // = MW_BACK_VERY_LONG_MS
 #define MW_BMODE_TAP_MS        40     // hold time reported for a synthetic tap
+#define MW_BMODE_CHORD_MS      150    // no SELECT: 2nd button within this = chord
 
 typedef enum {
     MW_BMODE_FULL = 0,
@@ -69,6 +80,12 @@ typedef struct {
     bool        nav_back;     // held past MW_BMODE_BACK_MS
     bool        nav_back_long;// BACK long already sent for this press
     bool        nav_second;   // this press started inside the double window
+    bool        nav_cancel;   // this NAV press is half of a SELECT+NAV chord
+    // TWO without SELECT: two buttons together = SELECT.
+    bool        chord_sel;    // SELECT is not wired
+    bool        chord;        // chord SELECT is down
+    uint32_t    chord_ms;
+    uint32_t    pend;         // other buttons whose press edge waits for the chord window
 } mw_bmap_t;
 
 // A missing UP is played by LEFT and a missing DOWN by RIGHT (0.3.49), so a
