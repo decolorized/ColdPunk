@@ -28,6 +28,7 @@
 
 #include "src/config/app_config.h"
 #include "src/hal/hal.h"
+#include "src/hal/battery.h"
 #include "src/hal/log.h"
 #include "src/hal/mem_guard.h"
 #include "src/crypto/random.h"
@@ -145,6 +146,7 @@ static void ui_task(void* arg) {
         uint32_t now = mw_millis();
         if (now - last_status > 1000) {
             last_status = now;
+            mw_battery_poll();            // 0.3.57: I2C only from this task
             mw_ui_set_status(mw_battery_percent(), mw_sd_present(), mw_usb_connected());
             // The autolock closes the open dialog; the shell then locks the
             // device and returns to the game. (It used to wipe the typed

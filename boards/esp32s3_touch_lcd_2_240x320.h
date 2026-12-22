@@ -84,9 +84,11 @@
 #define HAS_USB_OTG      1
 
 // ===== Батарея =====
-// Разъём MX1.25 для Li-Po аккумулятора, контроллер заряда TP4054.
-#define BATTERY_ADC_PIN  -1                   // ADC-пин не указан в документации
-#define BATTERY_DIV_NUM   2
+// Разъём MX1.25 для Li-Po, зарядка ETA6098 (данных не отдаёт), делитель
+// 200K/100K на IO5 (схема и пример Waveshare: напряжение x3).  0.3.57.
+#define BATTERY_DRIVER   BATTERY_ADC
+#define BATTERY_ADC_PIN  5
+#define BATTERY_DIV_NUM   3
 #define BATTERY_DIV_DEN   1
 #define BATTERY_MV_EMPTY  3300
 #define BATTERY_MV_FULL   4180

@@ -8,7 +8,7 @@
 
 - Прошивка холодного кошелька Monero (polyseed и старый 25-словный seed; импорт BIP39 Trezor/Cake/Unstoppable и SLIP-39 Trezor с 0.3.33) для ESP32-S3.
 - Arduino: esp32 core 3.3.11, LVGL 9.6 (предупреждения об устаревших API были и раньше, это не ошибки), Arduino_GFX 1.4.x.
-- Текущая версия прошивки: 0.3.50 (`MW_FIRMWARE_VERSION` в `src/config/app_config.h`).
+- Текущая версия прошивки: 0.3.57 (`MW_FIRMWARE_VERSION` в `src/config/app_config.h`).
 
 ## Где лежит
 
@@ -324,3 +324,21 @@ wiring.py перерисован: ESP32-S3 DevKitC-1 по центру с реа
 - «commit unknown» в About у прошивок с сайта: на ПК build_commit.h пишут git-хуки, а сборщик копирует исходники без .git. Плюс в Docker папка исходников (/opt/coldpunk или ./coldpunk-src) принадлежит другому пользователю, и git отказывался с ней работать («dubious ownership»): коммит не читался нигде, в том числе в админке при обновлении из git («?» вместо старого коммита). Теперь builder.py задаёт всем дочерним git safe.directory=* (GIT_CONFIG_COUNT) и GIT_TERMINAL_PROMPT=0; Dockerfile — git config --system safe.directory '*'; в рабочую копию пишется src/config/build_commit.h (короткий хеш, «-dirty» при правках на сервере).
 - Хранение: каждый файл сборок и стоковых дистрибутивов (>= 4 КБ, кроме .log/.json) хранится один раз в data/blobs/<sha256> и жёстко связан (hardlink) с папками сборок; blob только для чтения; без ссылок удаляется после каждой задачи, по сроку хранения и при очистке. После каждой задачи удаляются остатки установки toolchain: toolchain/downloads, idf-tools/dist, pip-cache (только когда всё установлено) и копия esp32s3-libs*.stock от PMS (~230 МБ, сервер всегда собирает с PMS). Это же делает группа temp в админке.
 - Тесты: tests/test_storage_minimal.py (3), всего 90 passed, 3 skipped. Копия new3-fix24-2026-12-21. Нужна пересборка Docker-образа (Dockerfile).
+
+### 2026-12-22 — 0.3.57 + сайт new3 fix25: плата Waveshare ESP32-S3-Touch-AMOLED-2.16, батареи всех плат
+- Новая плата `MW_BOARD_WAVESHARE_TOUCH_AMOLED_2_16` (boards/waveshare_touch_amoled_2_16.h): CO5300 480×480 QSPI (CS 12, SCK 38, D0–D3 4–7, RST 39), тач CST9220 0x5A (SDA 15, SCL 14, INT 11, RST 40), SD_MMC 1 бит (2/1/3, DAT3 41), PMU AXP2101. Звук выключен: микрофоны через ES7210, драйвера нет. Выводы из схемы и примеров Waveshare.
+- Батарея: src/hal/battery.{h,cpp} и battery_calc.c (чистый расчёт, тест tools/test/test_battery.c). В заголовке платы `BATTERY_DRIVER` = BATTERY_NONE / ADC / AXP2101, `BATTERY_I2C_SDA/SCL`, `BATTERY_PWR_HOLD_PIN`, `BATTERY_PWR_KEY_PIN`. AXP2101 читает только задача UI (mw_battery_poll), остальные берут последнее значение: шина I2C общая с тачем. Токи заряда и питание AXP2101 прошивка не меняет, только включает измерение и отключает вход TS, как в примерах Waveshare. Меньше 2,5 В = батареи нет.
+- Платы: ES3C28P TP4054, IO9 ×2 (было выключено); Touch-LCD-2 ETA6098, IO5 ×3 (было выключено); 2.8 V1 ETA6098, IO8 ×3, плюс удержание питания IO7 и кнопка PWR IO6 (3 с = выключить); 3.5 и 3.5B AXP2101, SDA 8 / SCL 7; круглая 1.28 ETA6098, IO1 — делитель исправлен с 2 на 3; LILYGO TP4065, IO4 ×2 (без изменений); 4" SW6106 — открытого описания регистра заряда нет, процент не показывается.
+- Яркость в настройках теперь работает и на AMOLED (регистр 0x51), в том числе LILYGO T-Display-S3 AMOLED.
+- configure.sh / configure.ps1 берут список плат из board_config.h сами. Конфигуратор сайта (fix25): новый пресет (сток + BLE), в блоке Battery выбор «Measured by» ADC / AXP2101, контакты PMU_SDA/SCL, PWR_HOLD, PWR_KEY, схема проводов, импорт и генерация заголовка. Тест tests/test_battery.py сверяет пресеты с заголовками прошивки (COLDPUNK_SRC_FOR_TESTS).
+- Чтобы новая плата собиралась на сайте: закоммитить прошивку 0.3.57, Admin → Update source from git, пересобрать сток и эмуляторы.
+- Сборка arduino-cli (ядро 3.3.11, LVGL 9.6.0, GFX 1.6.9) прошла без ошибок для 10 плат: AMOLED 2.16, Waveshare 2 / 2.8 / 3.5 / 3.5B / 4" / круглая 1.28, ES3C28P, LILYGO T-Display-S3 и T-Display-S3 AMOLED. Тесты сайта: 98 passed, 3 skipped. Хост-тест батареи: 46 проверок.
+- На железе не проверено: картинка и ориентация тача AMOLED 2.16, показания батареи на всех платах, выключение кнопкой PWR на 2.8. Копии: ColdPunk-pc/fw057/, new3-fix25-2026-12-22/.
+
+### 2026-12-22 — сайт new3 fix26: эмулятор без скачков, список плат, кнопка питания
+- Эмулятор: рамка устройства шириной ровно с экран, подсказки фиксированной высоты (подсказка под экраном 4 строки, клик = вся), подписи кнопок 2 строки, жесты в фиксированных слотах (меняются только надписи), строка feedback/hold-meter в одну строку, SCREEN GUIDE с фиксированной высотой и прокруткой, смена контекста меню/игра с задержкой 0.3 с. Проверено Playwright: экран и карточка не сдвигаются между меню и Minesweeper.
+- Выпадающий список плат в рамке вместо имени модели: все стандартные платы, несобранные серые «not built yet», для админа ссылка «build in Admin»; «Your build» для своей сборки.
+- Конфигуратор, блок Battery: «Power switch» = None / Latching PWR button (hold + key GPIO) / PMU key (AXP2101 PWRON). profiles.py board.power.power_key (старые профили: выводится из key_pin/AXP2101; pmu только с AXP2101; latch требует оба GPIO). emulator_hardware получает power_key только если не none (ключи кэша прочих плат не меняются; Waveshare 2.8 и AMOLED 2.16 получат новые id — пересобрать эмулятор).
+- Эмулятор: строка Power (PWR, USB power, Battery none/100..5%) + боковая клавиша PWR на рамке. latch = логика прошивки 0.3.57 (mw_batt_key_step раз в секунду, 3 опроса = тёмный экран, питание уходит при отпускании, с USB — перезагрузка; включение — удержание ≥0.3 с). pmu — только JS: вкл 1 с, выкл 6 с (ПРЕДПОЛОЖЕНИЕ, значения AXP2101 по умолчанию не проверены). Старые эмуляторы без новых функций — подсказка «rebuild».
+- build_emulator.py: -DEMU_PWR_KIND, компилирует src/hal/battery_calc.c если есть. Реальная WASM-сборка Waveshare 2.8 из прошивки 0.3.57 прошла, PWR проверен в браузере.
+- Тесты сайта: 102 passed, 4 skipped. Копия: /mnt/project-files/new3-fix26-2026-12-22/.

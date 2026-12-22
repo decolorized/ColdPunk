@@ -29,6 +29,8 @@
 // #define MW_BOARD_WAVESHARE_TOUCH_LCD_2_8          // 2.8" ST7789 + CST328 (V1)
 // #define MW_BOARD_WAVESHARE_TOUCH_LCD_3_5          // 3.5" ST7796 + FT6336 (не 3.5B)
 // #define MW_BOARD_WAVESHARE_TOUCH_LCD_4            // 4" квадрат 480x480 ST7701 + GT911
+// 0.3.57:
+// #define MW_BOARD_WAVESHARE_TOUCH_AMOLED_2_16      // 2.16" AMOLED 480x480 CO5300 + CST9220, AXP2101
 
 #if defined(MW_BOARD_ES3C28P)
 #  include "boards/es3c28p.h"
@@ -72,6 +74,8 @@
 #  include "boards/waveshare_touch_lcd_3_5.h"
 #elif defined(MW_BOARD_WAVESHARE_TOUCH_LCD_4)
 #  include "boards/waveshare_touch_lcd_4.h"
+#elif defined(MW_BOARD_WAVESHARE_TOUCH_AMOLED_2_16)
+#  include "boards/waveshare_touch_amoled_2_16.h"
 #else
 #  error "No board selected in MoneroColdWallet/board_config.h"
 #endif

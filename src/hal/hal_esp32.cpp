@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "display_drivers.h"
+#include "battery.h"
 #include "../crypto/random.h"
 
 #include <esp_system.h>
@@ -400,6 +401,10 @@ mw_err_t mw_hal_init(void)
     // eFuse HMAC key (TZ 8.1).  A plain nvs_flash_init() first would bind the
     // partition unencrypted.
 
+    // 0.3.57: a board that latches its own battery supply must do it before
+    // anything slow, while the PWR key is still held.
+    mw_battery_power_hold();
+
     // --- 3. Display -------------------------------------------------------
     e = mw_display_init();
     if (e != MW_OK) {
@@ -426,6 +431,8 @@ mw_err_t mw_hal_init(void)
         MW_LOGE("hal", "board has neither touch nor buttons.");
         return MW_ERR_NOT_SUPPORTED;
     }
+
+    mw_battery_init();                  // after the inputs: shares their I2C
 
     // --- 5. SD (optional: the slot is usually empty at boot) --------------
     if (s_caps.has_sd) {
@@ -460,36 +467,14 @@ void mw_hal_deinit(void)
 // ===========================================================================
 // Power
 // ===========================================================================
-int mw_battery_percent(void)
-{
-#if BATTERY_ADC_PIN >= 0
-    // Eight samples through the calibrated ADC path; the divider is on the
-    // board, so the header supplies its ratio.
-    // The SAR ADC is also the TRNG's noise source: switch the entropy source
-    // off for the reads and back on after them (random.h), under the RNG lock.
-    uint32_t acc = 0;
-    mw_random_adc_begin();
-    for (int i = 0; i < 8; ++i) acc += analogReadMilliVolts(BATTERY_ADC_PIN);
-    mw_random_adc_end();
-    uint32_t mv = (acc / 8u) * (uint32_t)BATTERY_DIV_NUM
-                             / (uint32_t)BATTERY_DIV_DEN;
-
-    // Linear voltage-to-percent. Crude for a Li-ion discharge curve, but this
-    // is a status-bar icon (TZ 4.2), not a fuel gauge, and it never lies in
-    // the direction that matters: a nearly empty cell reads nearly empty.
-    if (mv <= BATTERY_MV_EMPTY) return 0;
-    if (mv >= BATTERY_MV_FULL)  return 100;
-    return (int)(((mv - BATTERY_MV_EMPTY) * 100u)
-                 / (BATTERY_MV_FULL - BATTERY_MV_EMPTY));
-#else
-    return -1;                          // no fuel gauge on this board
-#endif
-}
+// mw_battery_percent() lives in battery.cpp (0.3.57).
 
 extern "C" bool mw_usb_link_host_open(void);     // usb_link_arduino.cpp
 
 bool mw_usb_connected(void)
 {
+    // 0.3.57: a PMU knows whether VBUS is there, computer or plain charger.
+    if (mw_battery_vbus_present()) return true;
 #if USB_VBUS_DET_PIN >= 0
     pinMode(USB_VBUS_DET_PIN, INPUT);
     return digitalRead(USB_VBUS_DET_PIN) == HIGH;   // VBUS through a divider

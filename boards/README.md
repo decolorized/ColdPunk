@@ -57,12 +57,12 @@ the three routes finds a header, the build stops with a pointer to this file.
 
 | Board header | Display | Touch | Other input | SD | Camera | Battery | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `es3c28p.h` | ILI9341 240×320 SPI | FT6336G (I²C) | — | yes, SDIO (SD_MMC) | no | no | TZ 2.2 reference board |
+| `es3c28p.h` | ILI9341 240×320 SPI | FT6336G (I²C) | — | yes, SDIO (SD_MMC) | no | GPIO9 (÷2) | TZ 2.2 reference board |
 | `esp32s3_st7789_240x320.h` | ST7789 240×320 SPI, CS on GPIO10 | **none** | 6 buttons | **no** | no | no | YD-ESP32-S3 + a wired 2.0″/2.4″ module, same pins as the 240×240 board (`MW_BOARD_ST7789_240x320`) |
-| `esp32s3_touch_lcd_2_240x320.h` | ST7789T3 240×320 SPI, landscape | CST816D (I²C) | — | yes, shared bus (CS IO41) | no | no | Waveshare ESP32-S3-Touch-LCD-2 (`MW_BOARD_TOUCH_LCD_2`) |
-| `esp32s3_touch_lcd_3_5b.h` | AXS15231B 320×480 **QSPI**, landscape, full-frame PSRAM canvas | AXS15231B built-in (I²C 0x3B) | — | yes, SD_MMC 1-bit (DAT3 on TCA9554) | no (connector present) | no (AXP2101, not read) | Waveshare ESP32-S3-Touch-LCD-3.5B (`MW_BOARD_TOUCH_LCD_3_5B`); LCD reset via TCA9554 expander; **untested** |
+| `esp32s3_touch_lcd_2_240x320.h` | ST7789T3 240×320 SPI, landscape | CST816D (I²C) | — | yes, shared bus (CS IO41) | no | GPIO5 (÷3) | Waveshare ESP32-S3-Touch-LCD-2 (`MW_BOARD_TOUCH_LCD_2`) |
+| `esp32s3_touch_lcd_3_5b.h` | AXS15231B 320×480 **QSPI**, landscape, full-frame PSRAM canvas | AXS15231B built-in (I²C 0x3B) | — | yes, SD_MMC 1-bit (DAT3 on TCA9554) | no (connector present) | AXP2101 (I²C 0x34) | Waveshare ESP32-S3-Touch-LCD-3.5B (`MW_BOARD_TOUCH_LCD_3_5B`); LCD reset via TCA9554 expander; **untested** |
 | `esp32s3_st7789_240x240.h` | ST7789 240×240 SPI, no CS | **none** | 6 buttons | **no** | no | no | YD-ESP32-S3 (DevKitC-1 clone) + a wired display module (`MW_BOARD_ST7789_240x240`), wiring in `tools/docs/boards/` |
-| `esp32s3_gc9a01_round.h` | GC9A01 240×240 round | CST816S (I²C) | — | **no** | no | GPIO1 | Waveshare ESP32-S3-Touch-LCD-1.28; USB only |
+| `esp32s3_gc9a01_round.h` | GC9A01 240×240 round | CST816S (I²C) | — | **no** | no | GPIO1 (÷3) | Waveshare ESP32-S3-Touch-LCD-1.28; USB only |
 | `esp32s3_ili9488_320x480.h` | ILI9488 320×480 SPI | XPT2046 (SPI, resistive) | — | yes, shared bus | no | GPIO4 | the only board that really needs calibration |
 | `esp32s3_st7701s_480x480.h` | ST7701S 480×480 RGB | GT911 (I²C) | — | **no** | no | no | Guition ESP32-S3-4848S040 class; pin-starved |
 | `esp32s3_ssd1306_buttons.h` | SSD1306 128×64 I²C mono | **none** | 6 buttons + EC11 encoder | yes, own bus | no | no | TZ 2.5 reference; minimum viable wallet |
@@ -71,9 +71,10 @@ the three routes finds a header, the build stops with a pointer to this file.
 | `lilygo_t_display_s3_touch.h` | same | CST816 (I²C 0x15) | 2 buttons | **no** | no | GPIO4 | T-Display-S3 Touch (`MW_BOARD_LILYGO_T_DISPLAY_S3_TOUCH`); **untested** |
 | `lilygo_t_display_s3_amoled.h` | RM67162 AMOLED 240×536 **QSPI**, full-frame PSRAM canvas | **none** | 2 buttons (IO0, IO21) | **no** | no | GPIO4 | T-Display-S3 AMOLED 1.91″ (`MW_BOARD_LILYGO_T_DISPLAY_S3_AMOLED`); panel power IO38; **untested** |
 | `lilygo_t_display_s3_amoled_touch.h` | same | CST816T (I²C 0x15) | — (IO21 = touch INT) | **no** | no | GPIO4 | T-Display-S3 AMOLED 1.91″ Touch (`MW_BOARD_LILYGO_T_DISPLAY_S3_AMOLED_TOUCH`); **untested** |
-| `waveshare_touch_lcd_2_8.h` | ST7789 240×320 SPI, landscape | **CST328** (I²C 0x1A) | — | yes, SD_MMC 1-bit (DAT3 IO21 held high) | no | no | Waveshare ESP32-S3-Touch-LCD-2.8 V1 (`MW_BOARD_WAVESHARE_TOUCH_LCD_2_8`); V2 (CST3530) not supported; **untested** |
-| `waveshare_touch_lcd_3_5.h` | **ST7796** 320×480 SPI, landscape; CS/RST on TCA9554 | FT6336 (I²C) | — | yes, SD_MMC 1-bit (DAT3 on TCA9554) | no | no (AXP2101) | Waveshare ESP32-S3-Touch-LCD-3.5, not the 3.5B (`MW_BOARD_WAVESHARE_TOUCH_LCD_3_5`); **untested** |
-| `waveshare_touch_lcd_4.h` | ST7701 480×480 RGB, Waveshare register set (`src/hal/panel_init_ops.h`) | GT911 (I²C) | — | yes, SD_MMC 1-bit (CLK/CMD = panel init SPI) | no | no | Waveshare ESP32-S3-Touch-LCD-4, TCA9554 revision (`MW_BOARD_WAVESHARE_TOUCH_LCD_4`); backlight/resets on the expander; **untested** |
+| `waveshare_touch_lcd_2_8.h` | ST7789 240×320 SPI, landscape | **CST328** (I²C 0x1A) | — | yes, SD_MMC 1-bit (DAT3 IO21 held high) | no | GPIO8 (÷3), supply latch IO7, PWR key IO6 | Waveshare ESP32-S3-Touch-LCD-2.8 V1 (`MW_BOARD_WAVESHARE_TOUCH_LCD_2_8`); V2 (CST3530) not supported; **untested** |
+| `waveshare_touch_lcd_3_5.h` | **ST7796** 320×480 SPI, landscape; CS/RST on TCA9554 | FT6336 (I²C) | — | yes, SD_MMC 1-bit (DAT3 on TCA9554) | no | AXP2101 (I²C 0x34) | Waveshare ESP32-S3-Touch-LCD-3.5, not the 3.5B (`MW_BOARD_WAVESHARE_TOUCH_LCD_3_5`); **untested** |
+| `waveshare_touch_lcd_4.h` | ST7701 480×480 RGB, Waveshare register set (`src/hal/panel_init_ops.h`) | GT911 (I²C) | — | yes, SD_MMC 1-bit (CLK/CMD = panel init SPI) | no | no (SW6106 charger, level not readable) | Waveshare ESP32-S3-Touch-LCD-4, TCA9554 revision (`MW_BOARD_WAVESHARE_TOUCH_LCD_4`); backlight/resets on the expander; **untested** |
+| `waveshare_touch_amoled_2_16.h` | **CO5300** AMOLED 480×480 **QSPI**, full-frame PSRAM canvas | **CST9220** (I²C 0x5A) | — | yes, SD_MMC 1-bit (DAT3 IO41 held high) | no | AXP2101 (I²C 0x34) | Waveshare ESP32-S3-Touch-AMOLED-2.16 (`MW_BOARD_WAVESHARE_TOUCH_AMOLED_2_16`); 0.3.57, audio not used, **untested** |
 
 Every board: ESP32-S3, 8 MB PSRAM, HMAC/eFuse, USB OTG. All seven exercise a
 different corner of the HAL, which is the point — between them they cover both
@@ -149,8 +150,8 @@ actually addresses. The boot log shows the result:
 `panel 240x320 rot 1 -> logical 320x240`.
 
 `DISPLAY_DRIVER` is one of `DISPLAY_ILI9341 / ST7789 / ST7701S / GC9A01 /
-ILI9488 / SSD1306 / SH1106`; `TOUCH_DRIVER` is one of `TOUCH_NONE / FT6336G /
-FT6236 / CST816S / GT911 / XPT2046` (`CST816D` / `CST816T` are aliases of
+ILI9488 / SSD1306 / SH1106 / CO5300 …`; `TOUCH_DRIVER` is one of `TOUCH_NONE / FT6336G /
+FT6236 / CST816S / GT911 / XPT2046 / CST9220 …` (`CST816D` / `CST816T` are aliases of
 `CST816S`; all from `src/hal/hal.h`). An
 unrecognised value is a compile error, not a runtime surprise.
 
@@ -164,7 +165,7 @@ header never has to be touched when a new knob is added.
 | `DISPLAY_ROTATION` | 0 | 0–3, passed to the GFX driver; odd = landscape on a portrait panel |
 | `DISPLAY_IPS` | 1 | inverted panel |
 | `DISPLAY_SPI_HZ` | 40 MHz | panel clock |
-| `TFT_BL` | −1 | −1 makes `mw_display_backlight()` a no-op |
+| `TFT_BL` | −1 | −1 makes `mw_display_backlight()` a no-op, except on AMOLED panels (RM67162, CO5300): there it sets the panel brightness (register 0x51) |
 | `TFT_BL_ACTIVE_HIGH` | 1 | 0 inverts the LEDC duty |
 | `ST7789_COL_OFFSET` / `_ROW_OFFSET` | 0 | RAM offset of 240×240 panels |
 | `TOUCH_CS`, `TOUCH_SPI_HZ` | −1, 2 MHz | XPT2046 only |
@@ -173,7 +174,11 @@ header never has to be touched when a new knob is added.
 | `BUTTON_ACTIVE_LOW` | 1 | 0 = pull-down wiring |
 | `ENCODER_COUNTS_PER_DETENT` | 4 | 1 for a non-detented wheel |
 | `SD_DETECT` | −1 | card-detect switch, active low |
-| `BATTERY_ADC_PIN` | −1 | −1 ⇒ `mw_battery_percent()` returns −1 |
+| `BATTERY_DRIVER` | `BATTERY_ADC` if `BATTERY_ADC_PIN` ≥ 0, else `BATTERY_NONE` | how the level is measured: `BATTERY_NONE / ADC / AXP2101` |
+| `BATTERY_ADC_PIN` | −1 | divider output, ADC1 only (GPIO1–10); no driver ⇒ `mw_battery_percent()` returns −1 |
+| `BATTERY_I2C_SDA` / `_SCL` | `TOUCH_SDA` / `TOUCH_SCL` | AXP2101 bus (address 0x34); normally the touch bus |
+| `BATTERY_PWR_HOLD_PIN` | −1 | output driven high first thing at boot, for boards that latch their own battery supply |
+| `BATTERY_PWR_KEY_PIN` | −1 | power key, active low; held about 3 s = switch off |
 | `BATTERY_DIV_NUM` / `_DEN` | 2 / 1 | divider ratio |
 | `BATTERY_MV_EMPTY` / `_FULL` | 3300 / 4180 | Li-ion endpoints |
 | `USB_VBUS_DET_PIN` | −1 | falls back to USB CDC DTR |
@@ -184,7 +189,8 @@ header never has to be touched when a new knob is added.
 | `CAM_LEDC_CHANNEL` / `_TIMER` | `LEDC_CHANNEL_1` / `LEDC_TIMER_1` | must not collide with the backlight |
 | `CAM_VFLIP` / `CAM_HMIRROR` | 0 / 0 | sensor orientation |
 | `LCD_R0…B4`, `LCD_DE/VSYNC/HSYNC/PCLK`, `LCD_SPI_*`, porches, `LCD_ST7701_INIT_OPS` | — / typical 480×480 | ST7701S RGB panels |
-| `TFT_D0…TFT_D3` | — (required) | QSPI data lines (`DISPLAY_AXS15231B`) |
+| `TFT_D0…TFT_D3` | — (required) | QSPI data lines (`DISPLAY_AXS15231B`, `RM67162`, `CO5300`) |
+| `CO5300_MADCTL_VALUE` | 0x00 | how the CO5300 glass sits in the case (written after init) |
 | `LCD_AXS15231B_INIT_OPS` | `axs15231b_320480_type1_init_operations` | Arduino_GFX register set for the AXS15231B glass |
 | `MW_SD_SDMMC` / `MW_SD_SDMMC_1BIT` | 0 / 0 | SD over SDIO; 1-bit = only `SD_CLK`/`SD_CMD`/`SD_D0` wired |
 | `HAS_IO_EXPANDER` | 0 | TCA9554/PCA9554 on I²C (`src/hal/io_expander.cpp`) |
@@ -206,10 +212,10 @@ BAD.update({p:'octal PSRAM' for p in range(33,38)})
 NOTE = {45:'strapping VDD_SPI', 46:'strapping boot-log'}
 SHARED = [{'TFT_MOSI','SD_MOSI'}, {'TFT_MISO','SD_MISO'}, {'TFT_SCK','SD_SCK'}]
 SKIP = re.compile(r'(_HZ|_ADDR|_ACTIVE_HIGH|_ACTIVE_LOW|_POLARITY|_PORCH|'
-                  r'_PULSE_WIDTH|_SWAP_XY|_DRIVER|_PER_DETENT|_ACTIVE_NEG|'
+                  r'_PULSE_WIDTH|_SWAP_XY|_MIRROR_[XY]|_DRIVER|_PER_DETENT|_ACTIVE_NEG|'
                   r'_PREFER_SPEED|_INIT_OPS|_INIT_OPS_LEN)$')
 PIN  = re.compile(r'(TFT_|TOUCH_|SD_|CAM_PIN_|BUTTON_|LCD_|OLED_I2C_S|'
-                  r'BATTERY_ADC_PIN|USB_VBUS_DET_PIN)')
+                  r'BATTERY_ADC_PIN|BATTERY_PWR_|USB_VBUS_DET_PIN)')
 used, bad = collections.defaultdict(list), 0
 for line in open(sys.argv[1]):
     m = re.match(r'\s*#define\s+([A-Z0-9_]+)\s+(-?\d+)\s*(?://.*)?$', line)

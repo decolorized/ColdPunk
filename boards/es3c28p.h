@@ -87,9 +87,10 @@
 #define HAS_USB_OTG      1
 
 // ===== Battery =====
-// На модуле есть TP4054 и делитель R14/R15 (200K/200K).
-// Пин ADC не выведен в документации — оставляем -1.
-#define BATTERY_ADC_PIN  -1
+// TP4054 charger (reports nothing); 200K/200K divider on IO9 (BAT_ADC in the
+// lcdwiki pin table).  0.3.57: was -1.
+#define BATTERY_DRIVER   BATTERY_ADC
+#define BATTERY_ADC_PIN  9
 #define BATTERY_DIV_NUM   2
 #define BATTERY_DIV_DEN   1
 #define BATTERY_MV_EMPTY  3300

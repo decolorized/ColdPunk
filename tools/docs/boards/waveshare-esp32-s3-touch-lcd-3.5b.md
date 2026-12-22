@@ -15,7 +15,7 @@ wiki: <https://docs.waveshare.com/ESP32-S3-Touch-LCD-3.5B>.
 | Display | 3.5" IPS 320×480, AXS15231B over **QSPI**; the firmware uses landscape 480×320 (`DISPLAY_ROTATION 1`) |
 | Touch | built into the AXS15231B, I²C address 0x3B |
 | IO expander | TCA9554 on I²C: panel reset, SD DAT3/CS, camera PWDN, amplifier enable |
-| Power | AXP2101 PMU (battery charger, rails, PWR button); not read by the firmware |
+| Power | AXP2101 PMU (battery charger, rails, PWR button); battery level and USB power are read by the firmware since 0.3.57 |
 | microSD | TF slot; used as SD_MMC in 1-bit mode |
 | USB | Type-C, the ESP32-S3 native USB |
 | Buttons | BOOT (IO0), RESET, PWR (AXP2101); no input buttons — everything is on the touch screen |

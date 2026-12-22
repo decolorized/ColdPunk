@@ -123,6 +123,10 @@
 #define HAS_USB_OTG      1
 
 // ===== Батарея =====
+// Зарядка SW6106 (I2C 0x3C).  Регистр заряда в открытом описании чипа не
+// опубликован, отдельного ADC-пина на ревизии с TCA9554 нет - процент не
+// показываем.
+#define BATTERY_DRIVER   BATTERY_NONE
 #define BATTERY_ADC_PIN  -1
 #define BATTERY_DIV_NUM  2
 #define BATTERY_DIV_DEN  1

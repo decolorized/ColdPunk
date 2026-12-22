@@ -113,8 +113,10 @@
 #define HAS_USB_OTG      1
 
 // ===== Батарея =====
-// Заряд и измерение - через AXP2101 по I2C, отдельного ADC-пина нет.
-// Поддержка AXP2101 пока не добавлена.
+// AXP2101 (I2C 0x34, шина тача): заряд, процент и наличие USB-питания.  0.3.57.
+#define BATTERY_DRIVER   BATTERY_AXP2101
+#define BATTERY_I2C_SDA  8
+#define BATTERY_I2C_SCL  7
 #define BATTERY_ADC_PIN  -1
 #define BATTERY_DIV_NUM   2
 #define BATTERY_DIV_DEN   1

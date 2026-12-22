@@ -83,6 +83,8 @@ static const char* driver_name(void)
     return "AXS15231B";
 #elif TOUCH_DRIVER == TOUCH_CST328
     return "CST328";
+#elif TOUCH_DRIVER == TOUCH_CST9220
+    return "CST9220";
 #else
     return "XPT2046";
 #endif
@@ -158,7 +160,8 @@ static void to_screen(int32_t u, int32_t v, uint16_t* x, uint16_t* y)
 enum { RAW_NONE = 0, RAW_CONTACT = 1, RAW_LIFT = 2 };
 #if TOUCH_DRIVER != TOUCH_XPT2046
 
-#if (TOUCH_DRIVER != TOUCH_GT911) && (TOUCH_DRIVER != TOUCH_CST328)
+#if (TOUCH_DRIVER != TOUCH_GT911) && (TOUCH_DRIVER != TOUCH_CST328) && \
+    (TOUCH_DRIVER != TOUCH_CST9220)
 static bool i2c_rd(uint8_t addr, uint8_t reg, uint8_t* buf, size_t len)
 {
     Wire.beginTransmission(addr);
@@ -202,6 +205,31 @@ static bool gt911_wr8(uint16_t reg, uint8_t val)
     return Wire.endTransmission() == 0;
 }
 #endif  // GT911
+
+#if TOUCH_DRIVER == TOUCH_CST9220
+// 0.3.57: Hynitron CST9220 (Waveshare ESP32-S3-Touch-AMOLED-2.16), I2C 0x5A,
+// 16-bit register addresses.  Protocol as in SensorLib's TouchDrvCST92xx:
+// 0xD000 = report: [0] id/event of point 0 (low nibble 6 = contact),
+// [1] X 11:4, [2] Y 11:4, [3] X 3:0 | Y 3:0, [4] pressure, [5] bits 6:0 =
+// number of points, [6] = 0xAB (report valid).  D0 00 AB written back after
+// every read releases the next report.
+#define CST9220_ADDR 0x5A
+static bool cst9220_report(uint8_t* buf, size_t len)
+{
+    Wire.beginTransmission(CST9220_ADDR);
+    Wire.write((uint8_t)0xD0);
+    Wire.write((uint8_t)0x00);
+    if (Wire.endTransmission() != 0) return false;
+    if ((size_t)Wire.requestFrom((int)CST9220_ADDR, (int)len) != len) return false;
+    for (size_t i = 0; i < len; ++i) buf[i] = (uint8_t)Wire.read();
+    Wire.beginTransmission(CST9220_ADDR);
+    Wire.write((uint8_t)0xD0);
+    Wire.write((uint8_t)0x00);
+    Wire.write((uint8_t)0xAB);
+    (void)Wire.endTransmission();
+    return true;
+}
+#endif  // CST9220
 
 #if TOUCH_DRIVER == TOUCH_CST328
 // 0.3.54: Hynitron CST328 (Waveshare ESP32-S3-Touch-LCD-2.8 V1), I2C 0x1A,
@@ -323,6 +351,33 @@ static int raw_read(int32_t* u, int32_t* v)
     *v = (int32_t)(((uint16_t)p[2] << 4) | (p[3] & 0x0F));
     if (*u >= TOUCH_NATIVE_W || *v >= TOUCH_NATIVE_H) return RAW_NONE;
     return RAW_CONTACT;
+#elif TOUCH_DRIVER == TOUCH_CST9220
+    uint8_t b[10];
+    if (!cst9220_report(b, sizeof(b))) return RAW_NONE;
+    // The chip is polled, not read on its interrupt: between two reports it
+    // shows the 0xAB written back above.  That is "nothing new", not a
+    // release, so a contact is held for a few report periods.
+    static int32_t  s_hu = 0, s_hv = 0;
+    static uint32_t s_hold_ms = 0;
+    static bool     s_held = false;
+    if (b[6] != 0xAB || b[0] == 0xAB) {
+        if (!s_held || (uint32_t)(millis() - s_hold_ms) > 60u) {
+            s_held = false;
+            return RAW_NONE;
+        }
+        *u = s_hu; *v = s_hv;
+        return RAW_CONTACT;
+    }
+    s_held = false;
+    const uint8_t n = (uint8_t)(b[5] & 0x7F);
+    if (n == 0 || n > 5 || (b[0] & 0x0F) != 0x06) return RAW_NONE;
+    *u = (int32_t)(((uint16_t)b[1] << 4) | (b[3] >> 4));
+    *v = (int32_t)(((uint16_t)b[2] << 4) | (b[3] & 0x0F));
+    if (*u >= TOUCH_NATIVE_W || *v >= TOUCH_NATIVE_H) return RAW_NONE;
+    s_hu = *u; s_hv = *v;
+    s_hold_ms = millis();
+    s_held = true;
+    return RAW_CONTACT;
 #else
 #error "TOUCH_DRIVER is not one of the TZ 2.4 controllers"
 #endif
@@ -380,6 +435,8 @@ static mw_err_t bus_init(void)
     const uint8_t addr = AXS_TOUCH_ADDR;
 #elif TOUCH_DRIVER == TOUCH_CST328
     const uint8_t addr = CST328_ADDR;
+#elif TOUCH_DRIVER == TOUCH_CST9220
+    const uint8_t addr = CST9220_ADDR;
 #else
     const uint8_t addr = 0x38;
 #endif

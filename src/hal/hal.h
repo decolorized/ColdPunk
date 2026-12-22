@@ -28,6 +28,7 @@ extern "C" {
 #define DISPLAY_ST7796    10  // SPI 320x480 (Waveshare ESP32-S3-Touch-LCD-3.5)
 #define DISPLAY_RM67162   11  // AMOLED over QSPI (LILYGO T-Display-S3 AMOLED)
 #define DISPLAY_ST7789_P8 12  // ST7789 on an 8-bit i80 bus (LILYGO T-Display-S3)
+#define DISPLAY_CO5300    13  // 0.3.57: AMOLED over QSPI (Waveshare ESP32-S3-Touch-AMOLED-2.16)
 
 // ---------------- touch ----------------------------------------------------
 #define TOUCH_NONE    0
@@ -38,6 +39,7 @@ extern "C" {
 #define TOUCH_XPT2046 5
 #define TOUCH_AXS15231B 6     // touch half of the AXS15231B, I2C 0x3B
 #define TOUCH_CST328  7       // 0.3.54: I2C 0x1A, 16-bit registers (Waveshare 2.8)
+#define TOUCH_CST9220 8       // 0.3.57: I2C 0x5A, CST92xx family (Waveshare AMOLED 2.16)
 // CST816D / CST816T use the CST816S register map (0x15, regs 0x01..0x06).
 #define TOUCH_CST816D TOUCH_CST816S
 #define TOUCH_CST816T TOUCH_CST816S
@@ -182,7 +184,11 @@ mw_err_t mw_camera_capture(mw_camera_frame_t* out);
 mw_err_t mw_camera_preview(uint16_t* out, uint16_t w, uint16_t h);
 
 // ---------------- power ----------------------------------------------------
-int  mw_battery_percent(void);   // -1 when the board has no fuel gauge
+// 0.3.57: how the board measures its battery (BATTERY_DRIVER in boards/*.h).
+#define BATTERY_NONE    0
+#define BATTERY_ADC     1        // resistor divider on BATTERY_ADC_PIN
+#define BATTERY_AXP2101 2        // X-Powers AXP2101 PMU on I2C (0x34)
+int  mw_battery_percent(void);   // -1: no gauge, or no battery fitted
 bool mw_usb_connected(void);
 
 // ---------------- misc -----------------------------------------------------

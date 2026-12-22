@@ -155,6 +155,31 @@ static Arduino_GFX*    s_panel_gfx = nullptr;
 static Arduino_Canvas* s_canvas    = nullptr;
 #endif
 
+#if MW_DISPLAY_AMOLED
+// 0.3.57: brightness goes over the same QSPI bus as the frames, and
+// mw_display_backlight() is also called outside the UI task (reboot), so a
+// frame and a brightness write must not interleave.
+static SemaphoreHandle_t s_qspi_mtx = nullptr;
+static bool qspi_lock(void)
+{
+    return s_qspi_mtx && xSemaphoreTake(s_qspi_mtx, pdMS_TO_TICKS(300)) == pdTRUE;
+}
+static void qspi_unlock(void) { xSemaphoreGive(s_qspi_mtx); }
+#endif
+
+#if MW_DISPLAY_CANVAS
+static void canvas_push(void)
+{
+#if MW_DISPLAY_AMOLED
+    const bool locked = qspi_lock();
+    s_canvas->flush();
+    if (locked) qspi_unlock();
+#else
+    s_canvas->flush();
+#endif
+}
+#endif
+
 Arduino_GFX* mw_display_gfx(void) { return s_gfx; }
 
 static void read_logical_size(void);
@@ -209,6 +234,10 @@ static bool mw_gfx_build(void)
                   "RM67162: Arduino_GFX drives it as a 240x536 panel");
     s_panel_gfx = new Arduino_RM67162(s_bus, TFT_RST, 0 /* rotation */,
                                       DISPLAY_IPS ? true : false);
+#elif DISPLAY_DRIVER == DISPLAY_CO5300
+    // 0.3.57: Waveshare ESP32-S3-Touch-AMOLED-2.16 (480x480).
+    s_panel_gfx = new Arduino_CO5300(s_bus, TFT_RST, 0 /* rotation */,
+                                     DISPLAY_WIDTH, DISPLAY_HEIGHT, 0, 0, 0, 0);
 #else
     s_panel_gfx = new Arduino_AXS15231B(s_bus, TFT_RST, 0 /* rotation */,
                                         DISPLAY_IPS ? true : false,
@@ -326,6 +355,16 @@ mw_err_t mw_display_init(void)
 
     if (!mw_gfx_build()) return MW_ERR_MEMORY;
     if (!s_gfx->begin((int32_t)DISPLAY_SPI_HZ)) return MW_ERR_IO;
+#if MW_DISPLAY_AMOLED
+    if (!s_qspi_mtx) s_qspi_mtx = xSemaphoreCreateMutex();
+#endif
+#if DISPLAY_DRIVER == DISPLAY_CO5300
+    // The driver's begin() resets MADCTL to 0; the frame rotation is done by
+    // the canvas, so this value only describes how the glass is mounted.
+    s_bus->beginWrite();
+    s_bus->writeC8D8(0x36, CO5300_MADCTL_VALUE);
+    s_bus->endWrite();
+#endif
     // begin() of some drivers resets the rotation to the constructor's;
     // set it once more so a rotation chosen before init holds.
     s_gfx->setRotation(eff_rotation());
@@ -333,7 +372,7 @@ mw_err_t mw_display_init(void)
 
     s_gfx->fillScreen(0x0000);          // dark theme (TZ 4.1) from frame one
 #if MW_DISPLAY_CANVAS
-    s_canvas->flush();
+    canvas_push();
 #endif
     return MW_OK;
 }
@@ -378,7 +417,7 @@ mw_err_t mw_display_set_rotation(uint8_t quarter_turns)
     // Whatever was drawn in the old orientation is garbage now.
     s_gfx->fillScreen(0x0000);
 #if MW_DISPLAY_CANVAS
-    s_canvas->flush();
+    canvas_push();
 #endif
     return MW_OK;
 }
@@ -400,7 +439,7 @@ void mw_display_fill(uint16_t rgb565)
 #if MW_DISPLAY_CANVAS
     // Overwrites the whole PSRAM frame too, so whatever was on screen (a
     // seed, a QR) does not linger in the canvas after a black fill.
-    s_canvas->flush();
+    canvas_push();
 #endif
 }
 
@@ -408,7 +447,7 @@ void mw_display_flush(void)
 {
 #if MW_DISPLAY_CANVAS
     // Push the composed frame.  lvgl_port.cpp calls this once per LVGL frame.
-    if (s_canvas) s_canvas->flush();
+    if (s_canvas) canvas_push();
 #elif MW_DISPLAY_RGB_PANEL
     // Arduino_RGB_Display was built with auto_flush = true, so the bounce
     // buffer is already pushed; flush() is kept for the manual-flush variant.
@@ -658,6 +697,15 @@ void mw_display_backlight(uint8_t percent)
     s_contrast = (uint8_t)((percent * 255u) / 100u);
     oled_cmd2(0x81, s_contrast);
 #else
+#if MW_DISPLAY_AMOLED
+    // 0x51 = Write Display Brightness on both controllers; 0 is black.
+    if (!s_bus || !s_gfx || !qspi_lock()) return;
+    s_bus->beginWrite();
+    s_bus->writeC8D8(0x51, (uint8_t)((percent * 255u) / 100u));
+    s_bus->endWrite();
+    qspi_unlock();
+    return;
+#endif
     if (TFT_BL < 0) return;             // hard-wired backlight
     bl_setup();
     uint32_t duty = ((uint32_t)percent * MW_BL_LEDC_MAX) / 100u;

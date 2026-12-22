@@ -73,9 +73,15 @@
 #define HAS_USB_OTG      1
 
 // ===== Батарея =====
-// Пин измерения не подтверждён - выключено.
-#define BATTERY_ADC_PIN  -1
-#define BATTERY_DIV_NUM  2
+// Зарядка ETA6098 (данных не отдаёт), делитель 200K/100K на IO8.  IO7
+// (BAT_Control) держит питание от батареи: прошивка поднимает его при старте,
+// иначе плата гаснет, когда отпускают PWR.  IO6 (Key_BAT) - сама кнопка PWR:
+// удержание около 3 с выключает.  0.3.57.
+#define BATTERY_DRIVER   BATTERY_ADC
+#define BATTERY_ADC_PIN  8
+#define BATTERY_PWR_HOLD_PIN 7
+#define BATTERY_PWR_KEY_PIN  6
+#define BATTERY_DIV_NUM  3
 #define BATTERY_DIV_DEN  1
 #define BATTERY_MV_EMPTY 3300
 #define BATTERY_MV_FULL  4180

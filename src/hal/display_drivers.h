@@ -396,7 +396,36 @@
 #define HAS_USB_OTG 0
 #endif
 #ifndef BATTERY_ADC_PIN
-#define BATTERY_ADC_PIN -1             // -1 -> mw_battery_percent() == -1
+#define BATTERY_ADC_PIN -1
+#endif
+// 0.3.57: board headers without BATTERY_DRIVER keep their old meaning.
+#ifndef BATTERY_DRIVER
+#  if BATTERY_ADC_PIN >= 0
+#    define BATTERY_DRIVER BATTERY_ADC
+#  else
+#    define BATTERY_DRIVER BATTERY_NONE   // mw_battery_percent() == -1
+#  endif
+#endif
+#if (BATTERY_DRIVER == BATTERY_ADC) && (BATTERY_ADC_PIN < 0)
+#  error "BATTERY_DRIVER BATTERY_ADC needs BATTERY_ADC_PIN"
+#endif
+// I2C pins of the PMU.  Every supported board has it on the touch bus.
+#if BATTERY_DRIVER == BATTERY_AXP2101
+#  ifndef BATTERY_I2C_SDA
+#    define BATTERY_I2C_SDA TOUCH_SDA
+#  endif
+#  ifndef BATTERY_I2C_SCL
+#    define BATTERY_I2C_SCL TOUCH_SCL
+#  endif
+#endif
+// Boards that latch their own battery supply (Waveshare 2.8): this GPIO is
+// driven high at boot, or the board dies when the PWR key is released.  A long
+// press of BATTERY_PWR_KEY_PIN (active low) releases it again.  -1 = none.
+#ifndef BATTERY_PWR_HOLD_PIN
+#define BATTERY_PWR_HOLD_PIN -1
+#endif
+#ifndef BATTERY_PWR_KEY_PIN
+#define BATTERY_PWR_KEY_PIN -1
 #endif
 #ifndef BATTERY_DIV_NUM
 #define BATTERY_DIV_NUM 2              // Vbat = Vadc * NUM / DEN
@@ -439,7 +468,10 @@
 // 0.3.54: the RM67162 AMOLED (LILYGO T-Display-S3 AMOLED) is QSPI too.  It
 // does take partial windows, but its column start must be even and the
 // canvas keeps one code path for both panels (240x536x2 = 257 KB of PSRAM).
-#if (DISPLAY_DRIVER == DISPLAY_AXS15231B) || (DISPLAY_DRIVER == DISPLAY_RM67162)
+//
+// 0.3.57: so is the CO5300 AMOLED (Waveshare AMOLED 2.16, 480x480, 450 KB).
+#if (DISPLAY_DRIVER == DISPLAY_AXS15231B) || (DISPLAY_DRIVER == DISPLAY_RM67162) || \
+    (DISPLAY_DRIVER == DISPLAY_CO5300)
 #define MW_DISPLAY_QSPI   1
 #define MW_DISPLAY_CANVAS 1
 #else
@@ -460,6 +492,18 @@
 #else
 #define MW_DISPLAY_PAR8 0
 #endif
+// 0.3.57: AMOLED panels have no backlight pin; mw_display_backlight() writes
+// their brightness register (0x51) instead.
+#if (DISPLAY_DRIVER == DISPLAY_RM67162) || (DISPLAY_DRIVER == DISPLAY_CO5300)
+#define MW_DISPLAY_AMOLED 1
+#else
+#define MW_DISPLAY_AMOLED 0
+#endif
+// CO5300: MADCTL written after begin(), i.e. how the glass is mounted.
+#ifndef CO5300_MADCTL_VALUE
+#define CO5300_MADCTL_VALUE 0x00
+#endif
+
 #if MW_DISPLAY_QSPI
 // QSPI data lines; TFT_CS / TFT_SCK / TFT_RST / TFT_BL are the usual names.
 #  ifndef TFT_D0

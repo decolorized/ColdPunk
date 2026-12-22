@@ -86,9 +86,11 @@
 #define BUTTON_ENCODER_B -1
 
 // ===== Power =====
-// On-board Li-ion charger; the cell is divided 2:1 into ADC1_CH0 (GPIO1).
+// On-board ETA6098 charger; 200K/100K divider (x3) into ADC1_CH0 (GPIO1).
+// 0.3.57: the ratio was 2:1, so a full cell read as empty.
+#define BATTERY_DRIVER   BATTERY_ADC
 #define BATTERY_ADC_PIN  1
-#define BATTERY_DIV_NUM  2
+#define BATTERY_DIV_NUM  3
 #define BATTERY_DIV_DEN  1
 #define BATTERY_MV_EMPTY 3300
 #define BATTERY_MV_FULL  4180
