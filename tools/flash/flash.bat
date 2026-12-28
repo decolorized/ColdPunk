@@ -78,11 +78,25 @@ rem The chip, the board, its partition table and what it runs against this
 rem folder (layout.ps1).
 set "PSPORT="
 if not "%PORT%"=="" set "PSPORT=-Port %PORT%"
-powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action probe -Esptool "%ESPTOOL%" %PSPORT% -Before %BEFORE% -Baud %BAUD% -App coldpunk.bin
+set "EMPTY_FLAG=%TEMP%\coldpunk-empty-%RANDOM%.txt"
+if exist "%EMPTY_FLAG%" del "%EMPTY_FLAG%"
+powershell -NoProfile -ExecutionPolicy Bypass -File layout.ps1 -Action probe -Esptool "%ESPTOOL%" %PSPORT% -Before %BEFORE% -Baud %BAUD% -App coldpunk.bin -EmptyFlag "%EMPTY_FLAG%"
 if errorlevel 1 goto :fail
+rem 0.3.58: the Chrome extension, when this firmware does not hold it itself:
+rem only on a board without wallets, into the second firmware slot of layout 16
+rem (what was there is lost). The device takes it into its storage after the
+rem first login.
+set "EXT_ARGS="
+if not exist chrome-extension.zip goto :ext_done
+if not exist "%EMPTY_FLAG%" goto :ext_done
+findstr /x /c:"LAYOUT=16" layout.txt >nul 2>nul || goto :ext_done
+set "EXT_ARGS=0xc00000 chrome-extension.zip"
+echo The storage is empty: the Chrome extension is written too.
+:ext_done
+if exist "%EMPTY_FLAG%" del "%EMPTY_FLAG%"
 set "BEFORE=no-reset"
 
-"%ESPTOOL%" --chip esp32s3 %PORT_ARGS% --baud %BAUD% --before %BEFORE% --after hard-reset write-flash -z --flash-mode keep --flash-freq keep --flash-size keep 0x0 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 coldpunk.bin
+"%ESPTOOL%" --chip esp32s3 %PORT_ARGS% --baud %BAUD% --before %BEFORE% --after hard-reset write-flash -z --flash-mode keep --flash-freq keep --flash-size keep 0x0 bootloader.bin 0x8000 partitions.bin 0xe000 boot_app0.bin 0x10000 coldpunk.bin %EXT_ARGS%
 if errorlevel 1 goto :fail
 
 echo.

@@ -6,6 +6,9 @@ Files
   partitions.bin   0x8000    partition table (partitions.csv)
   boot_app0.bin    0xe000    selects the app partition
   coldpunk.bin     0x10000   the wallet firmware
+  chrome-extension.zip (only with a firmware that does not hold the Chrome
+                   extension itself, layout 16): written to 0xc00000, the
+                   second firmware slot, when the board has no wallets
   SHA256SUMS.txt   checksums of the images and layout files (checked before flashing)
   layout.txt       the flash layout of this folder (16, 8ab, 8, 4ab or 4)
   layouts.txt      the five layouts; layout.sh / layout.ps1 check the board
@@ -26,7 +29,7 @@ Flashing
   release RESET, release BOOT, and run the script again.
 
 The wallets are kept
-  Only the four images above are written. The NVS partition (wallets,
+  Only the images above are written. The NVS partition (wallets,
   settings, password record) and the storage partition are not touched,
   exactly as with an upload from the Arduino IDE. Do not flash a "merged"
   16 MB image or run "erase-flash": that wipes the wallets.

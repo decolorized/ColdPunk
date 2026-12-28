@@ -1,0 +1,62 @@
+/* Colours of the device firmware (src/ui/theme.cpp). */
+:root { color-scheme: dark; --bg: #0a0a0c; --card: #1a1a20; --field: #2a2a32; --line: #40404a; --text: #fff; --dim: #b4b4c0; --accent: #ff7a1a; --bad: #ff7d73; --ok: #3dd17e; --warn: #ffc043; }
+* { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid #24242b; }
+.grow { flex: 1; }
+main { max-width: 680px; margin: 0 auto; padding: 32px 20px 72px; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 16px; letter-spacing: -.01em; }
+h2 { font-size: 18px; margin: 0 0 8px; }
+main > h2 { margin-top: 36px; }
+p { margin: 0 0 14px; }
+small { display: block; color: var(--dim); font-size: 13.5px; line-height: 1.4; }
+.dim, .lead { color: var(--dim); }
+.lead { font-size: 18px; margin-bottom: 24px; }
+ol { margin: 0 0 20px; padding-left: 22px; } li + li { margin-top: 6px; }
+.card { background: var(--card); border-radius: 12px; padding: 20px; margin: 16px 0; }
+.card > :last-child, .card p:last-child { margin-bottom: 0; }
+.narrow { max-width: 420px; margin: 40px auto; }
+.warn { box-shadow: inset 0 0 0 1px var(--warn); }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 9px 16px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: #8a8a99; }
+button.main, button.on { background: var(--accent); border-color: var(--accent); color: #000; font-weight: 600; }
+button.danger { border-color: var(--bad); color: var(--bad); }
+button.quiet { background: none; border-color: transparent; color: var(--dim); padding: 6px 10px; }
+button.quiet:hover { color: var(--text); }
+button:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.back { margin: -12px 0 12px -10px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
+.field { display: block; margin: 0 0 16px; } .field > span { display: block; margin-bottom: 5px; } .field small { margin-top: 6px; }
+input, select, textarea { width: 100%; background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; }
+section.card > div:not(.row) + button { margin-top: 16px; }
+textarea { resize: vertical; font-family: ui-monospace, Consolas, monospace; font-size: 15px; }
+form.card > div { margin-bottom: 16px; }
+.amount { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: start; } .amount button { margin-top: 29px; } .amount .field { margin: 0; }
+details > summary { cursor: pointer; color: var(--dim); } details > summary:hover { color: var(--text); }
+details:not(.card) { margin-top: 18px; } details[open] > summary { margin-bottom: 14px; }
+.error { color: var(--bad); margin: 14px 0 0; overflow-wrap: anywhere; }
+.addr { display: block; font: 15px/1.6 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; color: var(--dim); margin-bottom: 14px; } .addr b { color: var(--accent); }
+.big { font-size: 46px; line-height: 1.15; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; } .big small { display: inline; font-size: 20px; } .unsure { color: var(--warn); }
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 40px; margin-top: 18px; color: var(--dim); font-size: 14.5px; } .status.bad span { color: var(--bad); }
+progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.list { list-style: none; padding: 0; margin: 0; } .list li { border-bottom: 1px solid #24242b; margin: 0; } .list details { margin: 0; }
+.list summary, .line { display: flex; justify-content: space-between; align-items: center; gap: 16px; width: 100%; padding: 12px 0; text-align: left; color: var(--text); list-style: none; } .list summary::-webkit-details-marker { display: none; }
+.line { background: none; border: 0; border-radius: 0; } .list b { font-variant-numeric: tabular-nums; font-weight: 600; } .plus { color: var(--ok); }
+dl { margin: 0 0 16px; display: grid; grid-template-columns: minmax(80px, auto) 1fr; gap: 8px 18px; } dt { color: var(--dim); } dd { margin: 0; font-variant-numeric: tabular-nums; } dd .addr { margin: 0; } .sum { font-size: 22px; font-weight: 650; line-height: 1.2; }
+.recv { display: grid; grid-template-columns: 220px 1fr; gap: 24px; } .qr { width: 220px; height: 220px; background: #fff; border-radius: 8px; }
+.via { margin: 14px 0; }
+dialog .warn { box-shadow: none; color: var(--warn); }
+.tag { background: var(--warn); color: #000; border-radius: 6px; padding: 2px 8px; font-size: 13.5px; }
+dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 24px; width: min(520px, calc(100vw - 32px)); } dialog::backdrop { background: rgb(0 0 0 / .7); }
+.pulse { height: 4px; border-radius: 2px; margin: 12px 0 18px; background: linear-gradient(90deg, var(--field) 30%, var(--accent) 50%, var(--field) 70%) 0 / 300% 100%; animation: go 1.6s linear infinite; } @keyframes go { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+.toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: #000; padding: 10px 18px; border-radius: 10px; max-width: min(560px, calc(100vw - 32px)); z-index: 9; } .toast.bad { background: var(--bad); }
+@media (max-width: 560px) { .recv { grid-template-columns: 1fr; } .big { font-size: 34px; } h1 { font-size: 26px; } header { padding: 10px 12px; gap: 4px; } }
+@media (prefers-reduced-motion: reduce) { .pulse { animation: none; background: var(--accent); } }
+input.code { font: 600 28px ui-monospace, Consolas, monospace; letter-spacing: .15em; text-align: center; }
+.row + p { margin: 14px 0 0; }
+.wallets { width: auto; max-width: 100%; margin: 0 0 10px; }
+.mark { display: inline-block; margin-left: 8px; padding: 0 8px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13.5px; } .note { color: var(--text); overflow-wrap: anywhere; }
+dd .quiet { margin-left: -10px; } dialog h2 { margin-top: 0; }

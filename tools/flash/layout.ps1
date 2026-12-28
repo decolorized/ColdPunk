@@ -3,7 +3,7 @@
 # same rules as layout.sh (see there and docs/flash_layouts.md).
 #
 #   layout.ps1 -Action probe -Esptool EXE [-Port COM5] [-Before no-reset] [-Baud N]
-#              [-Kind plain|first] -App FILE
+#              [-Kind plain|first] [-EmptyFlag FILE] -App FILE
 #       a chip that is not secured: its security state, flash size, table,
 #       the firmware it runs and its storage, then decides as -Mode full
 #       (-Kind first: for secure-first-flash, which locks the chip after)
@@ -26,7 +26,8 @@
 # YES; a table change over an EMPTY storage is allowed. Nothing is written
 # here, and nothing of the wallets is copied to this computer.
 param([string]$Action, [string]$Esptool, [string]$Port, [string]$Before = 'no-reset',
-      [string]$Mode = 'full', [string]$App, [string]$Baud = '921600', [string]$Kind = 'plain')
+      [string]$Mode = 'full', [string]$App, [string]$Baud = '921600', [string]$Kind = 'plain',
+      [string]$EmptyFlag)
 $ErrorActionPreference = 'Stop'
 
 function Fail([string]$m) { Write-Host $m; exit 1 }
@@ -410,6 +411,8 @@ switch ($Action) {
     if ($Kind -eq 'first' -and $New.ab -eq 0) {
       ConfirmCode ("DANGEROUS COMBINATION: layout {0} has ONE firmware slot, and this locks`nthe chip. There is no update from the SD card and no way back when an`nupdate fails: every update only by cable with this folder's keys, and a`ncut while writing leaves the device dark until it is flashed again.`nA two-slot layout (configure: 16, 8 or 4) avoids that." -f $New.name)
     } else { OneSlot '' }
+    # 0.3.58, flash.bat: this file says that the board holds no wallets.
+    if ($EmptyFlag -and $StEmpty) { [IO.File]::WriteAllText($EmptyFlag, 'empty') }
   }
   'secure' {
     $si = SecInfo $Before 3

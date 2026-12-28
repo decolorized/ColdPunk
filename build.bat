@@ -62,6 +62,7 @@ copy /y "tools\flash\flash.bat"  "%OUT%\" >nul || goto :fail
 copy /y "tools\flash\flash.sh"   "%OUT%\" >nul || goto :fail
 copy /y "tools\flash\README.txt" "%OUT%\" >nul || goto :fail
 call "%LIB%" :layout_files || goto :fail
+call "%LIB%" :ext_zip || goto :fail
 rem 2026-11-28: with keys\ the file for an update from the SD card as well
 rem (signed; the firmware above carries the key that checks it).
 set "SD_FILE="
@@ -73,7 +74,7 @@ mkdir "%W%" || goto :fail
 call "%LIB%" :sign_app "%W%" || goto :fail
 call "%LIB%" :sd_package "%W%\coldpunk.bin" || goto :fail
 :no_sd
-call "%LIB%" :sums "%OUT%" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1 %SD_FILE% || goto :fail
+call "%LIB%" :sums "%OUT%" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1 %SD_FILE% %EXT_ZIP% || goto :fail
 
 call "%LIB%" :unmap
 echo.

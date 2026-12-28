@@ -1,0 +1,476 @@
+import qrcode from 'qrcode-generator';
+import { t, has, setLang, locale } from './i18n.js';
+import { Device, STATE } from './link.js';
+import { newPairing } from './ble.js';
+import { Vault } from './vault.js';
+import { Engine, NODES, checkNode } from './engine.js';
+import { initNative, toHex } from './monerofile.js';
+import { decode } from './address.js';
+import { format, parse } from './amount.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
+
+const NET = ['mainnet', 'testnet', 'stagenet'];
+const root = document.getElementById('app');
+const device = new Device();
+const conf = { lang: navigator.language.startsWith('ru') ? 'ru' : 'en', lockMin: 15, node: {}, link: 'hid' };
+const setConf = o => { Object.assign(conf, o); return chrome.storage.local.set({ conf }); };
+const err = code => Object.assign(new Error(code), { code });
+
+let vault, wallet, engine, data, pairing = newPairing(), sync = { state: 'idle' }, page = 'home', upgrade = false;
+
+// ---- small DOM helper; text only ever goes in as text
+function h(tag, props = {}, ...kids) {
+  const [name, ...cls] = tag.split('.'), e = document.createElement(name);
+  if (cls.length) e.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (v === true) e.setAttribute(k, '');
+    else if (v !== false && v != null) k === 'value' ? e.value = v : e.setAttribute(k, v);
+  }
+  e.append(...kids.flat().filter(x => x != null && x !== false));
+  return e;
+}
+const show = (...kids) => { root.replaceChildren(...kids.flat().filter(Boolean)); scrollTo(0, 0); };
+const explain = e => {
+  console.warn(e);
+  const code = e?.code === 'declined' && /different wallet/i.test(e.message) ? 'deviceWallet' : e?.code && has('e_' + e.code) ? e.code : 'unknown';
+  // What the device or the node said itself, for the cases that need it.
+  const more = { declined: e.message !== code && e.message, refused: e.device && e.message, submit: e.detail, prepare: e.detail, unknown: e?.message }[code];
+  return t('e_' + code) + (more ? ' ' + more : '');
+};
+// A form or button action: shows its error next to it and cannot run twice.
+function action(f) {
+  return async ev => {
+    ev?.preventDefault();
+    const box = ev.currentTarget, scope = box.closest('.card, form') ?? root, btns = [...scope.querySelectorAll('button')].filter(b => !b.disabled);
+    scope.querySelectorAll(':scope > .error').forEach(x => x.remove());
+    btns.forEach(b => b.disabled = true);
+    try { await f(box); }
+    catch (e) { if (scope.isConnected) scope.append(h('p.error', { role: 'alert' }, explain(e))); else toast(explain(e), true); }
+    finally { btns.forEach(b => b.disabled = false); }
+  };
+}
+const button = (label, f, cls = '') => h('button' + cls, { type: 'button', onclick: action(f) }, label);
+const field = (label, input, hint) => h('label.field', {}, h('span', {}, label), input, hint && h('small', {}, hint));
+let toastTimer;
+function toast(text, bad) {
+  document.querySelector('.toast')?.remove();
+  const e = h('div.toast' + (bad ? '.bad' : ''), { role: 'status' }, text);
+  document.body.append(e); clearTimeout(toastTimer); toastTimer = setTimeout(() => e.remove(), bad ? 9000 : 4000);
+}
+const copy = text => button(t('copy'), async () => { await navigator.clipboard.writeText(text); toast(t('copied')); }, '.quiet');
+// The first and last characters stand out: they are what people compare.
+const addr = a => h('span.addr', {}, h('b', {}, a.slice(0, 8)), a.slice(8, -8), h('b', {}, a.slice(-8)));
+function pickFile() {
+  return new Promise((ok, no) => {
+    const i = h('input', { type: 'file' });
+    i.onchange = async () => { const f = i.files[0]; !f ? no(err('noData')) : f.size > 4 << 20 ? no(err('tooBig')) : ok(new Uint8Array(await f.arrayBuffer())); };
+    i.click();
+  });
+}
+function saveFile(name, bytes) {
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  h('a', { href: url, download: name }).click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+const stamp = () => Math.floor(Date.now() / 1000);
+
+// ---- device
+async function connected(kind = conf.link) {
+  let info;
+  if (device.connected && device.kind === kind) info = await device.info().catch(() => null);
+  if (!info) {
+    // Connecting by radio takes seconds: nothing else may be started meanwhile.
+    const wait = kind === 'ble' && h('dialog', {}, h('h2', {}, t('bleWait')), h('div.pulse'), h('p', {}, t('bleHint')));
+    if (wait) { wait.addEventListener('cancel', e => e.preventDefault()); document.body.append(wait); wait.showModal(); }
+    try { info = await device.connect(kind, true, { askCode, pairing, savePairing, onPairing: k => { offered = k === 'offer'; if (k !== 'offer') toast(t(k === 'done' ? 'pairDone' : 'pairForgotten')); } }); } finally { wait && wait.remove(); }
+  }
+  if (kind !== conf.link) await setConf({ link: kind });
+  if (wallet && page !== 'add' && info.network !== wallet.meta.network) throw err('network');
+  if (info.state !== STATE.WALLET && info.state !== STATE.BUSY) throw err('notOpen');
+  return info;
+}
+// The key of this computer and of the devices that remember it live in the
+// sealed vault; before there is one, in memory.
+const savePairing = async () => { await vault?.save({ pair: pairing }); };
+function askCode(attempt, name, signal) {
+  return new Promise(ok => {
+    const end = v => { d.remove(); ok(v); };
+    const i = h('input.code', { type: 'text', inputmode: 'numeric', autocomplete: 'off', maxlength: 9, 'aria-label': t('code') });
+    const d = h('dialog', {}, h('form', { onsubmit: e => { e.preventDefault(); const c = i.value.replace(/\D/g, ''); if (c.length === 6) end(c); } },
+      h('h2', {}, t('code')), attempt > 0 && h('p.error', {}, t('codeAgain', attempt + 1)), h('p', {}, t('codeText', name)), i,
+      h('div.row', {}, h('button.main', { type: 'submit' }, t('next')), h('button.quiet', { type: 'button', onclick: () => end(null) }, t('cancel')))));
+    d.addEventListener('cancel', () => end(null));
+    signal.addEventListener('abort', () => end(null));
+    document.body.append(d); d.showModal(); i.focus();
+  });
+}
+// How the device is connected: the buttons name it, Settings change it.
+const KINDS = { hid: 'usb', serial: 'com', ble: 'ble' };
+const hasBle = !!navigator.bluetooth;
+let offered = false;                                 // the device shows “Remember this PC” now
+const bleHint = () => conf.link === 'ble' && (!device.connected || offered) && h('p.dim', {}, t(device.connected ? 'pairOffer' : 'bleHint'));
+// Which way the next request goes: shown and changed right where it is sent.
+function linkChoice() {
+  const s = h('select', { 'aria-label': t('link'), onchange: async () => { await device.disconnect(); await setConf({ link: s.value }); box.replaceWith(linkChoice()); } }, linkOptions());
+  s.value = conf.link;
+  const box = h('div.via', {}, field(t('link'), s), bleHint());
+  return box;
+}
+const linkOptions = () => Object.entries(KINDS).filter(([k]) => k !== 'ble' || hasBle).map(([k, n]) => h('option', { value: k }, t('link_' + n)));
+// A window over the page while the person answers on the device.
+async function onDevice(body, f) {
+  const ctl = new AbortController();
+  const line = h('small', {}), d = h('dialog', {}, h('h2', {}, t('confirmDevice')), h('div.pulse'), body, line,
+    h('button.quiet', { type: 'button', onclick: () => ctl.abort() }, t('cancel')));
+  d.addEventListener('cancel', e => { e.preventDefault(); ctl.abort(); });
+  const log = e => { if (e.detail.level === 0) line.textContent = e.detail.line.replace(/^\[[^\]]*\]\s*/, ''); };
+  const sent = e => { line.textContent = e.detail < 1 ? t('sending', Math.floor(e.detail * 100)) : ''; };
+  device.addEventListener('log', log); device.addEventListener('progress', sent);
+  document.body.append(d); d.showModal();
+  const hint = h('p.warn', { role: 'status', hidden: true }); body.after(hint);
+  const onState = s => { hint.hidden = s === 'confirm'; hint.textContent = hint.hidden ? '' : t(s === 'earlier' ? 'devEarlier' : 'devWaiting') + ' ' + t(device.kind === 'ble' ? 'devWaitBle' : 'devWaitUsb'); };
+  try { return await f({ signal: ctl.signal, onState }); } finally { device.removeEventListener('log', log); device.removeEventListener('progress', sent); d.remove(); }
+}
+function ask(text, yes) {
+  return new Promise(ok => {
+    const end = v => { d.remove(); ok(v); };
+    const d = h('dialog', {}, h('p', {}, text), h('div.row', {}, h('button.danger', { type: 'button', onclick: () => end(true) }, yes), h('button.quiet', { type: 'button', onclick: () => end(false) }, t('cancel'))));
+    d.addEventListener('cancel', () => end(false));
+    document.body.append(d); d.showModal();
+  });
+}
+
+// ---- first start
+function checkKeys({ address, viewKey, network }) {
+  const a = decode(address);
+  if (!a || a.kind !== 'standard' || (network != null && a.network !== network)) throw err('address');
+  if (!/^[0-9a-f]{64}$/.test(viewKey)) throw err('viewKey');
+  const n = BigInt('0x' + viewKey.match(/../g).reverse().join(''));
+  if (n === 0n || n >= ed25519.Point.Fn.ORDER || toHex(ed25519.Point.BASE.multiply(n).toBytes()) !== a.view) throw err('viewKey');
+  return a.network;
+}
+function langSwitch() {
+  return h('button.quiet.lang', { type: 'button', onclick: async () => { setLang(locale() === 'ru' ? 'en' : 'ru'); await setConf({ lang: locale() }); route(); } }, locale() === 'ru' ? 'English' : 'Русский');
+}
+const brand = (...right) => h('header', {}, h('img', { src: 'icons/48.png', alt: '', width: 28, height: 28 }), h('strong', {}, 'ColdPunk Wallet'), h('span.grow'), ...right);
+
+// Also adds one more wallet to an open vault: the others stay as they are.
+function welcome() {
+  if (vault) page = 'add';
+  const via = kind => async () => {
+    await connected(kind);
+    const j = await onDevice(h('p', {}, t('confirmView')), o => device.requestViewOnly(o));
+    await setup({ address: j.address, viewKey: j.view_key, restoreHeight: j.restore_height || 0, network: NET.indexOf(j.network), name: j.wallet });
+  };
+  show(vault ? nav() : brand(langSwitch()), h('main', {}, vault && backHome(),
+    h('h1', {}, vault ? t('addWallet') : 'ColdPunk Wallet'), h('p.lead', {}, t(vault ? 'addText' : 'lead')),
+    h('section.card', {}, h('ol', {}, h('li', {}, t('s1')), h('li', {}, t('s2')), h('li', {}, t('s3'))),
+      h('div.row', {}, button(t('connect'), via('hid'), '.main'), button(t('connectSerial'), via('serial')), hasBle && button(t('connectBle'), via('ble'))),
+      hasBle && h('p.dim', {}, t('bleHint'))),
+    h('details', {}, h('summary', {}, t('noUsb')), h('section.card', {}, h('p', {}, t('sdHint')), h('div.row', {},
+      button(t('pickFile'), async () => {
+        const s = new TextDecoder().decode(await pickFile());
+        const address = s.match(/\b[1-9A-HJ-NP-Za-km-z]{95}\b/)?.[0], viewKey = s.match(/\b[0-9a-f]{64}\b/)?.[0];
+        if (!address || !viewKey) throw err('noData');
+        await setup({ address, viewKey, restoreHeight: Number(s.match(/height\D{0,12}(\d+)/i)?.[1] || 0), name: s.match(/^Wallet:\s*(.+?)\s*$/m)?.[1] });
+      }), button(t('manual'), async () => setup({ address: '', viewKey: '', restoreHeight: 0, manual: true })))))));
+}
+
+function nodePicker(network, current) {
+  const list = NODES[network], other = current && !list.includes(current);
+  const url = h('input', { type: 'text', placeholder: 'https://', value: other ? current : '', spellcheck: 'false', hidden: !other, 'aria-label': t('customNode') });
+  const sel = h('select', { onchange: () => { url.hidden = sel.value !== ''; } }, list.map(u => h('option', { value: u }, new URL(u).host)), h('option', { value: '' }, t('customNode')));
+  sel.value = other ? '' : current ?? list[0];
+  return {
+    el: h('div', {}, field(t('node'), sel, t('nodeHint')), url),
+    // Must run straight from the click: Chrome asks for access to a new host.
+    async take() {
+      const v = sel.value || url.value.trim().replace(/\/+$/, '');
+      let u; try { u = new URL(v); } catch { throw err('nodeUrl'); }
+      if (!/^https?:$/.test(u.protocol) || u.username) throw err('nodeUrl');
+      if (!await chrome.permissions.request({ origins: [`${u.protocol}//${u.hostname}/*`] })) throw err('permission');
+      return u.origin + u.pathname.replace(/\/+$/, '');
+    },
+  };
+}
+const pwInput = auto => h('input', { type: 'password', autocomplete: auto, required: true });
+function newPassword(a, b) { if (a.value.length < 8) throw err('short'); if (a.value !== b.value) throw err('mismatch'); return a.value; }
+
+function setup(w) {
+  const a = h('textarea', { rows: 3, spellcheck: 'false' }), k = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false' });
+  if (!w.manual) w.network = checkKeys(w);
+  if (vault?.find(w.address)) { toast(t('haveWallet')); return switchTo(vault.find(w.address)); }
+  const p1 = pwInput('new-password'), p2 = pwInput('new-password'), ht = h('input', { type: 'number', min: 0, value: w.restoreHeight });
+  const node = nodePicker(w.network ?? 0, conf.node[w.network ?? 0]);
+  const nm = h('input', { type: 'text', maxlength: 40, value: w.name ?? '' });
+  show(vault ? nav() : brand(langSwitch()), h('main', {}, h('h1', {}, t(vault ? 'addWallet' : 'setupTitle')), h('form.card', { onsubmit: action(async () => {
+    if (w.manual) { w.address = a.value.trim(); w.viewKey = k.value.trim().toLowerCase(); w.network = checkKeys(w); }
+    if (vault?.find(w.address)) throw err('haveWallet');
+    const pw = !vault && newPassword(p1, p2), url = await node.take();
+    await checkNode(url, w.network);
+    const v = vault ?? await Vault.create(pw);
+    await closeWallet();
+    wallet = await v.add({ address: w.address, viewKey: w.viewKey, network: w.network, name: nm.value.trim(), restoreHeight: Math.max(0, Math.floor(+ht.value || 0)), filePassword: toHex(crypto.getRandomValues(new Uint8Array(32))), notes: {} });
+    if (!vault) { vault = v; await savePairing(); }
+    await setConf({ node: { ...conf.node, [w.network]: url } });
+    await start();
+  }) },
+    w.manual ? [field(t('address'), a), field(t('viewKey'), k)] : [h('p', {}, t('setupCheck')), addr(w.address), bleHint()],
+    field(t('walletName'), nm), !vault && [h('p', {}, t('setupText')), field(t('password'), p1), field(t('password2'), p2)], field(t('height'), ht, t('heightHint')), node.el,
+    h('div.row', {}, h('button.main', { type: 'submit' }, t('create')), h('button.quiet', { type: 'button', onclick: welcome }, t('back'))))));
+}
+
+function unlock() {
+  const p = pwInput('current-password');
+  show(brand(langSwitch()), h('main', {}, h('form.card.narrow', { onsubmit: action(async () => { vault = await Vault.open(p.value); await openCurrent(); }) },
+    h('h1', {}, t('open')), field(t('password'), p), h('button.main', { type: 'submit' }, t('unlock')),
+    h('details', {}, h('summary', {}, t('forgot')), h('p', {}, t('forgotText')), button(t('erase'), async () => { if (await ask(t('forgotText'), t('erase'))) { await Vault.erase(); welcome(); } }, '.danger')))));
+  p.focus();
+}
+
+// ---- the open wallet
+const currentNode = () => conf.node[wallet.meta.network] ?? NODES[wallet.meta.network][0];
+async function start() {
+  show(brand(), h('main', {}, h('p.lead', {}, t('loading') + '…')));
+  const e = new Engine(wallet);
+  try { await e.open(currentNode()); } catch (x) { await e.close(); await lock(); throw x; }
+  engine = e; page = 'home'; touch();
+  engine.addEventListener('changed', () => reload());
+  engine.addEventListener('progress', () => statusLine());
+  await reload(); render(); refresh();
+}
+async function openCurrent() {
+  if (vault.pair) pairing = vault.pair;
+  // Removed the last wallet and closed the page before adding another one.
+  if (!vault.current) { await Vault.erase(); vault = undefined; return welcome(); }
+  wallet = await vault.wallet(); await start();
+}
+async function switchTo(id) {
+  if (id === wallet?.id) return go('home');
+  // A long scan goes on from here when the wallet is opened again.
+  if (engine) await Promise.race([engine.save().catch(() => {}), new Promise(r => setTimeout(r, 5000))]);
+  await closeWallet();
+  wallet = await vault.wallet(id); await start();
+}
+let reloading;
+function reload() {
+  if (!engine) return;
+  return reloading ??= (async () => {
+    await new Promise(r => setTimeout(r, 150));
+    try { const mine = engine, d = await mine?.overview(); if (d && mine === engine) { data = d; if (page === 'home') redraw(); } } catch (e) { console.warn(e); } finally { reloading = null; }
+  })();
+}
+async function refresh() {
+  if (sync.state === 'busy' || !engine) return;
+  const mine = engine;
+  sync = { state: 'busy' }; statusLine();
+  try {
+    const n = await checkNode(currentNode(), wallet.meta.network);
+    if (engine !== mine) return;
+    upgrade = n.unsupported; await mine.sync();
+    await reloading; await reload();                 // one that began earlier may have missed the last block
+    if (engine !== mine) return;
+    sync = { state: 'ok' };
+  } catch (e) { if (engine !== mine) return; sync = { state: 'bad', text: e.code === 'sync' ? t('e_sync') : explain(e) }; }
+  if (page === 'home') redraw(); else statusLine();
+}
+// A background update must not close what the user has opened or move the page.
+function redraw() {
+  const open = [...document.querySelectorAll('details[open][id]')].map(d => d.id), y = scrollY;
+  home();
+  for (const id of open) document.getElementById(id)?.setAttribute('open', '');
+  scrollTo(0, y);
+}
+setInterval(() => { if (engine && !document.hidden && sync.state !== 'busy') refresh(); }, 90000);
+
+function statusLine() {
+  const e = document.getElementById('status');
+  if (!e || !engine) return;
+  const p = engine.progress, behind = p && p.end - p.height;
+  e.className = 'status ' + sync.state;
+  e.replaceChildren(h('span', {}, sync.state === 'busy' ? p && behind > 2 ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…' : sync.state === 'bad' ? sync.text : t('synced', data?.height.toLocaleString(locale()) ?? '')),
+    ...(sync.state === 'busy' ? p && behind > 2 ? [h('progress', { max: 1, value: Math.max(0.002, p.pct) }), behind > 20000 && h('small', {}, t('scanLong'))].filter(Boolean) : []
+      : [h('button.quiet', { type: 'button', onclick: refresh }, t('refresh'))]));
+}
+
+const nav = () => brand(wallet.meta.network ? h('span.tag', {}, t('testnet', NET[wallet.meta.network])) : null,
+  h('button.quiet', { type: 'button', onclick: () => go('settings') }, t('settings')), h('button.quiet', { type: 'button', onclick: lock }, t('lock')));
+const backHome = () => h('button.quiet.back', { type: 'button', onclick: () => go('home') }, '← ' + t('back'));
+const sub = (title, ...kids) => show(nav(), h('main', {}, backHome(), h('h1', {}, title), ...kids));
+function go(p) { page = p; render(); }
+const route = () => engine ? render() : Vault.exists().then(x => x ? unlock() : welcome());
+function render() { ({ home, receive, send: () => send(), settings, add: welcome })[page](); }
+
+async function verify() {
+  const info = await connected();
+  const n = await onDevice(h('p', {}, t('confirmKi')), o => engine.syncKeyImages(device, info.maxPayload, o));
+  toast(t('kiDone', n));
+}
+const shortAddr = a => a.slice(0, 6) + '…' + a.slice(-4);
+const titleOf = w => w.name || shortAddr(w.address);
+function picker() {
+  const same = w => vault.list.filter(x => titleOf(x) === titleOf(w)).length > 1;
+  const s = h('select.wallets', { 'aria-label': t('wallet'), onchange: async () => {
+    s.disabled = true;
+    if (s.value) await switchTo(s.value).catch(e => { toast(explain(e), true); }); else welcome();
+  } }, vault.list.map(w => h('option', { value: w.id }, titleOf(w) + (same(w) && w.name ? ' · ' + shortAddr(w.address) : ''))), h('option', { value: '' }, '+ ' + t('addWallet')));
+  s.value = wallet.id;
+  return s;
+}
+// A comment belongs to the wallet, not to its scan: a new scan keeps it.
+async function setNote(hashes, text) {
+  const notes = { ...wallet.meta.notes };
+  for (const x of hashes) text ? notes[x] = text : delete notes[x];
+  await wallet.setMeta({ notes });
+}
+const NOTE = 200;
+function editNote(x) {
+  const i = h('input', { type: 'text', maxlength: NOTE, value: wallet.meta.notes?.[x.hash] ?? '', 'aria-label': t('note') });
+  const d = h('dialog', {}, h('form.plain', { onsubmit: action(async () => { await setNote([x.hash], i.value.trim()); d.remove(); if (page === 'home') redraw(); }) },
+    h('h2', {}, t('note')), i, h('p.dim', {}, t('noteHint')), h('div.row', {}, h('button.main', { type: 'submit' }, t('saveNote')), h('button.quiet', { type: 'button', onclick: () => d.remove() }, t('cancel')))));
+  d.addEventListener('cancel', () => d.remove());
+  document.body.append(d); d.showModal(); i.focus();
+}
+function payment(x) {
+  const note = wallet.meta.notes?.[x.hash];
+  const wait = x.failed ? t('failed') : !x.height ? t('pending') : x.confirmations < 10 ? t('confs', x.confirmations) : '';
+  return h('li', {}, h('details', { id: 'tx' + x.hash }, h('summary', {},
+    h('span', {}, x.out ? t('out') : t('in'), x.unsynced && h('span.mark', {}, t('unsynced')),
+      h('small', {}, [x.time && new Date(x.time).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }), wait].filter(Boolean).join(' · ')), note && h('small.note', {}, note)),
+    h('b' + (x.out ? '' : '.plus'), {}, (x.out ? '−' : '+') + format(x.amount))),
+    x.unsynced && h('p.dim', {}, t('unsyncedText')),
+    h('dl', {}, ...(x.to.length ? [h('dt', {}, t('to')), h('dd', {}, x.to.map(addr))] : []), ...(x.out ? [h('dt', {}, t('fee')), h('dd', {}, format(x.fee))] : []), h('dt', {}, t('txid')), h('dd', {}, h('span.addr', {}, x.hash), copy(x.hash), h('button.quiet', { type: 'button', onclick: () => editNote(x) }, t(note ? 'editNote' : 'addNote'))))));
+}
+function home() {
+  const d = data, list = d?.history ?? [];
+  show(nav(), h('main', {},
+    upgrade && h('section.card.warn', {}, h('p', {}, t('upgrade'))),
+    h('section.hero', {}, picker(),
+      h('div.big' + (d?.unsynced ? '.unsure' : ''), {}, d ? (d.unsynced ? '≈ ' : '') + format(d.balance) : '…', h('small', {}, ' XMR')),
+      d && d.unlocked !== d.balance && h('p.dim', {}, t('available', format(d.unlocked))),
+      h('div.row', {}, h('button' + (d?.unsynced ? '' : '.main'), { type: 'button', disabled: !d || upgrade || !!d.unsynced || !d.unlocked, onclick: () => go('send') }, t('send')), h('button', { type: 'button', onclick: () => go('receive') }, t('receive')),
+        d?.outputs > 0 && button(t('kiGo'), verify, d.unsynced ? '.main' : '')),
+      h('div', { id: 'status' })),
+    d?.unsynced > 0 && h('section.card.warn', {}, h('h2', {}, t('kiTitle')), h('p', {}, t('kiText', d.unsynced)), linkChoice(),
+      h('details', { id: 'files' }, h('summary', {}, t('kiFiles')), h('p', {}, t('kiF1')), button(t('save'), async () => saveFile(`coldpunk_${stamp()}_outputs`, await engine.exportOutputs())),
+        h('p', {}, t('kiF2')), h('p', {}, t('kiF3')), button(t('pickFile'), async () => toast(t('kiDone', await engine.importKeyImageFile(await pickFile())))))),
+    h('h2', {}, t('history')),
+    // The newest ones, and every one that still needs the device.
+    list.length ? h('ul.list', {}, list.filter((x, i) => i < 200 || x.unsynced).map(payment)) : h('p.dim', {}, t('empty'))));
+  statusLine();
+}
+
+function qr(text) {
+  const q = qrcode(0, 'M'); q.addData(text); q.make();
+  const n = q.getModuleCount(), m = 4, NS = 'http://www.w3.org/2000/svg', s = document.createElementNS(NS, 'svg'), p = document.createElementNS(NS, 'path');
+  let d = ''; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (q.isDark(y, x)) d += `M${x + m} ${y + m}h1v1h-1z`;
+  s.setAttribute('viewBox', `0 0 ${n + 2 * m} ${n + 2 * m}`); s.setAttribute('role', 'img'); s.setAttribute('aria-label', 'QR'); s.setAttribute('class', 'qr'); p.setAttribute('d', d); s.append(p);
+  return s;
+}
+async function receive(pick) {
+  const list = await engine.addresses(), a = list[pick ?? 0] ?? list[0];
+  if (page !== 'receive') return;
+  const name = x => x.index ? t('addrN', x.index) : t('mainAddr');
+  sub(t('receive'), h('section.card.recv', {}, qr('monero:' + a.address), h('div', {}, h('h2', {}, name(a)), addr(a.address), h('div.row', {}, copy(a.address),
+    button(t('newAddr'), async () => receive(await engine.newAddress('')))))), h('p.dim', {}, t('recvHint')),
+    list.length > 1 && h('ul.list', {}, list.map((x, i) => h('li', {}, h('button.line', { type: 'button', onclick: () => receive(i) }, h('span', {}, name(x), h('small', {}, x.address.slice(0, 12) + '…' + x.address.slice(-8))), x.received ? h('b', {}, format(x.received)) : '')))));
+}
+
+function send(old = {}) {
+  let all = !!old.all;
+  const to = h('textarea', { rows: 3, spellcheck: 'false', value: old.address ?? '' }), am = h('input', { inputmode: 'decimal', autocomplete: 'off', value: all ? format(data.unlocked) : old.text ?? '', oninput: () => { all = false; allB.classList.remove('on'); } });
+  const allB = h('button' + (all ? '.on' : ''), { type: 'button', onclick: () => { all = !all; allB.classList.toggle('on', all); am.value = all ? format(data.unlocked) : ''; } }, t('all'));
+  const nt = h('input', { type: 'text', maxlength: NOTE, value: old.note ?? '' });
+  const pr = h('select', {}, h('option', { value: 1 }, t('slow')), h('option', { value: 2 }, t('normal')), h('option', { value: 3 }, t('fast'))); pr.value = old.priority ?? 1;
+  sub(t('send'), h('form.card', { onsubmit: action(async () => {
+    let address = to.value.trim(), m = /^monero:([^?]+)(?:\?(.*))?$/i.exec(address);
+    if (m) { address = m[1]; const v = new URLSearchParams(m[2]).get('tx_amount'); if (v && !am.value) am.value = v; to.value = address; }
+    if (decode(address)?.network !== wallet.meta.network) throw err('address');
+    const amount = parse(am.value);
+    if (!all && !amount) throw err('amount');
+    toast(t('preparing') + '…');
+    const form = { address, text: am.value, all, priority: +pr.value, note: nt.value.trim() };
+    const tx = await engine.prepare({ address, amount, all, priority: +pr.value });
+    document.querySelector('.toast')?.remove();
+    if (page === 'send') review(tx, form);
+  }) }, field(t('to'), to), h('div.amount', {}, field(t('amount'), am, t('available', format(data.unlocked))), allB), field(t('speed'), pr), field(t('note'), nt, t('noteHint')), h('button.main', { type: 'submit' }, t('next'))));
+}
+const details = tx => h('dl', {}, tx.dests.flatMap(d => [h('dt', {}, t('to')), h('dd', {}, addr(d.address)), h('dt', {}, t('amount')), h('dd.sum', {}, format(d.amount))]), h('dt', {}, t('fee')), h('dd', {}, format(tx.fee)), h('dt', {}, t('total')), h('dd', {}, format(tx.dests.reduce((s, d) => s + d.amount, tx.fee))), tx.note && [h('dt', {}, t('note')), h('dd', {}, tx.note)]);
+const sameTx = (a, b) => a.fee === b.fee && a.dests.length === b.dests.length && a.dests.every((d, i) => d.address === b.dests[i].address && d.amount === b.dests[i].amount);
+
+function review(tx, form) {
+  tx.note = form.note;
+  const sign = async () => {
+    await connected();
+    const run = discard => onDevice(h('div', {}, h('p', {}, t('confirmTx')), details(tx)), o => engine.sign(device, tx, { ...o, discard }));
+    let signed;
+    try { signed = await run(false); }
+    catch (e) { if (e.code !== 'stale') throw e; if (!await ask(t('staleQ'), t('discard'))) return; signed = await run(true); }
+    if (!sameTx(engine.read(signed), tx)) throw err('otherTx');
+    confirm(signed, tx.note);
+  };
+  sub(t('review'), h('section.card', {}, details(tx), h('p', {}, t('confirmTx')), linkChoice(), h('div.row', {}, button(t('sign'), sign, '.main'), h('button.quiet', { type: 'button', onclick: () => send(form) }, t('back'))),
+    h('details', {}, h('summary', {}, t('signFiles')), h('p', {}, t('txF1')), button(t('save'), async () => saveFile(`${stamp()}_unsigned_monero_tx`, tx.file)), h('p', {}, t('txF2')), h('p', {}, t('txF3')),
+      button(t('pickFile'), async () => confirm(await pickFile(), tx.note)))));
+}
+const saveSigned = signed => button(t('saveSigned'), async () => saveFile(`${stamp()}_signed_monero_tx`, signed));
+// The device has signed; nothing is sent until the person agrees here too.
+// The address and the amounts come from the signed file itself.
+function confirm(signed, note) {
+  const tx = { ...engine.read(signed), note };
+  page = 'confirm';                                    // no way out but the buttons: the signed file is only here
+  show(brand(), h('main', {}, h('h1', {}, t('confirmTitle')), h('section.card', {}, details(tx), h('p', {}, t('confirmText')),
+    h('div.row', {}, button(t('confirmSend'), () => broadcast(signed, tx), '.main'), saveSigned(signed), h('button.quiet', { type: 'button', onclick: async () => { if (await ask(t('dropText'), t('drop'))) go('home'); } }, t('drop'))))));
+}
+async function broadcast(signed, tx) {
+  page = 'sent';
+  show(nav(), h('main', {}, h('p.lead', {}, t('broadcasting') + '…')));
+  let ids;
+  try { ids = await engine.send(signed); }
+  catch (e) {
+    return sub(t('review'), h('section.card.warn', {}, h('p', {}, explain(e)), h('p', {}, t('signedNotSent')), h('div.row', {}, button(t('retry'), () => broadcast(signed, tx), '.main'), saveSigned(signed))));
+  }
+  if (tx.note) await setNote(ids, tx.note).catch(e => toast(explain(e), true));
+  sub(t('sent'), h('section.card', {}, h('p', {}, t('sentText')), details(tx), ids.map(x => h('p', {}, h('small', {}, t('txid')), h('span.addr', {}, x), copy(x)))));
+}
+
+function settings() {
+  const node = nodePicker(wallet.meta.network, currentNode());
+  const lang = h('select', { onchange: async () => { setLang(lang.value); await setConf({ lang: lang.value }); render(); } }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский')); lang.value = locale();
+  const idle = h('select', { onchange: () => setConf({ lockMin: +idle.value }) }, [5, 15, 30, 60].map(m => h('option', { value: m }, t('minutes', m)))); idle.value = conf.lockMin;
+  const link = h('select', { onchange: async () => { await device.disconnect(); await setConf({ link: link.value }); settings(); } }, linkOptions()); link.value = conf.link;
+  const o = pwInput('current-password'), p1 = pwInput('new-password'), p2 = pwInput('new-password'), ht = h('input', { type: 'number', min: 0, value: wallet.meta.restoreHeight });
+  const nm = h('input', { type: 'text', maxlength: 40, value: wallet.meta.name ?? '' });
+  sub(t('settings'),
+    h('form.card', { onsubmit: action(async () => { await wallet.rename(nm.value.trim()); toast(t('saved')); }) }, field(t('walletName'), nm), addr(wallet.meta.address), h('button', { type: 'submit' }, t('apply'))),
+    h('section.card', {}, node.el, button(t('apply'), async () => { const u = await node.take(); await checkNode(u, wallet.meta.network); await setConf({ node: { ...conf.node, [wallet.meta.network]: u } }); await engine.setNode(u); toast(t('saved')); refresh(); })),
+    h('section.card', {}, field(t('link'), link), bleHint(),
+      conf.link === 'ble' && pairing.devs.length > 0 && button(t('pairForget'), async () => { pairing = newPairing(); await device.disconnect(); await savePairing(); toast(t('pairForgot')); settings(); })),
+    h('section.card', {}, field(t('language'), lang), field(t('autolock'), idle)),
+    h('details.card', {}, h('summary', {}, t('changePw')), h('form', { onsubmit: action(async () => { await vault.changePassword(o.value, newPassword(p1, p2)); toast(t('saved')); if (o.isConnected) settings(); }) }, field(t('oldPw'), o), field(t('newPw'), p1), field(t('password2'), p2), h('button', { type: 'submit' }, t('apply')))),
+    h('details.card', {}, h('summary', {}, t('rescan')), h('p', {}, t('rescanHint')), field(t('height'), ht, t('heightHint')), button(t('rescan'), async () => {
+      const w = wallet; await closeWallet(); wallet = w; await wallet.setMeta({ restoreHeight: Math.max(0, Math.floor(+ht.value || 0)) }); await wallet.dropCache(); await start(); })),
+    h('details.card', {}, h('summary', {}, t('remove')), h('p', {}, t('removeText')), button(t('removeGo'), async () => {
+      if (!await ask(t('removeText'), t('removeGo'))) return;
+      const { id } = wallet; await closeWallet(); await vault.remove(id);
+      if (vault.current) await openCurrent(); else { await stop(); await Vault.erase(); welcome(); } }, '.danger')),
+    h('p.dim', {}, t('version', chrome.runtime.getManifest().version)));
+}
+
+async function closeWallet() { const e = engine; engine = data = wallet = undefined; sync = { state: 'idle' }; upgrade = false; await e?.close(); }
+async function stop() { const closed = closeWallet(); vault = undefined; pairing = newPairing(); offered = false; await device.disconnect().catch(() => {}); await closed; }
+async function lock() { document.querySelectorAll('dialog').forEach(d => d.remove()); await stop(); unlock(); }
+let seen = Date.now();
+const touch = () => { seen = Date.now(); };
+for (const e of ['pointerdown', 'keydown']) addEventListener(e, touch, true);
+// A running scan is not interrupted: it would start over from the last save.
+setInterval(() => { if (engine && Date.now() - seen > conf.lockMin * 60000 && !engine.progress && !document.querySelector('dialog')) lock(); }, 10000);
+
+// One tab at a time: two would overwrite each other's scan.
+navigator.locks.request('coldpunk-wallet', { ifAvailable: true }, async held => {
+  Object.assign(conf, (await chrome.storage.local.get('conf')).conf); setLang(conf.lang);
+  if (!held) { show(brand(), h('main', {}, h('p.lead', {}, t('otherTab')))); return; }
+  await initNative(await (await fetch('cn.wasm')).arrayBuffer());
+  route();
+  await new Promise(() => {});
+});

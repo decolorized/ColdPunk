@@ -55,6 +55,7 @@ cp "$ESPTOOL"                           "$OUT/esptool"
 cp "$ET_DIR/LICENSE"                    "$OUT/esptool-LICENSE.txt"
 cp tools/flash/flash.sh tools/flash/flash.bat tools/flash/README.txt "$OUT/"
 cp_layout_files
+cp_ext_zip
 chmod +x "$OUT/flash.sh" "$OUT/esptool"
 # 2026-11-28: with keys/ the file for an update from the SD card as well
 # (signed; the firmware above carries the key that checks it).
@@ -64,7 +65,7 @@ if [ "$UPDATE_KEY" = 1 ] && [ "$AB" = 1 ]; then
     cp_sign_app "$W"
     cp_sd_package "$W/coldpunk.bin"
 fi
-cp_sums "$OUT" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1 $SD_FILE
+cp_sums "$OUT" bootloader.bin partitions.bin boot_app0.bin coldpunk.bin layout.txt layouts.txt layout.sh layout.ps1 $SD_FILE $EXT_ZIP
 
 echo
 echo "Done: firmware/$NAME"

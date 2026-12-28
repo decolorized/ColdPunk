@@ -1,0 +1,22 @@
+{
+  "name": "coldpunk-wallet-extension",
+  "version": "0.3.1",
+  "description": "ColdPunk Wallet: Chrome extension",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node test/t_ble.mjs && node test/e2e.mjs hid && node test/e2e.mjs serial && node test/e2e.mjs ble && node test/webbt.mjs"
+  },
+  "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "monero-ts": "^0.11.23",
+    "qrcode-generator": "^2.0.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.66.1"
+  },
+  "type": "module",
+  "private": true
+}

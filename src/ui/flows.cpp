@@ -4519,6 +4519,7 @@ extern "C" void mw_shell_run(void) {
         }
 
         mw_ui_autolock_arm(true);
+        mw_settings_ext_staged();                 // 0.3.58: normally nothing to do
         link_state(MW_LINK_STATE_MENU);
         main_menu();
         lock_device();

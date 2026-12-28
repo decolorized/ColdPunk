@@ -53,6 +53,7 @@
 #include "../wallet/flash_layout.h"
 #include "../wallet/fw_update.h"
 #include "../wallet/dev_backup.h"
+#include "../wallet/ext_pack.h"
 #include "../wallet/efuse_counter.h"
 #include "../wallet/pairs.h"
 #include "../wallet/session.h"
@@ -83,7 +84,8 @@ enum {
     SET_AUDIO_VOL,                                     // 0.3.38
     SET_BLE_PWR,                                       // 0.3.39
     SET_BLE_NAME,                                      // 0.3.39
-    SET_PAIRS                                          // 0.3.41
+    SET_PAIRS,                                         // 0.3.41
+    SET_EXT                                            // 0.3.58
 };
 
 // 0.3.20: the logos of the progress page, in the order Settings lists them.
@@ -348,6 +350,8 @@ static void settings_build(void* arg) {
         add(LV_SYMBOL_DOWNLOAD, TX(XSTR_FWU_TITLE), NULL, SET_FW_SD);
     if (mw_hal_caps()->has_sd)                                       // 0.3.27
         add(LV_SYMBOL_SD_CARD, TX(XSTR_BK_TITLE), NULL, SET_BACKUP);
+    if (mw_hal_caps()->has_sd && mw_ext_known())                     // 0.3.58
+        add(LV_SYMBOL_UPLOAD, TX(XSTR_EXT_TITLE), NULL, SET_EXT);
     if (s_pt_update)
         add(LV_SYMBOL_WARNING, TX(XSTR_PT_UPDATE), NULL, SET_PT_UPDATE);
 
@@ -2162,6 +2166,181 @@ void mw_settings_backup_rescue(void) {
     s_bk_nopw = false;
 }
 
+// ---------------------------------------------------------------------------
+//  The Chrome extension kept on the device (0.3.58, wallet/ext_pack.h).
+//  Public files: no password is asked.
+// ---------------------------------------------------------------------------
+static int s_ext_stage = -1, s_ext_pm = -1;
+static void ext_prog(int stage, int pm) {
+    pm = pm / 20 * 20;                            // the page only when it moves
+    if (stage == s_ext_stage && pm == s_ext_pm) return;
+    s_ext_stage = stage;
+    s_ext_pm = pm;
+    mw_ui_activity_kick();                        // no autolock half-way
+    mw_xstr_id_t t = XSTR_EXT_ST_CHECK;
+    switch (stage) {
+    case MW_EXT_ST_STORE:  t = XSTR_EXT_ST_STORE;  break;
+    case MW_EXT_ST_CARD:   t = XSTR_EXT_ST_CARD;   break;
+    case MW_EXT_ST_VERIFY: t = XSTR_EXT_ST_VERIFY; break;
+    default: break;
+    }
+    mw_ui_progress(TX(XSTR_EXT_TITLE), pm, TX(t));
+}
+
+static bool ext_card(void) {
+    if (mw_sd_ensure() == MW_OK) return true;
+    mw_sd_release();
+    mw_ui_message(T(STR_ERR_GENERIC), T(STR_NO_SD));
+    return false;
+}
+
+static void ext_error(mw_err_t e, bool store) {
+    MW_PSRAM_STATIC(char, msg, [600]);
+    switch (e) {
+    case MW_ERR_CHECKSUM: snprintf(msg, sizeof(msg), "%s", TX(XSTR_EXT_BAD)); break;
+    case MW_ERR_RANGE:
+        if (store) snprintf(msg, sizeof(msg), "%s", TX(XSTR_EXT_NO_ROOM));
+        else snprintf(msg, sizeof(msg), TX(XSTR_EXT_SD_FULL),
+                      (unsigned)(mw_ext_write_size() / 1000000u + 1));
+        break;
+    case MW_ERR_VERSION:
+        snprintf(msg, sizeof(msg), TX(XSTR_EXT_STORED_RAW), MW_EXT_FILE_PFX, MW_EXT_VERSION,
+                 MW_EXT_FILE_SFX);
+        break;
+    default: snprintf(msg, sizeof(msg), TX(XSTR_EXT_FAIL), mw_err_str(e)); break;
+    }
+    mw_ui_message(T(STR_ERR_GENERIC), msg);
+}
+
+// The archive on the (mounted) card; says what is wrong when there is none.
+static bool ext_find(char* name, size_t cap) {
+    const mw_err_t e = mw_ext_find(name, cap);
+    if (e == MW_OK) return true;
+    mw_sd_release();
+    MW_PSRAM_STATIC(char, msg, [300]);
+    if (e == MW_ERR_VERSION) snprintf(msg, sizeof(msg), TX(XSTR_EXT_OTHER_VER), MW_EXT_VERSION);
+    else snprintf(msg, sizeof(msg), TX(XSTR_EXT_NOT_FOUND), MW_EXT_FILE_PFX, MW_EXT_VERSION,
+                  MW_EXT_FILE_SFX);
+    mw_ui_message(TX(XSTR_EXT_TITLE), msg);
+    return false;
+}
+
+static void ext_load(void) {
+    char name[MW_SD_ENTRY_NAME];
+    if (!ext_card() || !ext_find(name, sizeof(name))) return;
+    s_ext_stage = s_ext_pm = -1;
+    const mw_err_t e = mw_ext_store(name, ext_prog);
+    mw_ui_progress_close();
+    mw_sd_release();
+    if (e != MW_OK) { ext_error(e, true); return; }
+    char msg[300];
+    snprintf(msg, sizeof(msg), TX(XSTR_EXT_LOADED), MW_EXT_VERSION);
+    mw_ui_message(T(STR_SUCCESS), msg);
+}
+
+void mw_settings_ext_staged(void) {
+    if (!mw_ext_staged()) return;
+    s_ext_stage = s_ext_pm = -1;
+    const mw_err_t e = mw_ext_store_staged(ext_prog);
+    mw_ui_progress_close();
+    if (e != MW_OK) { ext_error(e, true); return; }
+    char msg[300];
+    snprintf(msg, sizeof(msg), TX(XSTR_EXT_LOADED), MW_EXT_VERSION);
+    mw_ui_message(TX(XSTR_EXT_TITLE), msg);
+}
+
+static void ext_check(void) {
+    char name[MW_SD_ENTRY_NAME];
+    if (!ext_card() || !ext_find(name, sizeof(name))) return;
+    s_ext_stage = s_ext_pm = -1;
+    const mw_err_t e = mw_ext_check_card(name, ext_prog);
+    mw_ui_progress_close();
+    mw_sd_release();
+    if (e != MW_OK) { ext_error(e, false); return; }
+    char msg[200];
+    snprintf(msg, sizeof(msg), TX(XSTR_EXT_CHECKED), MW_EXT_VERSION);
+    mw_ui_message(T(STR_SUCCESS), msg);
+}
+
+static void ext_write(void) {
+    MW_PSRAM_STATIC(char, msg, [600]);
+    if (!ext_card()) return;
+    snprintf(msg, sizeof(msg), TX(XSTR_EXT_WRITE_Q), MW_EXT_FILE_PFX, MW_EXT_VERSION, MW_EXT_FILE_SFX);
+    if (!mw_ui_confirm(TX(XSTR_EXT_TITLE), msg, T(STR_NEXT), T(STR_CANCEL))) {
+        mw_sd_release();
+        return;
+    }
+    s_ext_stage = s_ext_pm = -1;
+    const mw_err_t e = mw_ext_write_card(ext_prog);
+    mw_ui_progress_close();
+    mw_sd_release();
+    if (e != MW_OK) { ext_error(e, false); return; }
+    snprintf(msg, sizeof(msg), TX(XSTR_EXT_WRITTEN), MW_EXT_FILE_PFX, MW_EXT_VERSION, MW_EXT_FILE_SFX);
+    mw_ui_message(T(STR_SUCCESS), msg);
+}
+
+void mw_settings_ext(void) {
+    enum { E_LOAD, E_WRITE, E_CHECK, E_REMOVE, E_INFO };
+    int focus = 0;
+    for (;;) {
+        const bool fw = mw_ext_embedded();
+        const bool keep = mw_ext_can_store() && !fw;
+        // With the archive inside the firmware one kept before is only in the way.
+        const mw_ext_state_t st = mw_ext_can_store() ? mw_ext_state() : MW_EXT_NONE;
+        const char* items[5];
+        const char* icons[5];
+        int act[5];
+        int n = 0;
+        if (fw || st == MW_EXT_STORED) {
+            items[n] = TX(XSTR_EXT_WRITE); icons[n] = LV_SYMBOL_SD_CARD; act[n++] = E_WRITE;
+        } else if (keep) {
+            items[n] = TX(XSTR_EXT_LOAD); icons[n] = LV_SYMBOL_DOWNLOAD; act[n++] = E_LOAD;
+        }
+        items[n] = TX(XSTR_EXT_CHECK); icons[n] = LV_SYMBOL_OK; act[n++] = E_CHECK;
+        if (st != MW_EXT_NONE) {
+            items[n] = TX(XSTR_EXT_REMOVE); icons[n] = LV_SYMBOL_TRASH; act[n++] = E_REMOVE;
+        }
+        items[n] = TX(XSTR_EXT_INFO); icons[n] = LV_SYMBOL_LIST; act[n++] = E_INFO;
+        char sub[160];
+        snprintf(sub, sizeof(sub), TX(fw ? XSTR_EXT_SUB_FW : !keep ? XSTR_EXT_SUB_CARD :
+                                      st == MW_EXT_STORED ? XSTR_EXT_SUB_HAVE :
+                                      st == MW_EXT_OLD ? XSTR_EXT_SUB_OLD : XSTR_EXT_SUB_NONE),
+                 MW_EXT_VERSION);
+        mw_menu_t mm;
+        memset(&mm, 0, sizeof(mm));
+        mm.title = TX(XSTR_EXT_TITLE);
+        mm.subtitle = sub;
+        mm.items = items;
+        mm.icons = icons;
+        mm.count = n;
+        mm.initial = focus < n ? focus : 0;
+        mm.back = true;
+        mm.with_status = true;
+        const int r = mw_ui_menu_run(&mm);
+        if (r < 0) return;
+        focus = r;
+        switch (act[r]) {
+        case E_LOAD:   ext_load();       break;
+        case E_WRITE:  ext_write();     break;
+        case E_CHECK:  ext_check();      break;
+        case E_REMOVE:
+            if (mw_ui_confirm(TX(XSTR_EXT_TITLE), TX(XSTR_EXT_REMOVE_Q), TX(XSTR_EXT_REMOVE),
+                              T(STR_CANCEL))) {
+                const mw_err_t e = mw_ext_remove();
+                if (e != MW_OK) ext_error(e, true);
+                else mw_ui_message(TX(XSTR_EXT_TITLE), TX(XSTR_EXT_REMOVED));
+            }
+            break;
+        default: {
+            MW_PSRAM_STATIC(char, info, [900]);
+            snprintf(info, sizeof(info), TX(XSTR_EXT_INFO_TEXT), MW_EXT_VERSION);
+            mw_ui_message(TX(XSTR_EXT_TITLE), info);
+            break;
+        }
+        }
+    }
+}
+
 // 0.3.29 (owner's ask): Format SD = erase the whole card, read it all back
 // (blank?), then a new FAT; the progress page (with the logo) all the way.
 static int s_fmt_stage = -1, s_fmt_pm = -1;
@@ -2802,6 +2981,10 @@ void mw_screen_settings_run(void) {
 
         case SET_BACKUP:
             mw_settings_backup();
+            break;
+
+        case SET_EXT:
+            mw_settings_ext();
             break;
 
         case SET_EFUSE:

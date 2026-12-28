@@ -87,6 +87,15 @@ lay_decide full "$BOARD_MB" coldpunk.bin
 saf_warn
 saf_one_slot
 
+# 0.3.58: the Chrome extension, when this firmware does not hold it itself:
+# only on a board without wallets, into the second firmware slot (what was
+# there is lost). The device takes it into its storage after the first login.
+EXT_ARGS=""
+if [ -f chrome-extension.zip ] && [ "$LAYOUT" = 16 ] && [ "${ST_EMPTY:-}" = 1 ]; then
+    EXT_ARGS="$(printf '0x%x' "$(lay_col "$LAYOUT" 6)") chrome-extension.zip"
+    echo "The storage is empty: the Chrome extension is written too."
+fi
+
 # shellcheck disable=SC2086
 "$ESPTOOL" --chip esp32s3 $PORT_ARGS --baud "$BAUD" \
     --before "$BEFORE" --after hard-reset \
@@ -94,7 +103,7 @@ saf_one_slot
     0x0 bootloader.bin \
     0x8000 partitions.bin \
     0xe000 boot_app0.bin \
-    0x10000 coldpunk.bin
+    0x10000 coldpunk.bin $EXT_ARGS
 
 echo "Written and verified (esptool compared every image with the flash)."
 echo "Done. The board restarts with the new firmware; Settings -> Firmware check"

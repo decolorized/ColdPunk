@@ -420,6 +420,14 @@ typedef enum {
     XSTR_PMS_OFF,
     XSTR_PMS_ABSENT,
     XSTR_PMS_ERR,
+    // 0.3.58: the Chrome extension kept on the device (wallet/ext_pack.h)
+    XSTR_EXT_TITLE, XSTR_EXT_SUB_NONE, XSTR_EXT_SUB_HAVE, XSTR_EXT_SUB_OLD,
+    XSTR_EXT_SUB_CARD, XSTR_EXT_SUB_FW, XSTR_EXT_STORED_RAW, XSTR_EXT_LOAD, XSTR_EXT_WRITE, XSTR_EXT_CHECK,
+    XSTR_EXT_REMOVE, XSTR_EXT_REMOVE_Q, XSTR_EXT_ST_CHECK, XSTR_EXT_ST_STORE,
+    XSTR_EXT_ST_CARD, XSTR_EXT_ST_VERIFY, XSTR_EXT_NOT_FOUND, XSTR_EXT_OTHER_VER,
+    XSTR_EXT_BAD, XSTR_EXT_NO_ROOM, XSTR_EXT_SD_FULL, XSTR_EXT_FAIL,
+    XSTR_EXT_LOADED, XSTR_EXT_WRITTEN, XSTR_EXT_CHECKED, XSTR_EXT_REMOVED, XSTR_EXT_WRITE_Q,
+    XSTR_EXT_INFO, XSTR_EXT_INFO_TEXT,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -814,6 +822,10 @@ void mw_settings_firmware_check(bool recovery);
 void mw_settings_fw_sd_update(void);
 // 0.3.27: device backup to the SD card (Settings > Firmware, recovery menu).
 void mw_settings_backup(void);
+// 0.3.58: keep / check / remove the Chrome extension (wallet/ext_pack.h).
+void mw_settings_ext(void);
+// After the login: the zip flash.sh / flash.bat left in the second slot.
+void mw_settings_ext_staged(void);
 // Recovery mode while the password cannot be checked (its record is damaged,
 // lost or from a newer firmware, or there is none): the backup menu with
 // only this device's copies, check and restore, no password asked. Does
