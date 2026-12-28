@@ -8,7 +8,7 @@
 
 - Прошивка холодного кошелька Monero (polyseed и старый 25-словный seed; импорт BIP39 Trezor/Cake/Unstoppable и SLIP-39 Trezor с 0.3.33) для ESP32-S3.
 - Arduino: esp32 core 3.3.11, LVGL 9.6 (предупреждения об устаревших API были и раньше, это не ошибки), Arduino_GFX 1.4.x.
-- Текущая версия прошивки: 0.3.58 (`MW_FIRMWARE_VERSION` в `src/config/app_config.h`).
+- Текущая версия прошивки: 0.3.59 (`MW_FIRMWARE_VERSION` в `src/config/app_config.h`).
 
 ## Где лежит
 
@@ -465,3 +465,14 @@ wiring.py перерисован: ESP32-S3 DevKitC-1 по центру с реа
 - Если не влезло (`EXT=auto|on|off` в coldpunk.conf, `src/config/ext_config.h`): сжатый zip 2,61 МБ в разделе storage, с SD или по кабелю: `flash.bat`/`flash.sh` пишут `chrome-extension.zip` в app1, только раскладка 16 и только при пустом storage; после входа устройство переносит его в storage. На 8ab, 4ab, 4 места нет: только проверка zip на SD.
 - Код: `src/wallet/ext_pack.*`, `ext_pack_esp32.cpp`, меню `mw_settings_ext` в `screen_settings.cpp`, `mw_settings_ext_staged` в `flows.cpp`. Новая версия дополнения: `python tools/build/pack_ext.py`, потом сборка прошивки.
 - Проверено: тест `test_ext_pack` (108367 проверок, и с ASAN/UBSAN), файлы из прошивки побайтно равны dist 0.3.1; сборки arduino-cli для ES3C28P: раскладка 16 с дополнением 3,48 МБ и без него 1,69 МБ, раскладка 8 (один раздел) с Bluetooth 3,74 МБ, 8ab 1,69 МБ; `lib.sh` и `flash.sh` на заглушках, `layout.ps1` в PowerShell 7 на Linux. НЕ проверено: настоящая плата, экраны меню, `build.bat`, `lib.bat`, `flash.bat`. Прошивальщик на сайте zip в пустое устройство не пишет, с дополнением внутри прошивки это и не нужно.
+
+### 2026-12-28, прошивка 0.3.59: внутри дополнение 0.4.0
+- Перезапущен `tools/build/pack_ext.py`: `ext_data.c`, `ext_archive.h`, `res/chrome-extension/ColdPunk-Wallet-0.4.0.zip` (SHA-256 c5065c2789f55ea9096d9f9c8620e7694d917800793d66f2e58be88997b95c49). Именно этот файл должен лежать и на сайте, иначе прошивка его не узнает. В тексте после записи на SD добавлено, что `index.html` открывается без установки.
+- Проверено: `test_ext_pack`, сборки arduino-cli для ES3C28P: раскладка 16 без Bluetooth 3547311 байт, раскладка 8 (один раздел) с Bluetooth 3813034 байт из 4194304. На плате не проверено.
+
+### 2026-12-28, дополнение Chrome 0.4.0: та же папка как веб-страница, кошелёк на сайте
+- Просьба владельца: «Сделай еще и web страницу в пакете, чтобы значительно места не добавляла и выложи кошелек на сайт». Одна папка `dist` работает как дополнение, как страница https-сайта и как файл с диска (двойной щелчок по `index.html`). Отличия собраны в `src/platform.js`. Пакет вырос примерно на 0,1 МБ.
+- Имена в dist: `index.html` вместо `app.html`, `monero.wasm.js` вместо `monero.wasm`, `cn.wasm` внутри `app.js` (исходный в `native/`). Старые файлы перенесены в `backups/chrome-extension-0.3.1`.
+- Узлы по умолчанию: убраны hashvault:18081 и stormycloud:18089 (самоподписанные сертификаты). Странице нужен узел с CORS: cakewallet:18081, node.sethforprivacy.com. stackwallet CORS не даёт, он только в дополнении. Данные дополнения, сайта и файла с диска раздельные.
+- Сайт (new3, fix38): `site/wallet/`, кнопка Wallet на всех страницах, экран `web-wallet` в терминальной версии, раздача готовых `.br` и имя zip с версией в `app.py`, `tests/test_wallet_page.py`. Обновление: `node tools/site.mjs <new3> <zip>` с тем же zip, что в прошивке. На сервер выкладывает владелец.
+- Проверено в Chromium с прошивкой, собранной для ПК, и учебным узлом: полная оплата по HID, COM, Bluetooth как дополнение и как страница, HID и Bluetooth через сервер сайта. НЕ проверено: настоящая плата, Chrome на Windows и Android, настоящий платёж, живой сервер.

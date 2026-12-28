@@ -3,16 +3,17 @@
 import { createWalletFull, openWalletFull, LibraryUtils, MoneroKeyImage, MoneroWalletListener } from 'monero-ts';
 import { fromHex, toHex, isKind, openKeyImages, outputKeys, signedPayment, withKeyImages } from './monerofile.js';
 import { decode } from './address.js';
+import { isExtension, loadMonero } from './platform.js';
 
 export const NODES = {
-  0: ['https://xmr-node.cakewallet.com:18081', 'https://node.sethforprivacy.com', 'https://nodes.hashvault.pro:18081', 'https://xmr.stormycloud.org:18089'],
+  // The last one does not let web pages read its answers (no CORS), the extension may.
+  0: ['https://xmr-node.cakewallet.com:18081', 'https://node.sethforprivacy.com', ...(isExtension ? ['https://monero.stackwallet.com:18081'] : [])],
   1: ['http://127.0.0.1:28081'], 2: ['http://127.0.0.1:38081'],
 };
 const fail = (code, detail) => { throw Object.assign(new Error(detail || code), { code, detail }); };
 const bytes = v => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
 const HF_STOP = 16;                         // the last network version the device can sign for
 
-LibraryUtils.setWorkerLoader(() => new Worker('monero.worker.js'));
 
 export async function rpc(node, method, params) {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15000);
@@ -40,6 +41,7 @@ export class Engine extends EventTarget {
   #lock(f) { const p = this.busy.then(f, f); this.busy = p.catch(() => {}); return p; }
 
   async open(node) {
+    LibraryUtils.setWorkerLoader(await loadMonero());
     const { address, network, viewKey, restoreHeight, filePassword } = this.wallet.meta;
     const base = { networkType: network, password: filePassword, server: { uri: node }, proxyToWorker: true };
     const c = await this.wallet.loadCache();

@@ -7,6 +7,7 @@ import { sha256, sha512 } from '@noble/hashes/sha2.js';
 import { extract, expand } from '@noble/hashes/hkdf.js';
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { LinkError } from './linkerror.js';
+import { VERSION } from './platform.js';
 
 const uuid = x => 'ac44b99c-f74b-4a07-8bda-81662550edd' + x;
 const SVC = uuid('8'), RX = uuid('9'), TX = uuid('a'), INFO = uuid('b');
@@ -248,7 +249,7 @@ export class Ble {
       try {
         const paired = s.pairs && known.length;
         const secret = paired ? { priv: unhex(pairing.priv), devs: known.map(d => unhex(d.key)) } : { code: await this.#code(s, attempt) };
-        const { dev, canPair } = await s.handshake(this.name, `ColdPunk Wallet ${chrome.runtime.getManifest().version}`, secret);
+        const { dev, canPair } = await s.handshake(this.name, `ColdPunk Wallet ${VERSION}`, secret);
         s.onPaired = async key => {
           pairing.devs = pairing.devs.filter(d => d.id !== dev && d.key !== hexOf(key)).concat({ id: dev, key: hexOf(key) });
           await this.opt.savePairing(); this.opt.onPairing('done');

@@ -42,9 +42,9 @@ def deflate(data):
 
 def files_of(dist):
     # Like next to like, xz gains by it: text, then WASM, then pictures.
-    rank = {".wasm": 1, ".png": 2}
+    rank = {".png": 2}
     names = sorted((p.relative_to(dist).as_posix() for p in dist.rglob("*") if p.is_file()),
-                   key=lambda n: (rank.get(Path(n).suffix, 0), n))
+                   key=lambda n: (1 if ".wasm" in n else rank.get(Path(n).suffix, 0), n))
     return [(n.encode("ascii"), (dist / n).read_bytes()) for n in names]
 
 

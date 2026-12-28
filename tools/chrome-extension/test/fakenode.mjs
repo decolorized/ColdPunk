@@ -130,6 +130,8 @@ export function makeNode({ spendPub, viewSec, blocks = 260, log = () => {}, dela
   const srv = http.createServer((q, s) => {
     const c = []; q.on('data', d => c.push(d)); q.on('end', async () => {
       const body = cat(c), u = q.url; let r, isBin = u.endsWith('.bin') && !u.includes('pool_hashes');
+      s.setHeader('Access-Control-Allow-Origin', '*'); s.setHeader('Access-Control-Allow-Headers', 'content-type');
+      if (q.method === 'OPTIONS') return s.end();
       try {
         if (isBin) r = bin(u, unpack(body));
         else if (u === '/json_rpc') { const j = JSON.parse(body); const x = rpc(j.method, j.params); r = x ? { jsonrpc: '2.0', id: j.id, result: x } : { jsonrpc: '2.0', id: j.id, error: { code: -32601, message: 'Method not found' } }; }

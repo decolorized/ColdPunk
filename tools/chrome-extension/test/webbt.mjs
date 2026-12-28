@@ -30,7 +30,7 @@ try {
   bt.on('BluetoothEmulation.descriptorOperationReceived', e => bt.send('BluetoothEmulation.simulateDescriptorOperationResponse', { descriptorId: e.descriptorId, type: e.type, code: 0 }).catch(quiet));
   let chosen = false; await dev.send('DeviceAccess.enable');
   dev.on('DeviceAccess.deviceRequestPrompted', e => { if (e.devices.length && !chosen) { chosen = true; dev.send('DeviceAccess.selectPrompt', { id: e.id, deviceId: e.devices[0].id }); } });
-  await page.goto(`chrome-extension://${new URL(sw.url()).host}/app.html`);
+  await page.goto(`chrome-extension://${new URL(sw.url()).host}/index.html`);
   await page.getByRole('button', { name: 'Connect by Bluetooth' }).click();
   await page.locator('input.code').waitFor({ timeout: 15000 }).catch(async e => { console.log(ops, await page.locator('.error').allInnerTexts()); throw e; });
   assert.equal(frames[0].toString('hex'), '0200000000' + Buffer.from(Uint32Array.of(300064).buffer).toString('hex'));

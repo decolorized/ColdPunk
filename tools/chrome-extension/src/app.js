@@ -2,6 +2,8 @@ import qrcode from 'qrcode-generator';
 import { t, has, setLang, locale } from './i18n.js';
 import { Device, STATE } from './link.js';
 import { newPairing } from './ble.js';
+import { VERSION, allowHost, isExtension, keepData, onSite, readConf, writeConf } from './platform.js';
+import cn from '../native/cn.wasm';
 import { Vault } from './vault.js';
 import { Engine, NODES, checkNode } from './engine.js';
 import { initNative, toHex } from './monerofile.js';
@@ -13,7 +15,7 @@ const NET = ['mainnet', 'testnet', 'stagenet'];
 const root = document.getElementById('app');
 const device = new Device();
 const conf = { lang: navigator.language.startsWith('ru') ? 'ru' : 'en', lockMin: 15, node: {}, link: 'hid' };
-const setConf = o => { Object.assign(conf, o); return chrome.storage.local.set({ conf }); };
+const setConf = o => { Object.assign(conf, o); return writeConf(conf); };
 const err = code => Object.assign(new Error(code), { code });
 
 let vault, wallet, engine, data, pairing = newPairing(), sync = { state: 'idle' }, page = 'home', upgrade = false;
@@ -106,7 +108,7 @@ function askCode(attempt, name, signal) {
 }
 // How the device is connected: the buttons name it, Settings change it.
 const KINDS = { hid: 'usb', serial: 'com', ble: 'ble' };
-const hasBle = !!navigator.bluetooth;
+const HAS = { hid: !!navigator.hid, serial: !!navigator.serial, ble: !!navigator.bluetooth }, hasBle = HAS.ble;
 let offered = false;                                 // the device shows “Remember this PC” now
 const bleHint = () => conf.link === 'ble' && (!device.connected || offered) && h('p.dim', {}, t(device.connected ? 'pairOffer' : 'bleHint'));
 // Which way the next request goes: shown and changed right where it is sent.
@@ -116,7 +118,7 @@ function linkChoice() {
   const box = h('div.via', {}, field(t('link'), s), bleHint());
   return box;
 }
-const linkOptions = () => Object.entries(KINDS).filter(([k]) => k !== 'ble' || hasBle).map(([k, n]) => h('option', { value: k }, t('link_' + n)));
+const linkOptions = () => Object.entries(KINDS).filter(([k]) => HAS[k]).map(([k, n]) => h('option', { value: k }, t('link_' + n)));
 // A window over the page while the person answers on the device.
 async function onDevice(body, f) {
   const ctl = new AbortController();
@@ -164,8 +166,8 @@ function welcome() {
   };
   show(vault ? nav() : brand(langSwitch()), h('main', {}, vault && backHome(),
     h('h1', {}, vault ? t('addWallet') : 'ColdPunk Wallet'), h('p.lead', {}, t(vault ? 'addText' : 'lead')),
-    h('section.card', {}, h('ol', {}, h('li', {}, t('s1')), h('li', {}, t('s2')), h('li', {}, t('s3'))),
-      h('div.row', {}, button(t('connect'), via('hid'), '.main'), button(t('connectSerial'), via('serial')), hasBle && button(t('connectBle'), via('ble'))),
+    !Object.values(HAS).some(Boolean) ? h('section.card', {}, h('p', {}, t('noDevices'))) : h('section.card', {}, h('ol', {}, h('li', {}, t(HAS.hid || HAS.serial ? 's1' : 's1ble')), h('li', {}, t('s2')), h('li', {}, t('s3'))),
+      h('div.row', {}, HAS.hid && button(t('connect'), via('hid'), '.main'), HAS.serial && button(t('connectSerial'), via('serial')), hasBle && button(t('connectBle'), via('ble'), HAS.hid ? '' : '.main')),
       hasBle && h('p.dim', {}, t('bleHint'))),
     h('details', {}, h('summary', {}, t('noUsb')), h('section.card', {}, h('p', {}, t('sdHint')), h('div.row', {},
       button(t('pickFile'), async () => {
@@ -173,7 +175,9 @@ function welcome() {
         const address = s.match(/\b[1-9A-HJ-NP-Za-km-z]{95}\b/)?.[0], viewKey = s.match(/\b[0-9a-f]{64}\b/)?.[0];
         if (!address || !viewKey) throw err('noData');
         await setup({ address, viewKey, restoreHeight: Number(s.match(/height\D{0,12}(\d+)/i)?.[1] || 0), name: s.match(/^Wallet:\s*(.+?)\s*$/m)?.[1] });
-      }), button(t('manual'), async () => setup({ address: '', viewKey: '', restoreHeight: 0, manual: true })))))));
+      }), button(t('manual'), async () => setup({ address: '', viewKey: '', restoreHeight: 0, manual: true }))))),
+    // Whoever serves a page can change it: a copy of one's own depends on nobody.
+    onSite && !vault && h('p.dim.site', {}, t('siteText') + ' ', h('a', { href: 'ColdPunk-Wallet.zip', download: '' }, t('siteGet')))));
 }
 
 function nodePicker(network, current) {
@@ -182,13 +186,13 @@ function nodePicker(network, current) {
   const sel = h('select', { onchange: () => { url.hidden = sel.value !== ''; } }, list.map(u => h('option', { value: u }, new URL(u).host)), h('option', { value: '' }, t('customNode')));
   sel.value = other ? '' : current ?? list[0];
   return {
-    el: h('div', {}, field(t('node'), sel, t('nodeHint')), url),
+    el: h('div', {}, field(t('node'), sel, t('nodeHint') + (isExtension ? '' : ' ' + t('nodeCors'))), url),
     // Must run straight from the click: Chrome asks for access to a new host.
     async take() {
       const v = sel.value || url.value.trim().replace(/\/+$/, '');
       let u; try { u = new URL(v); } catch { throw err('nodeUrl'); }
       if (!/^https?:$/.test(u.protocol) || u.username) throw err('nodeUrl');
-      if (!await chrome.permissions.request({ origins: [`${u.protocol}//${u.hostname}/*`] })) throw err('permission');
+      if (!await allowHost(u)) throw err('permission');
       return u.origin + u.pathname.replace(/\/+$/, '');
     },
   };
@@ -208,6 +212,7 @@ function setup(w) {
     if (vault?.find(w.address)) throw err('haveWallet');
     const pw = !vault && newPassword(p1, p2), url = await node.take();
     await checkNode(url, w.network);
+    keepData();
     const v = vault ?? await Vault.create(pw);
     await closeWallet();
     wallet = await v.add({ address: w.address, viewKey: w.viewKey, network: w.network, name: nm.value.trim(), restoreHeight: Math.max(0, Math.floor(+ht.value || 0)), filePassword: toHex(crypto.getRandomValues(new Uint8Array(32))), notes: {} });
@@ -454,7 +459,7 @@ function settings() {
       if (!await ask(t('removeText'), t('removeGo'))) return;
       const { id } = wallet; await closeWallet(); await vault.remove(id);
       if (vault.current) await openCurrent(); else { await stop(); await Vault.erase(); welcome(); } }, '.danger')),
-    h('p.dim', {}, t('version', chrome.runtime.getManifest().version)));
+    h('p.dim', {}, t('version', VERSION)));
 }
 
 async function closeWallet() { const e = engine; engine = data = wallet = undefined; sync = { state: 'idle' }; upgrade = false; await e?.close(); }
@@ -467,10 +472,11 @@ for (const e of ['pointerdown', 'keydown']) addEventListener(e, touch, true);
 setInterval(() => { if (engine && Date.now() - seen > conf.lockMin * 60000 && !engine.progress && !document.querySelector('dialog')) lock(); }, 10000);
 
 // One tab at a time: two would overwrite each other's scan.
-navigator.locks.request('coldpunk-wallet', { ifAvailable: true }, async held => {
-  Object.assign(conf, (await chrome.storage.local.get('conf')).conf); setLang(conf.lang);
+if (!isSecureContext) show(brand(), h('main', {}, h('p.lead', {}, t('needHttps')))); else navigator.locks.request('coldpunk-wallet', { ifAvailable: true }, async held => {
+  Object.assign(conf, await readConf()); setLang(conf.lang);
+  if (!HAS[conf.link]) conf.link = Object.keys(HAS).find(k => HAS[k]) ?? 'hid';
   if (!held) { show(brand(), h('main', {}, h('p.lead', {}, t('otherTab')))); return; }
-  await initNative(await (await fetch('cn.wasm')).arrayBuffer());
+  await initNative(cn);
   route();
   await new Promise(() => {});
 });

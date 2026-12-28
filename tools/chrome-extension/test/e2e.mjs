@@ -1,20 +1,21 @@
 // The built extension in a real Chromium, against the firmware's own code
 // (devsim) behind a mocked navigator.hid / navigator.serial and a fake node.
-// Usage: CHROME=... DEVSIM=... [NODE=https://…] node test/e2e.mjs [hid|serial|ble] [shots folder]
+// Usage: CHROME=... DEVSIM=... [NODE=https://…] [PAGE=site|file|http://…/wallet/] node test/e2e.mjs [hid|serial|ble] [shots folder]
+// PAGE: not as an extension but as a page of a web site or a file of a folder.
 import { chromium } from 'playwright-core';
 import { spawn, execFileSync } from 'node:child_process';
 import { ed25519 } from '@noble/curves/ed25519.js';
-import fs from 'node:fs'; import path from 'node:path'; import assert from 'node:assert';
+import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import assert from 'node:assert';
 import { build, cobsEncode, cobsDecode, parse as parseMsg } from '../src/link.js';
 import { makeNode } from './fakenode.mjs';
-const { CHROME, DEVSIM } = process.env, kind = process.argv[2] || 'hid', shots = process.argv[3], dist = path.resolve('dist');
+const { CHROME, DEVSIM, PAGE } = process.env, kind = process.argv[2] || 'hid', shots = process.argv[3], dist = path.resolve('dist');
 const le = b => Buffer.from(b, 'hex').reduceRight((n, x) => n * 256n + BigInt(x), 0n);
 const [sp, vw] = execFileSync(DEVSIM, ['--keys']).toString().trim().split('\n');
 const node = makeNode({ spendPub: ed25519.Point.BASE.multiply(le(sp)).toBytes(), viewSec: Buffer.from(vw, 'hex'), log: console.log });
 await new Promise(r => node.srv.listen(0, '127.0.0.1', r));
 const nodeUrl = 'http://127.0.0.1:' + node.srv.address().port;
 const prof = fs.mkdtempSync('/tmp/cpw-');
-const ctx = await chromium.launchPersistentContext(prof, { executablePath: CHROME, headless: true, locale: 'en-US', viewport: { width: 900, height: 900 }, acceptDownloads: true, ...(process.env.NODE && process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY } } : {}), args: ['--headless=new', `--disable-extensions-except=${dist}`, `--load-extension=${dist}`] });
+const ctx = await chromium.launchPersistentContext(prof, { executablePath: CHROME, headless: true, locale: 'en-US', viewport: { width: 900, height: 900 }, acceptDownloads: true, ...(process.env.NODE && process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY, bypass: '127.0.0.1' } } : {}), args: ['--headless=new', ...(PAGE ? [] : [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`])] });
 let dev, devLog = [], flags = [];
 const page = await ctx.newPage();
 const startDev = () => {
@@ -59,8 +60,14 @@ await ctx.addInitScript(kind => {
   }
 }, kind);
 page.on('pageerror', e => console.log('PAGE ERROR', e.message)); page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') console.log('  console', m.text().slice(0, process.env.TRACE ? 1500 : 300)); });
-const sw = ctx.serviceWorkers()[0] ?? await ctx.waitForEvent('serviceworker');
-const url = `chrome-extension://${new URL(sw.url()).host}/app.html`;
+const site = PAGE === 'site' && http.createServer((q, s) => {
+  const f = path.join(dist, q.url === '/' ? 'index.html' : q.url), type = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png' }[path.extname(f)];
+  if (!type || !fs.existsSync(f)) { s.statusCode = 404; return s.end(); }
+  s.setHeader('Content-Type', type); s.end(fs.readFileSync(f));
+});
+if (site) await new Promise(r => site.listen(0, '127.0.0.1', r));
+const url = PAGE === 'site' ? `http://127.0.0.1:${site.address().port}/` : PAGE === 'file' ? `file://${dist}/index.html` : PAGE ? PAGE
+  : `chrome-extension://${new URL((ctx.serviceWorkers()[0] ?? await ctx.waitForEvent('serviceworker')).url()).host}/index.html`;
 const shot = async n => { if (shots) await page.screenshot({ path: `${shots}/${n}.png` }); };
 const click = (n, o) => page.getByRole('button', { name: n, exact: true }).first().click({ timeout: 15000, ...o });
 // wallet2 remembers the height of the node for 30 s: a block just made may need one more look.
@@ -179,8 +186,8 @@ try {
   await page.locator('input[type=password]').first().fill('correct horse'); await click('Unlock'); await page.waitForFunction(() => /^1\.[134]/.test(document.querySelector('.big')?.innerText), null, { timeout: 20000 }); step('lock and unlock keep the data');
   await click('Settings'); await page.locator('.card select').nth(2).selectOption('ru'); await text('Настройки'); await shot('9-settings-ru'); step('Russian');
   const p2 = await ctx.newPage(); await p2.goto(url); await p2.locator('.lead').waitFor(); console.log('  second tab:', await p2.locator('.lead').innerText()); await p2.close();
-  const dump = await page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('coldpunk'); q.onsuccess = () => r(q.result); }); const s = db.transaction('kv').objectStore('kv'); const all = await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result); }); const out = []; const walk = v => { if (v instanceof ArrayBuffer) out.push(new TextDecoder('latin1').decode(v)); else if (v && typeof v === 'object') Object.values(v).forEach(walk); }; all.forEach(walk); return out.join('|') + JSON.stringify(await chrome.storage.local.get()); });
+  const dump = await page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('coldpunk'); q.onsuccess = () => r(q.result); }); const s = db.transaction('kv').objectStore('kv'); const all = await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result); }); const out = []; const walk = v => { if (v instanceof ArrayBuffer) out.push(new TextDecoder('latin1').decode(v)); else if (v && typeof v === 'object') Object.values(v).forEach(walk); }; all.forEach(walk); return out.join('|') + JSON.stringify(globalThis.chrome?.storage ? await chrome.storage.local.get() : { ...localStorage }); });
   assert(!dump.includes(vw) && !dump.includes(Buffer.from(vw, 'hex').toString('latin1'))); step('view key is not stored in the clear');
   console.log('ALL OK');
 } catch (e) { if (e === 'done') console.log('ALL OK'); else { console.log('FAILED', e.message.slice(0, 600)); console.log(devLog.slice(-8).join('\n')); if (shots) await page.screenshot({ path: `${shots}/fail.png` }); process.exitCode = 1; } }
-finally { dev?.kill(); await ctx.close(); node.srv.close(); fs.rmSync(prof, { recursive: true, force: true }); }
+finally { dev?.kill(); if (site) site.close(); await ctx.close(); node.srv.close(); fs.rmSync(prof, { recursive: true, force: true }); }
