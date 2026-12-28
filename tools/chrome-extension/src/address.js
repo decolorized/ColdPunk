@@ -23,3 +23,8 @@ export function decode(address) {
   if ((kind === 'integrated') !== (n === 73)) return null;
   return { network, kind, spend: toHex(b.subarray(1, 33)), view: toHex(b.subarray(33, 65)) };
 }
+// monero:<address>?tx_amount=…&tx_description=…, or a bare address.
+export function parseUri(text) {
+  const m = /^\s*(?:monero:(?:\/\/)?)?([^\s?]+)(?:\?(\S*))?\s*$/i.exec(text), q = new URLSearchParams(m?.[2]);
+  return m && { address: m[1], amount: q.get('tx_amount') ?? '', note: q.get('tx_description') || q.get('recipient_name') || '' };
+}

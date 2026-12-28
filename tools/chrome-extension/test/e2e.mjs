@@ -8,6 +8,7 @@ import { ed25519 } from '@noble/curves/ed25519.js';
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path'; import assert from 'node:assert';
 import { build, cobsEncode, cobsDecode, parse as parseMsg } from '../src/link.js';
 import { makeNode } from './fakenode.mjs';
+import qrcode from 'qrcode-generator'; import decodeQR from 'qr/decode.js'; import { encode, Decoder } from '../src/ur.js';
 const { CHROME, DEVSIM, PAGE } = process.env, kind = process.argv[2] || 'hid', shots = process.argv[3], dist = path.resolve('dist');
 const le = b => Buffer.from(b, 'hex').reduceRight((n, x) => n * 256n + BigInt(x), 0n);
 const [sp, vw] = execFileSync(DEVSIM, ['--keys']).toString().trim().split('\n');
@@ -15,7 +16,7 @@ const node = makeNode({ spendPub: ed25519.Point.BASE.multiply(le(sp)).toBytes(),
 await new Promise(r => node.srv.listen(0, '127.0.0.1', r));
 const nodeUrl = 'http://127.0.0.1:' + node.srv.address().port;
 const prof = fs.mkdtempSync('/tmp/cpw-');
-const ctx = await chromium.launchPersistentContext(prof, { executablePath: CHROME, headless: true, locale: 'en-US', viewport: { width: 900, height: 900 }, acceptDownloads: true, ...(process.env.NODE && process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY, bypass: '127.0.0.1' } } : {}), args: ['--headless=new', ...(PAGE ? [] : [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`])] });
+const ctx = await chromium.launchPersistentContext(prof, { executablePath: CHROME, headless: true, locale: 'ru-RU', viewport: { width: 900, height: 900 }, acceptDownloads: true, ...(process.env.NODE && process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY, bypass: '127.0.0.1' } } : {}), args: ['--headless=new', ...(PAGE ? [] : [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`])] });
 let dev, devLog = [], flags = [];
 const page = await ctx.newPage();
 const startDev = () => {
@@ -75,9 +76,36 @@ const until = async f => { for (let k = 0; ; k++) { await click('Refresh'); awai
 const check = 'Sync key images', agree = async () => { await text('Send this payment?'); await click('Confirm and send'); };
 const text = s => page.getByText(s).first().waitFor({ timeout: 25000 });
 const big = () => page.locator('.big').innerText();
+// The camera: a canvas with the codes given to show(), one after another.
+await page.addInitScript(() => {
+  const c = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 }), g = c.getContext('2d'); let list = [], k = 0; window.__camOn = 0;
+  setInterval(() => { g.fillStyle = '#555'; g.fillRect(0, 0, 1280, 720); const m = list.length && list[k++ % list.length]; if (!m) return; const n = m.length + 8, s = Math.floor(640 / n), x0 = 300, y0 = 30;
+    g.fillStyle = '#eee'; g.fillRect(x0, y0, n * s, n * s); g.fillStyle = '#111'; m.forEach((r, y) => [...r].forEach((v, x) => v === '1' && g.fillRect(x0 + (x + 4) * s, y0 + (y + 4) * s, s, s))); }, 80);
+  window.__cam = l => { list = l; k = 0; };
+  navigator.mediaDevices.getUserMedia = async () => { if (window.__camErr) throw new DOMException('', window.__camErr); const s = c.captureStream(25); window.__camOn++; for (const t of s.getTracks()) { const stop = t.stop.bind(t); t.stop = () => { if (t.readyState === 'live') window.__camOn--; stop(); }; } return s; };
+});
+const camera = async (...texts) => page.evaluate(l => window.__cam(l), texts.map(s => { const q = qrcode(0, 'M'); q.addData(s); q.make(); const n = q.getModuleCount(); return Array.from({ length: n }, (_, y) => Array.from({ length: n }, (_, x) => +q.isDark(y, x)).join('')); }));
+const camOff = async () => { await page.waitForFunction(() => window.__camOn === 0, null, { timeout: 3000 }); await camera(); };
+// What the camera of the device sees in the window with the changing code.
+const readCodes = async () => {
+  for (const d = new Decoder(), end = Date.now() + 90000; Date.now() < end;) {
+    const [box, path] = await page.locator('dialog .qr').evaluate(s => [s.getAttribute('viewBox'), s.querySelector('path').getAttribute('d')]), n = +box.split(' ')[2], z = 4, w = n * z, data = new Uint8Array(w * w * 4).fill(255);
+    for (const [, x, y] of path.matchAll(/M(\d+) (\d+)/g)) for (let j = 0; j < z; j++) for (let i = 0; i < z; i++) data.fill(0, ((y * z + j) * w + x * z + i) * 4, ((y * z + j) * w + x * z + i) * 4 + 3);
+    assert(d.add(decodeQR({ width: w, height: w, data }))); if (d.file) return [d.type, Buffer.from(d.file)];
+    await page.waitForTimeout(90);
+  }
+  throw new Error('codes not read');
+};
 const step = n => console.log(`ok ${n}  +${((Date.now() - T) / 1000).toFixed(1)}s`), T = Date.now();
 try {
   await page.goto(url); await text('sign every payment'); await shot('1-welcome');
+  if (kind === 'serial') {
+    // The first wallet from two codes on the device screen, no connection at all.
+    await page.getByText('No USB?').click(); await page.evaluate(() => { window.__camErr = 'NotAllowedError'; }); await click('Scan QR'); await text('not allowed to use the camera'); await page.locator('dialog').getByRole('button', { name: 'Cancel' }).click(); await page.evaluate(() => { window.__camErr = ''; });
+    await click('Connect through a COM port'); await text('Protect the wallet'); const address = (await page.locator('.addr').innerText()).replace(/\s/g, ''); await click('Back'); await page.getByText('No USB?').click();
+    await click('Scan QR'); await camera('https://example.org/'); await text('neither the address nor'); await camera(vw); await text('The view key is read'); await camera(address.slice(0, -1) + (address.endsWith('1') ? '2' : '1')); await text('neither the address nor'); await shot('1c-scan'); await camera(address);
+    await text('Protect the wallet'); await camOff(); assert.equal((await page.locator('.addr').innerText()).replace(/\s/g, ''), address); step('address and view key by camera, camera switched off'); await click('Back');
+  }
   await click({ hid: 'Connect by USB', serial: 'Connect through a COM port', ble: 'Connect by Bluetooth' }[kind]);
   const code = async () => { await page.locator('input.code').waitFor(); await page.waitForTimeout(100); return devLog.join('\n').match(/CODE \d{6}/g).at(-1).slice(5); };
   if (kind === 'ble') {
@@ -102,6 +130,13 @@ try {
   await pay(to.slice(0, -1) + 'J', '1'); await text('not a Monero address'); step('bad address refused'); await click('← Back');
   await pay(to, '99'); await text('Not enough'); step('too much refused'); await click('← Back');
   if (kind === 'hid') {
+    await click('Send'); await click('Scan QR'); await camera('bitcoin:bc1qxy'); await text('not a Monero address'); await camera(`monero:${to}?tx_amount=0.75&tx_description=${encodeURIComponent('заказ 7')}`);
+    await page.locator('dialog').waitFor({ state: 'detached' }); await camOff(); assert.equal(await page.locator('textarea').inputValue(), to); assert.equal(await page.locator('.amount input').inputValue(), '0.75'); assert.equal(await page.getByLabel('Comment').inputValue(), 'заказ 7'); await shot('5c-scanned');
+    await click('Scan QR'); await page.waitForFunction(() => window.__camOn === 1); await page.locator('dialog').getByRole('button', { name: 'Cancel' }).click(); await camOff();
+    const png = Buffer.from(await page.evaluate(async t => { const c = document.createElement('canvas'), m = t; c.width = c.height = m.length * 5 + 40; const g = c.getContext('2d'); m.forEach((r, y) => [...r].forEach((v, x) => v === '1' && g.fillRect(20 + x * 5, 20 + y * 5, 5, 5))); return c.toDataURL().split(',')[1]; }, (() => { const q = qrcode(0, 'M'); q.addData(to); q.make(); const n = q.getModuleCount(); return Array.from({ length: n }, (_, y) => Array.from({ length: n }, (_, x) => +q.isDark(y, x)).join('')); })()), 'base64');
+    const picture = async buffer => { const w = page.waitForEvent('filechooser'); await click('Open a picture'); await (await w).setFiles({ name: 'code.png', mimeType: 'image/png', buffer }); };
+    await page.locator('textarea').fill(''); await page.evaluate(() => { window.__camErr = 'NotFoundError'; }); await click('Scan QR'); await text('No camera found'); await picture(Buffer.from('nonsense')); await text('No QR code found'); await picture(png); await page.locator('dialog').waitFor({ state: 'detached' }); assert.equal(await page.locator('textarea').inputValue(), to); await page.evaluate(() => { window.__camErr = ''; });
+    step('address, amount and comment by camera, address from a picture'); await click('← Back');
     await pay(to, '0.5'); await click('Sign on the device'); await text('Send this payment?'); await click('Do not send'); await page.locator('dialog').getByRole('button', { name: 'Do not send' }).click();
     await page.locator('.big').waitFor(); assert.equal(node.sent.length, 0); step('signed, then not sent');
   }
@@ -145,11 +180,21 @@ try {
     const load = async (name, buffer) => { const w = page.waitForEvent('filechooser'); await click('Open the file'); await (await w).setFiles({ name, mimeType: 'application/octet-stream', buffer }); };
     await page.getByText('With files on the SD card').click(); let [n, f] = await save(); assert.match(n, /_outputs$/);
     await load('x_keyImages', await sd(f, 1)); await text('Key images received: 6'); await page.getByText('Outputs not checked yet').waitFor({ state: 'detached' }); step('key images with files');
+    // The same by codes: a board with a camera.
+    node.mine([10000000000n]); await until(timeout => page.getByText('Outputs not checked yet: 1').waitFor({ timeout }));
+    const codes = (type, file, n) => { const g = encode(type, file, 90); return Array.from({ length: n }, () => g.next().value.text); };
+    const exchange = async (out, type, answer) => {
+      await click('Show the code'); await shot('12-code-' + type); const [ty, file] = await readCodes(); assert.equal(ty, type); const back = await sd(file, out); await page.locator('dialog').getByRole('button', { name: 'Scan the answer' }).click();
+      await camera(to); await text('not the code with the device'); const l = codes(answer, back, Math.ceil(back.length / 40)); await camera(...l.slice(9), ...l.slice(0, 9)); await page.waitForTimeout(700); await shot('12-answer-' + type); console.log('  ', type, file.length, 'bytes,', answer, back.length, 'bytes');
+    };
+    await page.getByText('With QR codes').click(); await page.evaluate(() => document.querySelectorAll('.toast').forEach(x => x.remove())); await exchange(1, 'xmr-output', 'xmr-keyimage'); await text('Key images received: 7'); await camOff(); await page.getByText('Outputs not checked yet').waitFor({ state: 'detached' }); step('key images by QR codes');
     for (let i = 0; i < 65; i++) node.mine(); await until(timeout => page.waitForFunction(() => /block 3\d\d/.test(document.querySelector('#status')?.innerText) && !document.querySelector('#status progress'), null, { timeout }));
     await pay(to, '0.2'); await text('Check the payment'); await page.getByText('Sign with files').click(); [n, f] = await save(); assert.match(n, /_unsigned_monero_tx$/);
     const signed = await sd(f, 3); await load('bad', f); await text('another kind of file'); await click('← Back');
+    await pay(to, '0.2'); await text('Check the payment'); await page.getByText('Sign with QR codes').click(); await exchange(3, 'xmr-txunsigned', 'xmr-txsigned'); await text('Send this payment?'); await camOff(); assert.match(await page.locator('.card').innerText(), new RegExp(to + '[^]*0\\.2'));
+    await click('Do not send'); await page.locator('dialog').getByRole('button', { name: 'Do not send' }).click(); await page.locator('.big').waitFor(); step('signed by QR codes');
     assert.equal(node.sent.length, 1); await pay(to, '0.2'); await text('Check the payment'); await page.getByText('Sign with files').click(); await load('ok_signed_monero_tx', signed); await agree(); await text('The payment is in the network'); assert.equal(node.sent.length, 2); step('payment with files');
-    for (let i = 0; i < 12; i++) node.mine(); await click('← Back'); await click('Refresh'); await page.waitForFunction(() => /^1\.349/.test(document.querySelector('.big')?.innerText), null, { timeout: 20000 });
+    for (let i = 0; i < 12; i++) node.mine(); await click('← Back'); await click('Refresh'); await page.waitForFunction(() => /^1\.359/.test(document.querySelector('.big')?.innerText), null, { timeout: 20000 });
   }
   await click('Send'); await page.locator('textarea').fill(to); await click('All'); await click('Continue'); await text('Check the payment'); step('all funds');
   if (kind === 'ble') await page.evaluate(() => window.__bt.lose()); dev.kill(); flags = ['--seed2']; startDev(); await click('Sign on the device'); if (kind === 'ble') { await page.waitForTimeout(1500); await page.locator('input.code').fill(await code()); await click('Continue'); } await page.locator('.error').waitFor({ timeout: 15000 }); console.log('  other wallet on the device:', await page.locator('.error').innerText()); assert.equal(node.sent.length, kind === 'serial' ? 2 : 1); assert.match(await page.locator('.error').innerText(), /Another wallet is open/); step('wrong wallet: nothing sent');

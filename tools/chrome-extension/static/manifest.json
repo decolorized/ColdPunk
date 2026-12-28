@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ColdPunk Wallet",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "__MSG_desc__",
   "default_locale": "en",
   "minimum_chrome_version": "116",

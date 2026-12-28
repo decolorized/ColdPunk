@@ -7,14 +7,16 @@ import cn from '../native/cn.wasm';
 import { Vault } from './vault.js';
 import { Engine, NODES, checkNode } from './engine.js';
 import { initNative, toHex } from './monerofile.js';
-import { decode } from './address.js';
+import { decode, parseUri } from './address.js';
+import { Decoder, encode } from './ur.js';
+import { readPicture, watch } from './scan.js';
 import { format, parse } from './amount.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 const NET = ['mainnet', 'testnet', 'stagenet'];
 const root = document.getElementById('app');
 const device = new Device();
-const conf = { lang: navigator.language.startsWith('ru') ? 'ru' : 'en', lockMin: 15, node: {}, link: 'hid' };
+const conf = { language: 'en', lockMin: 15, node: {}, link: 'hid' };
 const setConf = o => { Object.assign(conf, o); return writeConf(conf); };
 const err = code => Object.assign(new Error(code), { code });
 
@@ -142,6 +144,67 @@ function ask(text, yes) {
   });
 }
 
+// ---- QR codes
+// A window with the camera. take(text, say) gets every code: it returns what
+// the window was opened for, nothing to go on, or throws what is wrong.
+function scan(hint, take) {
+  return new Promise(ok => {
+    let cam, ended = false;
+    const video = h('video', { muted: true, playsinline: true }), line = h('p', { role: 'status' }, hint), bad = h('p.error', { role: 'alert', hidden: true }), bar = h('progress', { max: 1, hidden: true });
+    const pick = h('select', { 'aria-label': t('camera'), hidden: true, onchange: async () => { cam?.stop(); await setConf({ camera: pick.value }); start(); } });
+    const wrong = e => { bad.hidden = !e; bad.textContent = e ? explain(e) : ''; };
+    const end = v => { ended = true; cam?.stop(); d.remove(); ok(v); };
+    const say = (text, part) => { if (text) line.textContent = text; bar.hidden = part == null; bar.value = part ?? 0; };
+    let seen; const found = text => { if (ended || text === seen) return; seen = text; try { const v = take(text, say); wrong(); if (v !== undefined) end(v); } catch (e) { wrong(e); } };
+    async function start() {
+      try {
+        cam = await watch(video, conf.camera, found);
+        pick.replaceChildren(...cam.cameras.map((c, i) => h('option', { value: c.deviceId }, c.label || `${t('camera')} ${i + 1}`)));
+        pick.hidden = cam.cameras.length < 2; pick.value = cam.id;
+        if (ended) cam.stop();
+      } catch (e) { video.hidden = true; wrong(e); }
+    }
+    const d = h('dialog.scan', {}, h('h2', {}, t('scanQr')), line, video, bar, bad, pick, h('div.row', {},
+      h('button', { type: 'button', onclick: async () => { const f = await pickImage(), s = f && await readPicture(f); s ? found(s) : f && wrong(err('noQr')); } }, t('scanPicture')),
+      h('button.quiet', { type: 'button', onclick: () => end() }, t('cancel'))));
+    d.addEventListener('cancel', () => end());
+    document.body.append(d); d.showModal(); start();
+  });
+}
+const pickImage = () => new Promise(ok => { const i = h('input', { type: 'file', accept: 'image/*' }); i.onchange = () => ok(i.files[0]); i.click(); });
+const scanButton = f => button(t('scanQr'), f, '.scan-go');
+// The address and the view key from the screen of the device, in any order.
+const scanKeys = () => {
+  const got = {};
+  return scan(t('scanAddress'), (text, say) => {
+    const s = text.trim(), a = parseUri(s)?.address;
+    if (/^[0-9a-f]{64}$/i.test(s)) got.viewKey = s.toLowerCase(); else if (decode(a)?.kind === 'standard') got.address = a; else throw err('scanKeys');
+    if (got.viewKey && got.address) { try { checkKeys(got); } catch (e) { delete got.viewKey; throw e; } return got; }
+    say(t(got.address ? 'scanViewKey' : 'scanAddress2'));
+  });
+};
+// A file to the camera of the device and its answer back through ours.
+function showFile(type, file) {
+  return new Promise(ok => {
+    const codes = encode(type, file), box = h('div', {}), line = h('small', {});
+    const draw = () => { const c = codes.next().value; box.replaceChildren(qr(c.text)); line.textContent = t('qrPart', c.part, c.of); };
+    const timer = setInterval(() => d.isConnected ? draw() : clearInterval(timer), 200), end = v => { clearInterval(timer); d.remove(); ok(v); };
+    const d = h('dialog.scan', {}, h('h2', {}, t('qrShow')), h('p', {}, t('qrShowText')), box, line,
+      h('div.row', {}, h('button.main', { type: 'button', onclick: () => end(true) }, t('qrAnswer')), h('button.quiet', { type: 'button', onclick: () => end(false) }, t('cancel'))));
+    d.addEventListener('cancel', () => end(false));
+    draw(); document.body.append(d); d.showModal();
+  });
+}
+async function byQr(type, file, answer) {
+  if (!await showFile('xmr-' + type, file)) return;
+  const code = new Decoder();
+  return scan(t('qrAnswerText'), (text, say) => {
+    if (!code.add(text) || code.type !== 'xmr-' + answer) throw err('qrOther');
+    if (code.file) return code.file;
+    say(null, code.progress);
+  });
+}
+
 // ---- first start
 function checkKeys({ address, viewKey, network }) {
   const a = decode(address);
@@ -152,7 +215,7 @@ function checkKeys({ address, viewKey, network }) {
   return a.network;
 }
 function langSwitch() {
-  return h('button.quiet.lang', { type: 'button', onclick: async () => { setLang(locale() === 'ru' ? 'en' : 'ru'); await setConf({ lang: locale() }); route(); } }, locale() === 'ru' ? 'English' : 'Русский');
+  return h('button.quiet.lang', { type: 'button', onclick: async () => { setLang(locale() === 'ru' ? 'en' : 'ru'); await setConf({ language: locale() }); route(); } }, locale() === 'ru' ? 'English' : 'Русский');
 }
 const brand = (...right) => h('header', {}, h('img', { src: 'icons/48.png', alt: '', width: 28, height: 28 }), h('strong', {}, 'ColdPunk Wallet'), h('span.grow'), ...right);
 
@@ -175,7 +238,8 @@ function welcome() {
         const address = s.match(/\b[1-9A-HJ-NP-Za-km-z]{95}\b/)?.[0], viewKey = s.match(/\b[0-9a-f]{64}\b/)?.[0];
         if (!address || !viewKey) throw err('noData');
         await setup({ address, viewKey, restoreHeight: Number(s.match(/height\D{0,12}(\d+)/i)?.[1] || 0), name: s.match(/^Wallet:\s*(.+?)\s*$/m)?.[1] });
-      }), button(t('manual'), async () => setup({ address: '', viewKey: '', restoreHeight: 0, manual: true }))))),
+      }), button(t('manual'), async () => setup({ address: '', viewKey: '', restoreHeight: 0, manual: true }))),
+      h('p', {}, t('scanHint')), scanButton(async () => { const w = await scanKeys(); if (w) await setup({ ...w, restoreHeight: 0 }); }))),
     // Whoever serves a page can change it: a copy of one's own depends on nobody.
     onSite && !vault && h('p.dim.site', {}, t('siteText') + ' ', h('a', { href: 'ColdPunk-Wallet.zip', download: '' }, t('siteGet')))));
 }
@@ -358,7 +422,8 @@ function home() {
       h('div', { id: 'status' })),
     d?.unsynced > 0 && h('section.card.warn', {}, h('h2', {}, t('kiTitle')), h('p', {}, t('kiText', d.unsynced)), linkChoice(),
       h('details', { id: 'files' }, h('summary', {}, t('kiFiles')), h('p', {}, t('kiF1')), button(t('save'), async () => saveFile(`coldpunk_${stamp()}_outputs`, await engine.exportOutputs())),
-        h('p', {}, t('kiF2')), h('p', {}, t('kiF3')), button(t('pickFile'), async () => toast(t('kiDone', await engine.importKeyImageFile(await pickFile())))))),
+        h('p', {}, t('kiF2')), h('p', {}, t('kiF3')), button(t('pickFile'), async () => toast(t('kiDone', await engine.importKeyImageFile(await pickFile()))))),
+      h('details', { id: 'codes' }, h('summary', {}, t('kiCodes')), h('p', {}, t('qrNeeds')), button(t('qrStart'), async () => { const f = await byQr('output', await engine.exportOutputs(), 'keyimage'); if (f) toast(t('kiDone', await engine.importKeyImageFile(f))); }))),
     h('h2', {}, t('history')),
     // The newest ones, and every one that still needs the device.
     list.length ? h('ul.list', {}, list.filter((x, i) => i < 200 || x.unsynced).map(payment)) : h('p.dim', {}, t('empty'))));
@@ -387,9 +452,15 @@ function send(old = {}) {
   const allB = h('button' + (all ? '.on' : ''), { type: 'button', onclick: () => { all = !all; allB.classList.toggle('on', all); am.value = all ? format(data.unlocked) : ''; } }, t('all'));
   const nt = h('input', { type: 'text', maxlength: NOTE, value: old.note ?? '' });
   const pr = h('select', {}, h('option', { value: 1 }, t('slow')), h('option', { value: 2 }, t('normal')), h('option', { value: 3 }, t('fast'))); pr.value = old.priority ?? 1;
+  const fill = u => { if (!u) return; to.value = u.address; if (u.amount && !am.value) am.value = u.amount; if (u.note && !nt.value) nt.value = u.note.slice(0, NOTE); };
+  const scanTo = async () => {
+    const u = await scan(t('scanTo'), text => { const u = parseUri(text); if (!u || decode(u.address)?.network !== wallet.meta.network) throw err('address'); return u; });
+    // The code decides: what was typed for somebody else must not stay.
+    if (u) { if (u.amount) { all = false; allB.classList.remove('on'); am.value = ''; } if (u.note) nt.value = ''; fill(u); }
+  };
   sub(t('send'), h('form.card', { onsubmit: action(async () => {
-    let address = to.value.trim(), m = /^monero:([^?]+)(?:\?(.*))?$/i.exec(address);
-    if (m) { address = m[1]; const v = new URLSearchParams(m[2]).get('tx_amount'); if (v && !am.value) am.value = v; to.value = address; }
+    if (/^\s*monero:/i.test(to.value)) fill(parseUri(to.value));
+    const address = to.value.trim();
     if (decode(address)?.network !== wallet.meta.network) throw err('address');
     const amount = parse(am.value);
     if (!all && !amount) throw err('amount');
@@ -398,7 +469,7 @@ function send(old = {}) {
     const tx = await engine.prepare({ address, amount, all, priority: +pr.value });
     document.querySelector('.toast')?.remove();
     if (page === 'send') review(tx, form);
-  }) }, field(t('to'), to), h('div.amount', {}, field(t('amount'), am, t('available', format(data.unlocked))), allB), field(t('speed'), pr), field(t('note'), nt, t('noteHint')), h('button.main', { type: 'submit' }, t('next'))));
+  }) }, h('div', {}, field(t('to'), to), scanButton(scanTo)), h('div.amount', {}, field(t('amount'), am, t('available', format(data.unlocked))), allB), field(t('speed'), pr), field(t('note'), nt, t('noteHint')), h('button.main', { type: 'submit' }, t('next'))));
 }
 const details = tx => h('dl', {}, tx.dests.flatMap(d => [h('dt', {}, t('to')), h('dd', {}, addr(d.address)), h('dt', {}, t('amount')), h('dd.sum', {}, format(d.amount))]), h('dt', {}, t('fee')), h('dd', {}, format(tx.fee)), h('dt', {}, t('total')), h('dd', {}, format(tx.dests.reduce((s, d) => s + d.amount, tx.fee))), tx.note && [h('dt', {}, t('note')), h('dd', {}, tx.note)]);
 const sameTx = (a, b) => a.fee === b.fee && a.dests.length === b.dests.length && a.dests.every((d, i) => d.address === b.dests[i].address && d.amount === b.dests[i].amount);
@@ -416,7 +487,13 @@ function review(tx, form) {
   };
   sub(t('review'), h('section.card', {}, details(tx), h('p', {}, t('confirmTx')), linkChoice(), h('div.row', {}, button(t('sign'), sign, '.main'), h('button.quiet', { type: 'button', onclick: () => send(form) }, t('back'))),
     h('details', {}, h('summary', {}, t('signFiles')), h('p', {}, t('txF1')), button(t('save'), async () => saveFile(`${stamp()}_unsigned_monero_tx`, tx.file)), h('p', {}, t('txF2')), h('p', {}, t('txF3')),
-      button(t('pickFile'), async () => confirm(await pickFile(), tx.note)))));
+      button(t('pickFile'), async () => confirm(await pickFile(), tx.note))),
+    h('details', {}, h('summary', {}, t('signCodes')), h('p', {}, t('qrNeeds')), button(t('qrStart'), async () => {
+      const signed = await byQr('txunsigned', tx.file, 'txsigned');
+      if (!signed) return;
+      if (!sameTx(engine.read(signed), tx)) throw err('otherTx');
+      confirm(signed, tx.note);
+    }))));
 }
 const saveSigned = signed => button(t('saveSigned'), async () => saveFile(`${stamp()}_signed_monero_tx`, signed));
 // The device has signed; nothing is sent until the person agrees here too.
@@ -441,7 +518,7 @@ async function broadcast(signed, tx) {
 
 function settings() {
   const node = nodePicker(wallet.meta.network, currentNode());
-  const lang = h('select', { onchange: async () => { setLang(lang.value); await setConf({ lang: lang.value }); render(); } }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский')); lang.value = locale();
+  const lang = h('select', { onchange: async () => { setLang(lang.value); await setConf({ language: lang.value }); render(); } }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский')); lang.value = locale();
   const idle = h('select', { onchange: () => setConf({ lockMin: +idle.value }) }, [5, 15, 30, 60].map(m => h('option', { value: m }, t('minutes', m)))); idle.value = conf.lockMin;
   const link = h('select', { onchange: async () => { await device.disconnect(); await setConf({ link: link.value }); settings(); } }, linkOptions()); link.value = conf.link;
   const o = pwInput('current-password'), p1 = pwInput('new-password'), p2 = pwInput('new-password'), ht = h('input', { type: 'number', min: 0, value: wallet.meta.restoreHeight });
@@ -473,7 +550,7 @@ setInterval(() => { if (engine && Date.now() - seen > conf.lockMin * 60000 && !e
 
 // One tab at a time: two would overwrite each other's scan.
 if (!isSecureContext) show(brand(), h('main', {}, h('p.lead', {}, t('needHttps')))); else navigator.locks.request('coldpunk-wallet', { ifAvailable: true }, async held => {
-  Object.assign(conf, await readConf()); setLang(conf.lang);
+  Object.assign(conf, await readConf()); setLang(conf.language);
   if (!HAS[conf.link]) conf.link = Object.keys(HAS).find(k => HAS[k]) ?? 'hid';
   if (!held) { show(brand(), h('main', {}, h('p.lead', {}, t('otherTab')))); return; }
   await initNative(cn);

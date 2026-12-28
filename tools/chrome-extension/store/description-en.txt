@@ -1,0 +1,30 @@
+ColdPunk Wallet is the computer side of the ColdPunk hardware wallet for Monero. It shows your balance and history, prepares payments and sends them to the device for signing. The seed and the private spend key stay on the device: the extension never asks for them.
+
+You need a ColdPunk device: an ESP32-S3 board with the open-source ColdPunk firmware.
+
+WHAT IT DOES
+• Shows the balance and payment history using only the private view key.
+• Receives: address with a QR code, new subaddresses.
+• Sends: you enter the address and amount or scan a QR code, check them on the device screen and sign there. The extension then shows what the signed payment contains and sends it only after you confirm.
+• Checks with the device which coins are already spent (key images).
+• Keeps several wallets under one password, with private comments on payments.
+
+HOW IT CONNECTS TO THE DEVICE
+• USB cable or COM port.
+• Bluetooth, if the firmware was built with it: a 6-digit code from the device screen, or a remembered computer.
+• QR codes, without any connection, if the board has a camera.
+• Files on a microSD card, also without a connection.
+
+PRIVACY
+• No account, analytics or advertising. Nothing is sent to the ColdPunk developers.
+• View keys, history and comments are stored on your computer, encrypted with your password.
+• The camera is used only while you scan a QR code. Pictures are not saved or sent.
+• The extension talks to the Monero node you choose, including your own. The node sees your IP address and the payments you send, but not your balance.
+
+BEFORE YOU START
+• This is an early version. Try a small amount first.
+• Always compare the address and amount with the device screen.
+• The first scan can take hours if the wallet is old. You can close the tab and continue later.
+
+Interface in English and Russian.
+Website: https://monerocoldwallet.diy/
