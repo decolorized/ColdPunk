@@ -11,7 +11,7 @@ import { bundle, stub } from '../build.mjs';
 
 const out = process.argv[2] ?? path.join('..', 'html', 'ColdPunk-Wallet.html');
 const only = (s, from, to) => { if (s.split(from).length !== 2) throw new Error('expected once: ' + from); return s.replace(from, () => to); };
-const picture = (n) => 'data:image/png;base64,' + fs.readFileSync(`static/icons/${n}.png`).toString('base64');
+const picture = (n) => 'data:image/png;base64,' + fs.readFileSync(`dist/icons/${n}.png`).toString('base64');
 
 // app.js with src/platform-html.js instead of src/platform.js.
 const tmp = fs.mkdtempSync(path.join(import.meta.dirname, '.html-')), app = path.join(tmp, 'app.js');
@@ -20,7 +20,7 @@ try {
   await bundle('src/app.js', app, { plugins: [{ name: 'html', setup(b) {
     b.onResolve({ filter: /^\.\/platform\.js$/ }, (a) => a.importer.endsWith('platform-html.js') ? undefined : { path: path.resolve('src/platform-html.js') });
   } }, stub] });
-  js = only(fs.readFileSync(app, 'utf8'), 'icons/48.png', picture(48)) + '\n' + fs.readFileSync('tools/html-shortcut.js', 'utf8');
+  js = fs.readFileSync(app, 'utf8') + '\n' + fs.readFileSync('tools/html-shortcut.js', 'utf8');
 } finally { fs.rmSync(tmp, { recursive: true }); }
 
 const box = {};

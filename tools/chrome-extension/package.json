@@ -1,6 +1,6 @@
 {
   "name": "coldpunk-wallet-extension",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "ColdPunk Wallet: Chrome extension",
   "scripts": {
     "build": "node build.mjs",

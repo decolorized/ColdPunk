@@ -11,3 +11,7 @@ chrome.action.onClicked.addListener(async () => {
 chrome.tabs.onRemoved.addListener(async () => {
   if (!(await chrome.runtime.getContexts({ contextTypes: ['TAB'] })).length) chrome.power.releaseKeepAwake();
 });
+// The icon in the toolbar by the date, like src/season.js: this runs when
+// Chrome starts and each time the wallet is opened.
+const dress = () => { const d = new Date(), m = d.getMonth() + 1, n = d.getDate(), set = (m === 12 && n >= 20) || (m === 1 && n <= 15) ? 'hat' : 'plain'; chrome.action.setIcon({ path: { 16: `icons/${set}-16.png`, 32: `icons/${set}-32.png` } }).catch(() => {}); };
+chrome.runtime.onStartup.addListener(dress); chrome.runtime.onInstalled.addListener(dress); dress();

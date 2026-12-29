@@ -32,7 +32,9 @@ const put = (rel) => {
 };
 fs.readdirSync(dist).filter((n) => !only.has(n)).forEach(put);
 const own = path.join(import.meta.dirname, 'site-app');
-for (const n of fs.readdirSync(own)) fs.copyFileSync(path.join(own, n), path.join(out, n.endsWith('.png') ? 'icons' : '', n));
+// The same season as in the package: build.mjs has put its icons into dist.
+const hat = path.join(import.meta.dirname, 'art', 'new-year'), newYear = fs.readFileSync(path.join(dist, 'icons', '128.png')).equals(fs.readFileSync(path.join(hat, '128.png')));
+for (const n of fs.readdirSync(own)) fs.copyFileSync(path.join(newYear && n.endsWith('.png') ? hat : own, n), path.join(out, n.endsWith('.png') ? 'icons' : '', n));
 let page = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
 for (const [from, to] of [["base-uri 'none'", "manifest-src 'self'; base-uri 'none'"],
   ['<link rel="stylesheet"', '<meta name="theme-color" content="#0a0a0c">\n<link rel="manifest" href="app.webmanifest">\n<link rel="stylesheet"'],

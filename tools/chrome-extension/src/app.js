@@ -8,6 +8,7 @@ import { Vault } from './vault.js';
 import { Engine, NODES, checkNode, heightAt, LOOK } from './engine.js';
 import { initNative, toHex } from './monerofile.js';
 import { decode, parseUri } from './address.js';
+import { change, punk } from './punk.js';
 import { Decoder, encode } from './ur.js';
 import { readPicture, watch } from './scan.js';
 import { format, parse } from './amount.js';
@@ -217,7 +218,7 @@ function checkKeys({ address, viewKey, network }) {
 function langSwitch() {
   return h('button.quiet.lang', { type: 'button', onclick: async () => { setLang(locale() === 'ru' ? 'en' : 'ru'); await setConf({ language: locale() }); route(); } }, locale() === 'ru' ? 'English' : 'Русский');
 }
-const brand = (...right) => h('header', {}, h('img', { src: 'icons/48.png', alt: '', width: 28, height: 28 }), h('strong', {}, 'ColdPunk Wallet'), h('span.grow'), ...right);
+const brand = (...right) => h('header', {}, h('img', { src: punk(), alt: '', width: 32, height: 32 }), h('strong', {}, 'ColdPunk Wallet'), h('span.grow'), ...right);
 
 // Also adds one more wallet to an open vault: the others stay as they are.
 function welcome() {
@@ -428,7 +429,7 @@ const nav = () => brand(wallet.meta.network ? h('span.tag', {}, t('testnet', NET
   h('button.quiet', { type: 'button', onclick: () => go('settings') }, t('settings')), h('button.quiet', { type: 'button', onclick: lock }, t('lock')));
 const backHome = () => h('button.quiet.back', { type: 'button', onclick: () => go('home') }, '← ' + t('back'));
 const sub = (title, ...kids) => show(nav(), h('main', {}, backHome(), h('h1', {}, title), ...kids));
-function go(p) { page = p; render(); }
+function go(p) { if (p !== page) change(); page = p; render(); }
 const route = () => engine ? render() : Vault.exists().then(x => x ? unlock() : welcome());
 function render() { ({ home, receive, send: () => send(), settings, add: welcome })[page](); }
 
