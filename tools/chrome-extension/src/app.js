@@ -373,7 +373,7 @@ async function openCurrent() {
 async function switchTo(id) {
   if (id === wallet?.id) return go('home');
   // A long scan goes on from here when the wallet is opened again.
-  if (engine) await Promise.race([engine.save().catch(() => {}), new Promise(r => setTimeout(r, 5000))]);
+  if (engine) await Promise.race([engine.checkpoint().catch(() => {}), new Promise(r => setTimeout(r, 5000))]);
   await closeWallet();
   wallet = await vault.wallet(id); await start();
 }
@@ -410,6 +410,8 @@ function redraw() {
 }
 // In a background tab only a scan that broke off is tried again.
 setInterval(() => { if (engine && (!document.hidden || sync.state === 'bad')) refresh(); }, 90000);
+// A phone may drop a hidden page at any moment, without a word.
+document.addEventListener('visibilitychange', () => { const e = engine ?? kept?.engine; if (document.hidden && e?.syncing && Date.now() - (e.savedAt ?? 0) > 10000) e.checkpoint().catch(() => {}); });
 addEventListener('online', () => { if (sync.state === 'bad') refresh(); });
 
 function statusLine() {

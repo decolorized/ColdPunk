@@ -1,9 +1,11 @@
 // Puts the built wallet on the web site: node tools/site.mjs <site folder> [package.zip]
 // Writes <site folder>/site/wallet: the pages of dist without the files only an
 // extension needs, a .br copy of the big ones (the server sends it when the
-// browser takes Brotli) and the whole package as ColdPunk-Wallet.zip.
+// browser takes Brotli) and the whole package as ColdPunk-Wallet.zip,
+// and the one-file version as ColdPunk-Wallet.html.
 // Only here the page can be installed as an app: tools/site-app is added and
 // index.html names it. The package does not change, the firmware knows its hash.
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -40,4 +42,7 @@ for (const [from, to] of [["base-uri 'none'", "manifest-src 'self'; base-uri 'no
 }
 fs.writeFileSync(path.join(out, 'index.html'), page);
 if (zip) fs.copyFileSync(zip, path.join(out, 'ColdPunk-Wallet.zip'));
+// The one-file version of the same dist (tools/html.mjs), to download, not to open here.
+execFileSync(process.execPath, ['tools/html.mjs'], { cwd: path.join(import.meta.dirname, '..') });
+fs.copyFileSync(path.join(import.meta.dirname, '..', '..', 'html', 'ColdPunk-Wallet.html'), path.join(out, 'ColdPunk-Wallet.html'));
 for (const n of fs.readdirSync(out)) console.log(n, fs.statSync(path.join(out, n)).size);

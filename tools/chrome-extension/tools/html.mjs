@@ -20,7 +20,7 @@ try {
   await bundle('src/app.js', app, { plugins: [{ name: 'html', setup(b) {
     b.onResolve({ filter: /^\.\/platform\.js$/ }, (a) => a.importer.endsWith('platform-html.js') ? undefined : { path: path.resolve('src/platform-html.js') });
   } }, stub] });
-  js = only(fs.readFileSync(app, 'utf8'), 'icons/48.png', picture(48));
+  js = only(fs.readFileSync(app, 'utf8'), 'icons/48.png', picture(48)) + '\n' + fs.readFileSync('tools/html-shortcut.js', 'utf8');
 } finally { fs.rmSync(tmp, { recursive: true }); }
 
 const box = {};

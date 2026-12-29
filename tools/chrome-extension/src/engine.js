@@ -72,7 +72,7 @@ export class Engine extends EventTarget {
     if (await this.w.getPrimaryAddress() !== address || !await this.w.isViewOnly()) fail('viewKey');
     const self = this;
     await this.w.addListener(new class extends MoneroWalletListener {
-      async onSyncProgress(height, start, end, pct) { self.progress = { height, start, end, pct }; self.dispatchEvent(new Event('progress')); }
+      async onSyncProgress(height, start, end) { start = self.from ??= start; if (height > start) self.first ||= Date.now(); self.progress = { height, start, end, pct: Math.min(1, Math.max(0, height - start) / Math.max(1, end - start)) }; self.dispatchEvent(new Event('progress')); }
       async onBalancesChanged() { self.dispatchEvent(new Event('changed')); }
     }());
   }
@@ -81,16 +81,37 @@ export class Engine extends EventTarget {
     const [keys, cache] = await this.w.getData();
     await this.wallet.saveCache(bytes(keys), bytes(cache));
   }
-  // Saves every few minutes of a long scan: a closed tab costs little.
   // A second call joins the scan that is already running.
   sync() { return this.syncing ??= this.#sync().finally(() => { this.syncing = null; }); }
+  // The library writes out a wallet only between scans. So a long scan is made
+  // of pieces with a save after each: a closed tab costs the last piece only.
   async #sync() {
-    const timer = setInterval(() => this.save().catch(() => {}), 180000);
-    try { await this.w.sync(); }
-    catch (e) { fail('sync', e.message); }
-    finally { clearInterval(timer); this.progress = null; this.dispatchEvent(new Event('progress')); }
-    await this.save();
+    let pause = 15000, timer, more;
+    try {
+      do {
+        this.cut = false; this.first = 0;
+        const begun = Date.now();
+        // Every piece asks the node again for the blocks it had ready. Where
+        // the first of them take long to come, the pieces are longer.
+        timer = setInterval(() => { const gone = Date.now() - begun; if (this.first && gone > pause && gone > (this.savedAt ? 12 : 4) * (this.first - begun)) this.#stop(); }, 1000);
+        try { await this.w.sync(); } finally { clearInterval(timer); }
+        more = this.cut && !!this.w;
+        const t = Date.now(); await this.save(); this.savedAt = Date.now();
+        this.dispatchEvent(new Event('saved'));
+        pause = Math.max(60000, 20 * (this.savedAt - t));      // a big wallet takes a while to write
+      } while (more);
+    } catch (e) {
+      await this.save().catch(() => {});                       // what was scanned before the node was lost
+      fail('sync', e.message);
+    } finally { this.from = null; this.progress = null; this.dispatchEvent(new Event('saved')); this.dispatchEvent(new Event('progress')); }
     this.dispatchEvent(new Event('changed'));
+  }
+  #stop() { if (!this.cut) { this.cut = true; this.w?.stopSyncing().catch(() => {}); } }
+  // Writes a running scan now: before the page is hidden or the wallet is left.
+  checkpoint() {
+    if (!this.syncing) return this.save();
+    const done = new Promise(r => this.addEventListener('saved', r, { once: true }));
+    this.#stop(); return done;
   }
   // Every account is shown on its own: its balance, its history, its addresses.
   async overview() {
