@@ -2,10 +2,10 @@ import qrcode from 'qrcode-generator';
 import { t, has, setLang, locale } from './i18n.js';
 import { Device, STATE } from './link.js';
 import { newPairing } from './ble.js';
-import { VERSION, allowHost, isExtension, keepData, onSite, readConf, writeConf } from './platform.js';
+import { VERSION, allowHost, isExtension, keepAwake, keepData, onSite, readConf, writeConf } from './platform.js';
 import cn from '../native/cn.wasm';
 import { Vault } from './vault.js';
-import { Engine, NODES, checkNode } from './engine.js';
+import { Engine, NODES, checkNode, heightAt, LOOK } from './engine.js';
 import { initNative, toHex } from './monerofile.js';
 import { decode, parseUri } from './address.js';
 import { Decoder, encode } from './ur.js';
@@ -261,6 +261,35 @@ function nodePicker(network, current) {
     },
   };
 }
+// Where a scan begins: a block, or the day the wallet was created.
+function startPicker(height) {
+  // The days of this computer, not of Greenwich. Monero began on 2014-04-18.
+  const now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+  const ht = h('input', { type: 'number', min: 0, value: height });
+  const day = h('input', { type: 'date', min: '2014-04-18', max: today, oninput: () => { ht.disabled = !!day.value; } });
+  return {
+    el: [field(t('height'), ht, t('heightHint')), field(t('day'), day, t('dayHint'))],
+    // A day early: the date may come from another time zone.
+    async take(node, network) {
+      if (!day.value && !day.validity.badInput) return Math.max(0, Math.floor(+ht.value || 0));
+      if (!day.reportValidity()) throw err('day');
+      const { height } = await checkNode(node, network);
+      return heightAt(node, Date.parse(day.value + 'T00:00') / 1000 - 86400, height);
+    },
+  };
+}
+// How many accounts and addresses a scan looks at.
+function lookPicker(look = LOOK) {
+  const count = v => h('input', { type: 'number', min: 1, max: LOOK.max, step: 1, required: true, value: v }), a = count(look.accounts), s = count(look.subaddresses);
+  return {
+    el: h('div', {}, h('div.pair', {}, field(t('lookAcc'), a), field(t('lookSub'), s)), h('small', {}, t('lookHint', LOOK.accounts, LOOK.subaddresses, LOOK.max.toLocaleString(locale())))),
+    take() {
+      const look = { accounts: +a.value, subaddresses: +s.value };
+      if (!Object.values(look).every(n => Number.isInteger(n) && n > 0) || look.accounts * look.subaddresses > LOOK.max) throw err('look');
+      return look;
+    },
+  };
+}
 const pwInput = auto => h('input', { type: 'password', autocomplete: auto, required: true });
 function newPassword(a, b) { if (a.value.length < 8) throw err('short'); if (a.value !== b.value) throw err('mismatch'); return a.value; }
 
@@ -268,33 +297,55 @@ function setup(w) {
   const a = h('textarea', { rows: 3, spellcheck: 'false' }), k = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false' });
   if (!w.manual) w.network = checkKeys(w);
   if (vault?.find(w.address)) { toast(t('haveWallet')); return switchTo(vault.find(w.address)); }
-  const p1 = pwInput('new-password'), p2 = pwInput('new-password'), ht = h('input', { type: 'number', min: 0, value: w.restoreHeight });
+  const p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(w.restoreHeight), many = lookPicker();
   const node = nodePicker(w.network ?? 0, conf.node[w.network ?? 0]);
   const nm = h('input', { type: 'text', maxlength: 40, value: w.name ?? '' });
   show(vault ? nav() : brand(langSwitch()), h('main', {}, h('h1', {}, t(vault ? 'addWallet' : 'setupTitle')), h('form.card', { onsubmit: action(async () => {
     if (w.manual) { w.address = a.value.trim(); w.viewKey = k.value.trim().toLowerCase(); w.network = checkKeys(w); }
     if (vault?.find(w.address)) throw err('haveWallet');
-    const pw = !vault && newPassword(p1, p2), url = await node.take();
+    const pw = !vault && newPassword(p1, p2), look = many.take(), url = await node.take();
     await checkNode(url, w.network);
+    const restoreHeight = await from.take(url, w.network);
     keepData();
     const v = vault ?? await Vault.create(pw);
     await closeWallet();
-    wallet = await v.add({ address: w.address, viewKey: w.viewKey, network: w.network, name: nm.value.trim(), restoreHeight: Math.max(0, Math.floor(+ht.value || 0)), filePassword: toHex(crypto.getRandomValues(new Uint8Array(32))), notes: {} });
+    wallet = await v.add({ address: w.address, viewKey: w.viewKey, network: w.network, name: nm.value.trim(), restoreHeight, look, filePassword: toHex(crypto.getRandomValues(new Uint8Array(32))), notes: {} });
     if (!vault) { vault = v; await savePairing(); }
     await setConf({ node: { ...conf.node, [w.network]: url } });
     await start();
   }) },
     w.manual ? [field(t('address'), a), field(t('viewKey'), k)] : [h('p', {}, t('setupCheck')), addr(w.address), bleHint()],
-    field(t('walletName'), nm), !vault && [h('p', {}, t('setupText')), field(t('password'), p1), field(t('password2'), p2)], field(t('height'), ht, t('heightHint')), node.el,
+    field(t('walletName'), nm), !vault && [h('p', {}, t('setupText')), field(t('password'), p1), field(t('password2'), p2)], from.el, h('details', {}, h('summary', {}, t('look')), many.el), node.el,
     h('div.row', {}, h('button.main', { type: 'submit' }, t('create')), h('button.quiet', { type: 'button', onclick: welcome }, t('back'))))));
 }
 
 function unlock() {
   const p = pwInput('current-password');
   show(brand(langSwitch()), h('main', {}, h('form.card.narrow', { onsubmit: action(async () => { vault = await Vault.open(p.value); await openCurrent(); }) },
-    h('h1', {}, t('open')), field(t('password'), p), h('button.main', { type: 'submit' }, t('unlock')),
-    h('details', {}, h('summary', {}, t('forgot')), h('p', {}, t('forgotText')), button(t('erase'), async () => { if (await ask(t('forgotText'), t('erase'))) { await Vault.erase(); welcome(); } }, '.danger')))));
-  p.focus();
+    h('h1', {}, t('open')), h('div', { id: 'behind', role: 'status' }), field(t('password'), p), h('button.main', { type: 'submit' }, t('unlock')),
+    h('details', {}, h('summary', {}, t('forgot')), h('p', {}, t('forgotText')), button(t('erase'), async () => { if (await ask(t('forgotText'), t('erase'))) { const k = kept; kept = null; await k?.engine.close(); await k?.vault.busy; await Vault.erase(); scanLine(); welcome(); } }, '.danger')))));
+  scanLine(); p.focus();
+}
+
+// ---- a scan behind the lock
+// A lock closes the wallet, but a scan that is running goes on: it would lose
+// what came after the last save. Then its keys stay in memory until it ends.
+let kept = null, leaving = Promise.resolve();
+async function scanOn(k) {
+  while (kept === k) {
+    try { await k.engine.sync(); break; } catch { scanLine(); await new Promise(r => setTimeout(r, 30000)); }
+  }
+  if (kept !== k) return;
+  kept = null; leaving = k.engine.close(); scanLine(); await leaving;
+}
+// Shows the scan where it can be seen: the page, the lock screen, the tab.
+function scanLine() {
+  const p = (engine ?? kept?.engine)?.progress, behind = p ? p.end - p.height : 0, long = behind > 1000;
+  keepAwake(long || (!!p && p.end - p.start > 1000));
+  document.title = (long ? Math.floor(p.pct * 100) + '% · ' : '') + 'ColdPunk Wallet';
+  document.getElementById('behind')?.replaceChildren(...(kept ? [h('p', {}, p ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…'),
+    h('progress', { max: 1, value: p ? Math.max(0.002, p.pct) : 0 }), h('small', {}, t('scanLocked'))] : []));
+  statusLine();
 }
 
 // ---- the open wallet
@@ -305,13 +356,18 @@ async function start() {
   try { await e.open(currentNode()); } catch (x) { await e.close(); await lock(); throw x; }
   engine = e; page = 'home'; touch();
   engine.addEventListener('changed', () => reload());
-  engine.addEventListener('progress', () => statusLine());
+  engine.addEventListener('progress', scanLine);
   await reload(); render(); refresh();
 }
 async function openCurrent() {
   if (vault.pair) pairing = vault.pair;
   // Removed the last wallet and closed the page before adding another one.
   if (!vault.current) { await Vault.erase(); vault = undefined; return welcome(); }
+  if (kept) {
+    ({ engine, wallet, vault, data } = kept); kept = null; page = 'home'; touch();
+    render(); reload(); scanLine(); return refresh();      // the engine answers only when the scan pauses
+  }
+  await leaving;
   wallet = await vault.wallet(); await start();
 }
 async function switchTo(id) {
@@ -324,10 +380,12 @@ async function switchTo(id) {
 let reloading;
 function reload() {
   if (!engine) return;
-  return reloading ??= (async () => {
+  if (reloading) return reloading;
+  const mine = engine, p = reloading = (async () => {
     await new Promise(r => setTimeout(r, 150));
-    try { const mine = engine, d = await mine?.overview(); if (d && mine === engine) { data = d; if (page === 'home') redraw(); } } catch (e) { console.warn(e); } finally { reloading = null; }
+    try { const d = mine === engine && await mine.overview(); if (d && mine === engine) { data = d; if (page === 'home') redraw(); } } catch (e) { console.warn(e); } finally { if (reloading === p) reloading = null; }
   })();
+  return p;
 }
 async function refresh() {
   if (sync.state === 'busy' || !engine) return;
@@ -350,7 +408,9 @@ function redraw() {
   for (const id of open) document.getElementById(id)?.setAttribute('open', '');
   scrollTo(0, y);
 }
-setInterval(() => { if (engine && !document.hidden && sync.state !== 'busy') refresh(); }, 90000);
+// In a background tab only a scan that broke off is tried again.
+setInterval(() => { if (engine && (!document.hidden || sync.state === 'bad')) refresh(); }, 90000);
+addEventListener('online', () => { if (sync.state === 'bad') refresh(); });
 
 function statusLine() {
   const e = document.getElementById('status');
@@ -358,7 +418,7 @@ function statusLine() {
   const p = engine.progress, behind = p && p.end - p.height;
   e.className = 'status ' + sync.state;
   e.replaceChildren(h('span', {}, sync.state === 'busy' ? p && behind > 2 ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…' : sync.state === 'bad' ? sync.text : t('synced', data?.height.toLocaleString(locale()) ?? '')),
-    ...(sync.state === 'busy' ? p && behind > 2 ? [h('progress', { max: 1, value: Math.max(0.002, p.pct) }), behind > 20000 && h('small', {}, t('scanLong'))].filter(Boolean) : []
+    ...(sync.state === 'busy' ? p && behind > 2 ? [h('progress', { max: 1, value: Math.max(0.002, p.pct) }), behind > 20000 && h('small', {}, t('scanLong') + (isExtension ? '' : ' ' + t('scanPage')))].filter(Boolean) : []
       : [h('button.quiet', { type: 'button', onclick: refresh }, t('refresh'))]));
 }
 
@@ -386,6 +446,19 @@ function picker() {
   s.value = wallet.id;
   return s;
 }
+// Money of different accounts is never mixed: one of them is open at a time.
+// After a new scan an account may be missing until its first payment is found.
+const account = () => data?.accounts.find(a => a.index === wallet.meta.account) ?? data?.accounts[0];
+const accName = a => a.index ? t('accN', a.index) : t('accMain');
+function accountPicker(d) {
+  const s = h('select.wallets', { 'aria-label': t('account'), onchange: async () => {
+    s.disabled = true;
+    try { let i = +s.value; if (s.value === 'new') { i = await engine.newAccount(); await reloading; await reload(); } await wallet.setMeta({ account: i }); } catch (e) { toast(explain(e), true); }
+    if (page === 'home') redraw();
+  } }, d.accounts.map(a => h('option', { value: a.index }, accName(a) + ' · ' + (a.unsynced ? '≈ ' : '') + format(a.balance) + ' XMR')), h('option', { value: 'new', disabled: sync.state === 'busy' }, '+ ' + t('newAcc')));
+  s.value = account().index;
+  return s;
+}
 // A comment belongs to the wallet, not to its scan: a new scan keeps it.
 async function setNote(hashes, text) {
   const notes = { ...wallet.meta.notes };
@@ -411,13 +484,13 @@ function payment(x) {
     h('dl', {}, ...(x.to.length ? [h('dt', {}, t('to')), h('dd', {}, x.to.map(addr))] : []), ...(x.out ? [h('dt', {}, t('fee')), h('dd', {}, format(x.fee))] : []), h('dt', {}, t('txid')), h('dd', {}, h('span.addr', {}, x.hash), copy(x.hash), h('button.quiet', { type: 'button', onclick: () => editNote(x) }, t(note ? 'editNote' : 'addNote'))))));
 }
 function home() {
-  const d = data, list = d?.history ?? [];
+  const d = data, a = account(), list = a?.history ?? [];
   show(nav(), h('main', {},
     upgrade && h('section.card.warn', {}, h('p', {}, t('upgrade'))),
-    h('section.hero', {}, picker(),
-      h('div.big' + (d?.unsynced ? '.unsure' : ''), {}, d ? (d.unsynced ? '≈ ' : '') + format(d.balance) : '…', h('small', {}, ' XMR')),
-      d && d.unlocked !== d.balance && h('p.dim', {}, t('available', format(d.unlocked))),
-      h('div.row', {}, h('button' + (d?.unsynced ? '' : '.main'), { type: 'button', disabled: !d || upgrade || !!d.unsynced || !d.unlocked, onclick: () => go('send') }, t('send')), h('button', { type: 'button', onclick: () => go('receive') }, t('receive')),
+    h('section.hero', {}, h('div.pick', {}, picker(), d && accountPicker(d)),
+      h('div.big' + (a?.unsynced ? '.unsure' : ''), {}, a ? (a.unsynced ? '≈ ' : '') + format(a.balance) : '…', h('small', {}, ' XMR')),
+      a && a.unlocked !== a.balance && h('p.dim', {}, t('available', format(a.unlocked))),
+      h('div.row', {}, h('button' + (d?.unsynced ? '' : '.main'), { type: 'button', disabled: !d || upgrade || !!d.unsynced || !a.unlocked, onclick: () => go('send') }, t('send')), h('button', { type: 'button', onclick: () => go('receive') }, t('receive')),
         d?.outputs > 0 && button(t('kiGo'), verify, d.unsynced ? '.main' : '')),
       h('div', { id: 'status' })),
     d?.unsynced > 0 && h('section.card.warn', {}, h('h2', {}, t('kiTitle')), h('p', {}, t('kiText', d.unsynced)), linkChoice(),
@@ -438,18 +511,21 @@ function qr(text) {
   return s;
 }
 async function receive(pick) {
-  const list = await engine.addresses(), a = list[pick ?? 0] ?? list[0];
+  const acc = account() ?? { index: 0 }, list = await engine.addresses(acc.index), a = list[pick ?? 0] ?? list[0];
   if (page !== 'receive') return;
-  const name = x => x.index ? t('addrN', x.index) : t('mainAddr');
-  sub(t('receive'), h('section.card.recv', {}, qr('monero:' + a.address), h('div', {}, h('h2', {}, name(a)), addr(a.address), h('div.row', {}, copy(a.address),
-    button(t('newAddr'), async () => receive(await engine.newAddress('')))))), h('p.dim', {}, t('recvHint')),
+  const name = x => x.index || acc.index ? t('addrN', x.index) : t('mainAddr');
+  sub(t('receive'), accLine(acc), h('section.card.recv', {}, qr('monero:' + a.address), h('div', {}, h('h2', {}, name(a)), addr(a.address), h('div.row', {}, copy(a.address),
+    button(t('newAddr'), async () => receive(await engine.newAddress(acc.index, '')))))), h('p.dim', {}, t('recvHint')),
     list.length > 1 && h('ul.list', {}, list.map((x, i) => h('li', {}, h('button.line', { type: 'button', onclick: () => receive(i) }, h('span', {}, name(x), h('small', {}, x.address.slice(0, 12) + '…' + x.address.slice(-8))), x.received ? h('b', {}, format(x.received)) : '')))));
 }
 
+const accLine = a => data?.accounts.length > 1 && h('p.lead', {}, accName(a));
+
 function send(old = {}) {
+  const from = data.accounts.find(a => a.index === old.account) ?? account();
   let all = !!old.all;
-  const to = h('textarea', { rows: 3, spellcheck: 'false', value: old.address ?? '' }), am = h('input', { inputmode: 'decimal', autocomplete: 'off', value: all ? format(data.unlocked) : old.text ?? '', oninput: () => { all = false; allB.classList.remove('on'); } });
-  const allB = h('button' + (all ? '.on' : ''), { type: 'button', onclick: () => { all = !all; allB.classList.toggle('on', all); am.value = all ? format(data.unlocked) : ''; } }, t('all'));
+  const to = h('textarea', { rows: 3, spellcheck: 'false', value: old.address ?? '' }), am = h('input', { inputmode: 'decimal', autocomplete: 'off', value: all ? format(from.unlocked) : old.text ?? '', oninput: () => { all = false; allB.classList.remove('on'); } });
+  const allB = h('button' + (all ? '.on' : ''), { type: 'button', onclick: () => { all = !all; allB.classList.toggle('on', all); am.value = all ? format(from.unlocked) : ''; } }, t('all'));
   const nt = h('input', { type: 'text', maxlength: NOTE, value: old.note ?? '' });
   const pr = h('select', {}, h('option', { value: 1 }, t('slow')), h('option', { value: 2 }, t('normal')), h('option', { value: 3 }, t('fast'))); pr.value = old.priority ?? 1;
   const fill = u => { if (!u) return; to.value = u.address; if (u.amount && !am.value) am.value = u.amount; if (u.note && !nt.value) nt.value = u.note.slice(0, NOTE); };
@@ -458,21 +534,23 @@ function send(old = {}) {
     // The code decides: what was typed for somebody else must not stay.
     if (u) { if (u.amount) { all = false; allB.classList.remove('on'); am.value = ''; } if (u.note) nt.value = ''; fill(u); }
   };
-  sub(t('send'), h('form.card', { onsubmit: action(async () => {
+  sub(t('send'), accLine(from), h('form.card', { onsubmit: action(async () => {
     if (/^\s*monero:/i.test(to.value)) fill(parseUri(to.value));
     const address = to.value.trim();
     if (decode(address)?.network !== wallet.meta.network) throw err('address');
     const amount = parse(am.value);
     if (!all && !amount) throw err('amount');
     toast(t('preparing') + '…');
-    const form = { address, text: am.value, all, priority: +pr.value, note: nt.value.trim() };
-    const tx = await engine.prepare({ address, amount, all, priority: +pr.value });
+    const form = { account: from.index, address, text: am.value, all, priority: +pr.value, note: nt.value.trim() };
+    const tx = await engine.prepare({ account: from.index, address, amount, all, priority: +pr.value });
     document.querySelector('.toast')?.remove();
     if (page === 'send') review(tx, form);
-  }) }, h('div', {}, field(t('to'), to), scanButton(scanTo)), h('div.amount', {}, field(t('amount'), am, t('available', format(data.unlocked))), allB), field(t('speed'), pr), field(t('note'), nt, t('noteHint')), h('button.main', { type: 'submit' }, t('next'))));
+  }) }, h('div', {}, field(t('to'), to), scanButton(scanTo)), h('div.amount', {}, field(t('amount'), am, t('available', format(from.unlocked))), allB), field(t('speed'), pr), field(t('note'), nt, t('noteHint')), h('button.main', { type: 'submit' }, t('next'))));
 }
 const details = tx => h('dl', {}, tx.dests.flatMap(d => [h('dt', {}, t('to')), h('dd', {}, addr(d.address)), h('dt', {}, t('amount')), h('dd.sum', {}, format(d.amount))]), h('dt', {}, t('fee')), h('dd', {}, format(tx.fee)), h('dt', {}, t('total')), h('dd', {}, format(tx.dests.reduce((s, d) => s + d.amount, tx.fee))), tx.note && [h('dt', {}, t('note')), h('dd', {}, tx.note)]);
-const sameTx = (a, b) => a.fee === b.fee && a.dests.length === b.dests.length && a.dests.every((d, i) => d.address === b.dests[i].address && d.amount === b.dests[i].amount);
+// The signed file of a whole balance names an integrated address by its keys alone.
+const samePlace = (signed, asked) => { const a = decode(signed), b = decode(asked); return signed === asked || (a.kind === 'standard' && b.kind === 'integrated' && a.spend === b.spend && a.view === b.view); };
+const sameTx = (a, b) => a.fee === b.fee && a.dests.length === b.dests.length && a.dests.every((d, i) => samePlace(d.address, b.dests[i].address) && d.amount === b.dests[i].amount);
 
 function review(tx, form) {
   tx.note = form.note;
@@ -485,7 +563,7 @@ function review(tx, form) {
     if (!sameTx(engine.read(signed), tx)) throw err('otherTx');
     confirm(signed, tx.note);
   };
-  sub(t('review'), h('section.card', {}, details(tx), h('p', {}, t('confirmTx')), linkChoice(), h('div.row', {}, button(t('sign'), sign, '.main'), h('button.quiet', { type: 'button', onclick: () => send(form) }, t('back'))),
+  sub(t('review'), accLine(data.accounts.find(a => a.index === form.account) ?? account()), h('section.card', {}, details(tx), h('p', {}, t('confirmTx')), linkChoice(), h('div.row', {}, button(t('sign'), sign, '.main'), h('button.quiet', { type: 'button', onclick: () => send(form) }, t('back'))),
     h('details', {}, h('summary', {}, t('signFiles')), h('p', {}, t('txF1')), button(t('save'), async () => saveFile(`${stamp()}_unsigned_monero_tx`, tx.file)), h('p', {}, t('txF2')), h('p', {}, t('txF3')),
       button(t('pickFile'), async () => confirm(await pickFile(), tx.note))),
     h('details', {}, h('summary', {}, t('signCodes')), h('p', {}, t('qrNeeds')), button(t('qrStart'), async () => {
@@ -521,7 +599,7 @@ function settings() {
   const lang = h('select', { onchange: async () => { setLang(lang.value); await setConf({ language: lang.value }); render(); } }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский')); lang.value = locale();
   const idle = h('select', { onchange: () => setConf({ lockMin: +idle.value }) }, [5, 15, 30, 60].map(m => h('option', { value: m }, t('minutes', m)))); idle.value = conf.lockMin;
   const link = h('select', { onchange: async () => { await device.disconnect(); await setConf({ link: link.value }); settings(); } }, linkOptions()); link.value = conf.link;
-  const o = pwInput('current-password'), p1 = pwInput('new-password'), p2 = pwInput('new-password'), ht = h('input', { type: 'number', min: 0, value: wallet.meta.restoreHeight });
+  const o = pwInput('current-password'), p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(wallet.meta.restoreHeight), many = lookPicker(wallet.meta.look);
   const nm = h('input', { type: 'text', maxlength: 40, value: wallet.meta.name ?? '' });
   sub(t('settings'),
     h('form.card', { onsubmit: action(async () => { await wallet.rename(nm.value.trim()); toast(t('saved')); }) }, field(t('walletName'), nm), addr(wallet.meta.address), h('button', { type: 'submit' }, t('apply'))),
@@ -530,8 +608,8 @@ function settings() {
       conf.link === 'ble' && pairing.devs.length > 0 && button(t('pairForget'), async () => { pairing = newPairing(); await device.disconnect(); await savePairing(); toast(t('pairForgot')); settings(); })),
     h('section.card', {}, field(t('language'), lang), field(t('autolock'), idle)),
     h('details.card', {}, h('summary', {}, t('changePw')), h('form', { onsubmit: action(async () => { await vault.changePassword(o.value, newPassword(p1, p2)); toast(t('saved')); if (o.isConnected) settings(); }) }, field(t('oldPw'), o), field(t('newPw'), p1), field(t('password2'), p2), h('button', { type: 'submit' }, t('apply')))),
-    h('details.card', {}, h('summary', {}, t('rescan')), h('p', {}, t('rescanHint')), field(t('height'), ht, t('heightHint')), button(t('rescan'), async () => {
-      const w = wallet; await closeWallet(); wallet = w; await wallet.setMeta({ restoreHeight: Math.max(0, Math.floor(+ht.value || 0)) }); await wallet.dropCache(); await start(); })),
+    h('details.card', {}, h('summary', {}, t('rescan')), h('p', {}, t('rescanHint')), from.el, many.el, button(t('rescan'), async () => {
+      const w = wallet, look = many.take(), restoreHeight = await from.take(currentNode(), w.meta.network); await closeWallet(); wallet = w; await wallet.setMeta({ restoreHeight, look }); await wallet.dropCache(); await start(); })),
     h('details.card', {}, h('summary', {}, t('remove')), h('p', {}, t('removeText')), button(t('removeGo'), async () => {
       if (!await ask(t('removeText'), t('removeGo'))) return;
       const { id } = wallet; await closeWallet(); await vault.remove(id);
@@ -539,14 +617,22 @@ function settings() {
     h('p.dim', {}, t('version', VERSION)));
 }
 
-async function closeWallet() { const e = engine; engine = data = wallet = undefined; sync = { state: 'idle' }; upgrade = false; await e?.close(); }
+// An answer the closed engine still owes may never come: nobody waits for it.
+async function closeWallet() { const e = engine; reloading = null; engine = data = wallet = undefined; sync = { state: 'idle' }; upgrade = false; await e?.close(); }
 async function stop() { const closed = closeWallet(); vault = undefined; pairing = newPairing(); offered = false; await device.disconnect().catch(() => {}); await closed; }
-async function lock() { document.querySelectorAll('dialog').forEach(d => d.remove()); await stop(); unlock(); }
+async function lock() {
+  document.querySelectorAll('dialog').forEach(d => d.remove());
+  if (engine?.progress) {
+    const k = kept = { engine, wallet, vault, data };
+    engine = data = wallet = undefined; sync = { state: 'idle' }; upgrade = false;
+    scanOn(k);
+  }
+  await stop(); unlock();
+}
 let seen = Date.now();
 const touch = () => { seen = Date.now(); };
 for (const e of ['pointerdown', 'keydown']) addEventListener(e, touch, true);
-// A running scan is not interrupted: it would start over from the last save.
-setInterval(() => { if (engine && Date.now() - seen > conf.lockMin * 60000 && !engine.progress && !document.querySelector('dialog')) lock(); }, 10000);
+setInterval(() => { if (engine && Date.now() - seen > conf.lockMin * 60000 && !document.querySelector('dialog')) lock(); }, 10000);
 
 // One tab at a time: two would overwrite each other's scan.
 if (!isSecureContext) show(brand(), h('main', {}, h('p.lead', {}, t('needHttps')))); else navigator.locks.request('coldpunk-wallet', { ifAvailable: true }, async held => {

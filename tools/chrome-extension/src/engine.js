@@ -2,7 +2,7 @@
 // worker) with the view key only. It never gets a spend key or a seed.
 import { createWalletFull, openWalletFull, LibraryUtils, MoneroKeyImage, MoneroWalletListener } from 'monero-ts';
 import { fromHex, toHex, isKind, openKeyImages, outputKeys, signedPayment, withKeyImages } from './monerofile.js';
-import { decode } from './address.js';
+import { decode, encode } from './address.js';
 import { isExtension, loadMonero } from './platform.js';
 
 export const NODES = {
@@ -12,6 +12,9 @@ export const NODES = {
 };
 const fail = (code, detail) => { throw Object.assign(new Error(detail || code), { code, detail }); };
 const bytes = v => new Uint8Array(v.buffer, v.byteOffset, v.byteLength);
+// How far a scan looks: accounts in a row and addresses in each. The defaults are
+// those of the Monero programs and of the device. Every address is a key to compute.
+export const LOOK = { accounts: 50, subaddresses: 200, max: 100000 };
 const HF_STOP = 16;                         // the last network version the device can sign for
 
 
@@ -36,17 +39,36 @@ export async function checkNode(node, network) {
   return { height: i.height, version: hf?.version ?? 0, unsupported: (hf?.version ?? 0) > HF_STOP };
 }
 
+// The last block before a moment (seconds), up to an hour early. Blocks come
+// every two minutes on average, so a few steps are enough.
+export async function heightAt(node, time, height) {
+  let lo = 0, hi = height - 1, at = hi;
+  for (let k = 0; hi - lo > 1; k++) {
+    const { block_header: b } = await rpc(node, 'get_block_header_by_height', { height: at });
+    if (!Number.isFinite(b?.timestamp)) fail('node');
+    const late = b.timestamp - time;
+    if (late <= 0 && late > -3600) return at;
+    if (late > 0) hi = at; else lo = at;
+    const guess = k < 10 ? at - Math.ceil(late / 120) - 10 : (lo + hi) >> 1;
+    at = Math.min(hi - 1, Math.max(lo + 1, guess));
+  }
+  return lo;
+}
+
 export class Engine extends EventTarget {
   constructor(wallet) { super(); this.wallet = wallet; this.progress = null; this.busy = Promise.resolve(); }
   #lock(f) { const p = this.busy.then(f, f); this.busy = p.catch(() => {}); return p; }
 
   async open(node) {
     LibraryUtils.setWorkerLoader(await loadMonero());
-    const { address, network, viewKey, restoreHeight, filePassword } = this.wallet.meta;
+    const { address, network, viewKey, restoreHeight, filePassword, look = LOOK, made = 1 } = this.wallet.meta;
     const base = { networkType: network, password: filePassword, server: { uri: node }, proxyToWorker: true };
     const c = await this.wallet.loadCache();
     if (c) try { this.w = await openWalletFull({ ...base, keysData: c.keys, cacheData: c.cache }); } catch (e) { console.warn("saved scan not used, scanning again:", e.message); }
-    this.w ??= await createWalletFull({ ...base, primaryAddress: address, privateViewKey: viewKey, restoreHeight });
+    if (!this.w) {
+      this.w = await createWalletFull({ ...base, primaryAddress: address, privateViewKey: viewKey, restoreHeight, accountLookahead: look.accounts, subaddressLookahead: look.subaddresses });
+      for (let n = 1; n < made; n++) await this.w.createAccount();       // those the user has added, paid or not
+    }
     if (await this.w.getPrimaryAddress() !== address || !await this.w.isViewOnly()) fail('viewKey');
     const self = this;
     await this.w.addListener(new class extends MoneroWalletListener {
@@ -60,36 +82,47 @@ export class Engine extends EventTarget {
     await this.wallet.saveCache(bytes(keys), bytes(cache));
   }
   // Saves every few minutes of a long scan: a closed tab costs little.
-  async sync() {
+  // A second call joins the scan that is already running.
+  sync() { return this.syncing ??= this.#sync().finally(() => { this.syncing = null; }); }
+  async #sync() {
     const timer = setInterval(() => this.save().catch(() => {}), 180000);
     try { await this.w.sync(); }
     catch (e) { fail('sync', e.message); }
-    finally { clearInterval(timer); this.progress = null; }
+    finally { clearInterval(timer); this.progress = null; this.dispatchEvent(new Event('progress')); }
     await this.save();
     this.dispatchEvent(new Event('changed'));
   }
+  // Every account is shown on its own: its balance, its history, its addresses.
   async overview() {
-    const [balance, unlocked, txs, outs, height] = await Promise.all([this.w.getBalance(0), this.w.getUnlockedBalance(0),
-      this.w.getTxs({ includeOutputs: false }), this.w.getOutputs({}), this.w.getHeight()]);
+    const [accounts, txs, outs, height] = await Promise.all([this.w.getAccounts(), this.w.getTxs({ includeOutputs: false }), this.w.getOutputs({}), this.w.getHeight()]);
     const known = o => /[1-9a-f]/.test(o.getKeyImage()?.getHex() ?? '');
-    const open = outs.filter(o => !known(o)), unsynced = new Set(open.map(o => o.getTx()?.getHash()));
+    const open = outs.filter(o => !known(o)), unsynced = new Set(open.map(o => o.getTx()?.getHash() + o.getAccountIndex()));
+    // A payment between two accounts is in the history of both.
+    const line = (t, index) => {
+      const spent = t.getOutgoingTransfer(), out = spent?.getAccountIndex() === index ? spent : null, inc = (t.getIncomingTransfers() ?? []).filter(i => i.getAccountIndex() === index);
+      return (out || inc.length > 0) && {
+        hash: t.getHash(), out: !!out, unsynced: unsynced.has(t.getHash() + index), fee: t.getFee() ?? 0n,
+        amount: out ? out.getAmount() ?? 0n : inc.reduce((s, i) => s + i.getAmount(), 0n),
+        to: out?.getDestinations()?.map(d => d.getAddress()) ?? [],
+        time: (t.getBlock()?.getTimestamp() ?? t.getReceivedTimestamp() ?? 0) * 1000,
+        height: t.getHeight(), confirmations: t.getNumConfirmations() ?? 0, locked: !!t.getIsLocked(), failed: !!t.getIsFailed(),
+      };
+    };
     return {
-      balance, unlocked, height,
-      unsynced: open.length, outputs: outs.length,
-      history: txs.map(t => {
-        const out = t.getOutgoingTransfer(), inc = t.getIncomingTransfers() ?? [];
-        return {
-          hash: t.getHash(), out: !!out, unsynced: unsynced.has(t.getHash()), fee: t.getFee() ?? 0n,
-          amount: out ? out.getAmount() ?? 0n : inc.reduce((s, i) => s + i.getAmount(), 0n),
-          to: out?.getDestinations()?.map(d => d.getAddress()) ?? [],
-          time: (t.getBlock()?.getTimestamp() ?? t.getReceivedTimestamp() ?? 0) * 1000,
-          height: t.getHeight(), confirmations: t.getNumConfirmations() ?? 0, locked: !!t.getIsLocked(), failed: !!t.getIsFailed(),
-        };
-      }).sort((a, b) => (b.height ?? Infinity) - (a.height ?? Infinity) || b.time - a.time),
+      height, unsynced: open.length, outputs: outs.length,
+      accounts: accounts.map(a => ({
+        index: a.getIndex(), balance: a.getBalance() ?? 0n, unlocked: a.getUnlockedBalance() ?? 0n, unsynced: open.filter(o => o.getAccountIndex() === a.getIndex()).length,
+        history: txs.map(t => line(t, a.getIndex())).filter(Boolean).sort((a, b) => (b.height ?? Infinity) - (a.height ?? Infinity) || b.time - a.time),
+      })),
     };
   }
-  async addresses() { return (await this.w.getSubaddresses(0)).map(s => ({ index: s.getIndex(), address: s.getAddress(), label: s.getLabel() || '', used: !!s.getIsUsed(), received: s.getBalance() ?? 0n })); }
-  async newAddress(label) { const s = await this.w.createSubaddress(0, label); await this.save(); return s.getIndex(); }
+  async newAccount() {
+    const index = (await this.w.createAccount()).getIndex();
+    await this.save(); await this.wallet.setMeta({ made: Math.max(this.wallet.meta.made ?? 1, index + 1) });
+    return index;
+  }
+  async addresses(account) { return (await this.w.getSubaddresses(account)).map(s => ({ index: s.getIndex(), address: s.getAddress(), label: s.getLabel() || '', used: !!s.getIsUsed(), received: s.getBalance() ?? 0n })); }
+  async newAddress(account, label) { const s = await this.w.createSubaddress(account, label); await this.save(); return s.getIndex(); }
 
   // Outputs -> device -> key images: after it the balance is exact.
   syncKeyImages(device, maxPayload, opt) {
@@ -113,12 +146,13 @@ export class Engine extends EventTarget {
   async exportOutputs() { return fromHex(await this.w.exportOutputs(true)); }
 
   // The unsigned set for the device and what it says, for the review screen.
-  prepare({ address, amount, all, priority }) {
+  // One payment spends the money of one account; the change stays there.
+  prepare({ account, address, amount, all, priority }) {
     return this.#lock(async () => {
       let txs;
       try {
-        txs = all ? await this.w.sweepUnlocked({ accountIndex: 0, address, priority, relay: false })
-                  : await this.w.createTxs({ accountIndex: 0, address, amount, priority, relay: false, canSplit: false });
+        txs = all ? await this.w.sweepUnlocked({ accountIndex: account, address, priority, relay: false })
+                  : await this.w.createTxs({ accountIndex: account, address, amount, priority, relay: false, canSplit: false });
       } catch (e) { fail(/not enough|unlocked/i.test(e.message) ? 'funds' : 'prepare', e.message); }
       const sets = [...new Set(txs.map(t => t.getTxSet()?.getUnsignedTxHex()))];
       if (sets.length !== 1 || !sets[0]) fail('prepare');
@@ -135,6 +169,8 @@ export class Engine extends EventTarget {
   read(signed) {
     const { viewKey, network } = this.wallet.meta, { fee, dests } = signedPayment(signed, viewKey), sums = new Map();
     for (const d of dests) {
+      // A payment of the whole balance carries only the keys (of an integrated address too).
+      d.address ||= encode(network, d.sub ? 'subaddress' : 'standard', d.spend, d.view);
       const a = decode(d.address);
       if (a?.network !== network || a.spend !== d.spend || a.view !== d.view) fail('version');
       sums.set(d.address, (sums.get(d.address) ?? 0n) + d.amount);
@@ -155,5 +191,6 @@ export class Engine extends EventTarget {
       return hashes;
     });
   }
-  async close() { const w = this.w; this.w = null; if (w) { await w.close(false).catch(() => {}); await LibraryUtils.terminateWorker(); } }
+  // Nothing is written here, so a worker that does not answer is simply stopped.
+  async close() { const w = this.w; this.w = null; if (w) { await Promise.race([w.close(false).catch(() => {}), new Promise(r => setTimeout(() => { console.warn('close: no answer'); r(); }, 2000))]); await LibraryUtils.terminateWorker(); } }
 }

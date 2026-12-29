@@ -1,7 +1,7 @@
 // Monero addresses: enough to tell a good one from a bad one before the
 // wallet engine sees it, and to know its kind.
 import { keccak_256 } from '@noble/hashes/sha3.js';
-import { toHex } from './monerofile.js';
+import { fromHex, toHex } from './monerofile.js';
 const AB = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const SIZE = [0, 2, 3, 5, 6, 7, 9, 10, 11];
 const TAGS = [[18, 19, 42], [53, 54, 63], [24, 25, 36]];            // mainnet, testnet, stagenet
@@ -22,6 +22,17 @@ export function decode(address) {
   const kind = ['standard', 'integrated', 'subaddress'][TAGS[network].indexOf(b[0])];
   if ((kind === 'integrated') !== (n === 73)) return null;
   return { network, kind, spend: toHex(b.subarray(1, 33)), view: toHex(b.subarray(33, 65)) };
+}
+// The address of two public keys.
+export function encode(network, kind, spend, view) {
+  const body = Uint8Array.from([TAGS[network][['standard', 'integrated', 'subaddress'].indexOf(kind)], ...fromHex(spend), ...fromHex(view)]), b = [...body, ...keccak_256(body).subarray(0, 4)];
+  let s = '';
+  for (let i = 0; i < b.length; i += 8) {
+    const part = b.slice(i, i + 8); let n = part.reduce((n, x) => n * 256n + BigInt(x), 0n), t = '';
+    for (let k = SIZE[part.length]; k; k--) { t = AB[Number(n % 58n)] + t; n /= 58n; }
+    s += t;
+  }
+  return s;
 }
 // monero:<address>?tx_amount=…&tx_description=…, or a bare address.
 export function parseUri(text) {

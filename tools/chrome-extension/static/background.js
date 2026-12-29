@@ -7,3 +7,7 @@ chrome.action.onClicked.addListener(async () => {
   await chrome.tabs.update(ctx.tabId, { active: true });
   await chrome.windows.update(ctx.windowId, { focused: true });
 });
+// A scan keeps the computer awake (src/platform.js). If its tab is closed, no longer.
+chrome.tabs.onRemoved.addListener(async () => {
+  if (!(await chrome.runtime.getContexts({ contextTypes: ['TAB'] })).length) chrome.power.releaseKeepAwake();
+});

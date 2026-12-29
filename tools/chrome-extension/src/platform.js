@@ -12,6 +12,27 @@ export const allowHost = u => isExtension ? chrome.permissions.request({ origins
 // The browser may otherwise clear a site's data when the disk is full.
 export const keepData = () => isExtension || navigator.storage?.persist?.().catch(() => {});
 
+// During a long scan. The extension keeps the computer awake (the screen may
+// turn off) and is never unloaded to save memory. A page can only keep the
+// screen on, and only while it is the visible tab. Chrome does not freeze a
+// background page that holds a Web Lock, and this one always does (app.js).
+if (isExtension) globalThis.chrome.tabs?.getCurrent().then(tab => tab && chrome.tabs.update(tab.id, { autoDiscardable: false })).catch(() => {});
+let awake = false, screen;
+const holdScreen = async () => {
+  if (!awake || screen || document.visibilityState !== 'visible') return;
+  screen = await navigator.wakeLock?.request('screen').catch(() => null);
+  screen?.addEventListener('release', () => { screen = null; });
+  if (!awake) screen?.release();
+};
+export function keepAwake(on) {
+  if (on === awake) return;
+  awake = on;
+  if (isExtension) return on ? chrome.power.requestKeepAwake('system') : chrome.power.releaseKeepAwake();
+  if (on) holdScreen(); else screen?.release();
+}
+globalThis.document?.addEventListener('visibilitychange', () => { if (!isExtension) holdScreen(); });
+globalThis.addEventListener?.('pagehide', () => keepAwake(false));
+
 const script = src => new Promise((ok, no) => {
   const s = Object.assign(document.createElement('script'), { src });
   s.onload = () => { s.remove(); ok(); }; s.onerror = () => { s.remove(); no(new Error(src)); };

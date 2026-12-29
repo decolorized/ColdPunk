@@ -18,7 +18,9 @@ const nodeUrl = 'http://127.0.0.1:' + node.srv.address().port;
 const prof = fs.mkdtempSync('/tmp/cpw-');
 const ctx = await chromium.launchPersistentContext(prof, { executablePath: CHROME, headless: true, locale: 'ru-RU', viewport: { width: 900, height: 900 }, acceptDownloads: true, ...(process.env.NODE && process.env.HTTPS_PROXY ? { proxy: { server: process.env.HTTPS_PROXY, bypass: '127.0.0.1' } } : {}), args: ['--headless=new', ...(PAGE ? [] : [`--disable-extensions-except=${dist}`, `--load-extension=${dist}`])] });
 let dev, devLog = [], flags = [];
-const page = await ctx.newPage();
+// The SVG file shows the wallet in a frame: what is looked for is there.
+const top = await ctx.newPage(), INSIDE = ['evaluate', 'getByLabel', 'getByRole', 'getByText', 'locator', 'waitForFunction'];
+const page = !PAGE?.endsWith('.svg') ? top : new Proxy(top, { get: (t, k) => { const o = INSIDE.includes(k) ? t.frames()[1] : t; return typeof o[k] === 'function' ? o[k].bind(o) : o[k]; } });
 const startDev = () => {
   dev?.kill(); dev = spawn(DEVSIM, [...(kind === 'hid' ? ['--hid'] : kind === 'ble' ? ['--ble', '--pair'] : []), ...flags]);
   const d = dev; let buf = Buffer.alloc(0), q = Promise.resolve();
@@ -117,10 +119,10 @@ try {
   // NODE=https://… : only scan the last blocks of the real network through that node.
   if (process.env.NODE) {
     const tip = await page.evaluate(async u => (await (await fetch(u + '/get_info')).json()).height, process.env.NODE);
-    await page.locator('input[type=number]').fill(String(tip - 300)); await page.locator('form select').selectOption(process.env.NODE); await click('Create');
+    await page.locator('input[type=number]').first().fill(String(tip - 300)); await page.locator('form select').selectOption(process.env.NODE); await click('Create');
     await page.getByText('Up to date').waitFor({ timeout: 90000 }); await shot('real'); console.log('  ', await page.locator('#status').innerText(), '| tip was', tip, '|', await big()); step('real network'); throw 'done';
   }
-  await page.locator('input[type=number]').fill('0'); await page.locator('form select').selectOption(''); await page.getByRole('textbox', { name: 'Another node' }).fill(nodeUrl); await shot('2-setup');
+  await page.locator('input[type=number]').first().fill('0'); await page.locator('form select').selectOption(''); await page.getByRole('textbox', { name: 'Another node' }).fill(nodeUrl); await shot('2-setup');
   await click('Create'); await text('Check the balance with the device'); assert.match(await big(), /^≈ 2\.75/); await text('Up to date'); await shot('3-unsynced');
   assert(await page.getByRole('button', { name: 'Send', exact: true }).isDisabled()); step('scan, balance marked as unsure, sending off');
   assert.equal(await page.locator('.mark').count(), 4 - 1); await click(check); await text('Key images received: 4'); await page.getByText('Check the balance with the device').waitFor({ state: 'detached' }); assert.match(await big(), /^2\.75/); assert.equal(await page.locator('.mark').count(), 0); await shot('4-home'); step('key images, the marks are gone');
@@ -199,16 +201,16 @@ try {
   await click('Send'); await page.locator('textarea').fill(to); await click('All'); await click('Continue'); await text('Check the payment'); step('all funds');
   if (kind === 'ble') await page.evaluate(() => window.__bt.lose()); dev.kill(); flags = ['--seed2']; startDev(); await click('Sign on the device'); if (kind === 'ble') { await page.waitForTimeout(1500); await page.locator('input.code').fill(await code()); await click('Continue'); } await page.locator('.error').waitFor({ timeout: 15000 }); console.log('  other wallet on the device:', await page.locator('.error').innerText()); assert.equal(node.sent.length, kind === 'serial' ? 2 : 1); assert.match(await page.locator('.error').innerText(), /Another wallet is open/); step('wrong wallet: nothing sent');
   // A second wallet next to the first one.
-  await click('← Back'); const first = await page.locator('.wallets').inputValue(), had = await big();
-  await page.locator('.wallets').selectOption(''); await text('Open the other wallet on the device first'); await shot('10-add');
+  await click('← Back'); const first = await page.locator('.wallets').first().inputValue(), had = await big();
+  await page.locator('.wallets').first().selectOption(''); await text('Open the other wallet on the device first'); await shot('10-add');
   await click({ hid: 'Connect by USB', serial: 'Connect through a COM port', ble: 'Connect by Bluetooth' }[kind]); await text('Compare this address'); assert.equal(await page.locator('input[type=password]').count(), 0);
-  await page.getByLabel('Wallet name').fill('Savings'); await page.locator('input[type=number]').fill('0'); await click('Create');
-  await page.locator('.big', { hasText: /^0 XMR$/ }).waitFor({ timeout: 20000 }); await text('Up to date'); await text('No payments yet'); assert.equal(await page.locator('.wallets option').count(), 3); await shot('11-second'); step('second wallet added');
-  await page.locator('.wallets').selectOption(first); await page.locator('.big', { hasText: had.trim().slice(0, 6) }).waitFor({ timeout: 20000 }); await page.locator('.note', { hasText: 'возврат' }).waitFor(); await text('Up to date'); step('back to the first one, history and comment in place');
+  await page.getByLabel('Wallet name').fill('Savings'); await page.locator('input[type=number]').first().fill('0'); await click('Create');
+  await page.locator('.big', { hasText: /^0 XMR$/ }).waitFor({ timeout: 20000 }); await text('Up to date'); await text('No payments yet'); assert.equal(await page.locator('.wallets:first-child option').count(), 3); await shot('11-second'); step('second wallet added');
+  await page.locator('.wallets').first().selectOption(first); await page.locator('.big', { hasText: had.trim().slice(0, 6) }).waitFor({ timeout: 20000 }); await page.locator('.note', { hasText: 'возврат' }).waitFor(); await text('Up to date'); step('back to the first one, history and comment in place');
   if (kind === 'serial') {
     // The storage of version 0.2 (one wallet in "meta" and "cache") opens with the same password.
-    await page.locator('.wallets').selectOption({ label: 'Savings' }); await page.locator('.big', { hasText: /^0 XMR$/ }).waitFor({ timeout: 20000 }); await click('Settings'); await page.getByText('Remove this wallet').click(); await click('Remove'); await page.locator('dialog').getByRole('button', { name: 'Remove' }).click();
-    await page.locator('.big', { hasText: had.trim().slice(0, 6) }).waitFor({ timeout: 20000 }); assert.equal(await page.locator('.wallets option').count(), 2); step('second wallet removed, the first one stays');
+    await page.locator('.wallets').first().selectOption({ label: 'Savings' }); await page.locator('.big', { hasText: /^0 XMR$/ }).waitFor({ timeout: 20000 }); await click('Settings'); await page.getByText('Remove this wallet').click(); await click('Remove'); await page.locator('dialog').getByRole('button', { name: 'Remove' }).click();
+    await page.locator('.big', { hasText: had.trim().slice(0, 6) }).waitFor({ timeout: 20000 }); assert.equal(await page.locator('.wallets:first-child option').count(), 2); step('second wallet removed, the first one stays');
     await text('Up to date'); await click('Lock');
     await page.evaluate(async () => {
       const enc = new TextEncoder(), db = await new Promise(r => { const q = indexedDB.open('coldpunk'); q.onsuccess = () => r(q.result); });
@@ -230,7 +232,7 @@ try {
   await page.locator('input[type=password]').first().fill('wrong password'); await click('Unlock'); await text('Wrong password');
   await page.locator('input[type=password]').first().fill('correct horse'); await click('Unlock'); await page.waitForFunction(() => /^1\.[134]/.test(document.querySelector('.big')?.innerText), null, { timeout: 20000 }); step('lock and unlock keep the data');
   await click('Settings'); await page.locator('.card select').nth(2).selectOption('ru'); await text('Настройки'); await shot('9-settings-ru'); step('Russian');
-  const p2 = await ctx.newPage(); await p2.goto(url); await p2.locator('.lead').waitFor(); console.log('  second tab:', await p2.locator('.lead').innerText()); await p2.close();
+  const p2 = await ctx.newPage(); await p2.goto(url); const f2 = p2.frames().at(-1); await f2.locator('.lead').waitFor(); console.log('  second tab:', await f2.locator('.lead').innerText()); await p2.close();
   const dump = await page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('coldpunk'); q.onsuccess = () => r(q.result); }); const s = db.transaction('kv').objectStore('kv'); const all = await new Promise(r => { const q = s.getAll(); q.onsuccess = () => r(q.result); }); const out = []; const walk = v => { if (v instanceof ArrayBuffer) out.push(new TextDecoder('latin1').decode(v)); else if (v && typeof v === 'object') Object.values(v).forEach(walk); }; all.forEach(walk); return out.join('|') + JSON.stringify(globalThis.chrome?.storage ? await chrome.storage.local.get() : { ...localStorage }); });
   assert(!dump.includes(vw) && !dump.includes(Buffer.from(vw, 'hex').toString('latin1'))); step('view key is not stored in the clear');
   console.log('ALL OK');

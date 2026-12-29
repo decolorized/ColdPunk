@@ -115,7 +115,7 @@ export function signedPayment(file, viewKeyHex) {
   const big = () => { let v = 0n; for (let s = 0n; ; s += 7n) { const x = u8(); v |= BigInt(x & 127) << s; if (x < 128) return v; if (s > 63n) fail('version'); } };
   const vi = () => Number(big()), many = f => { const n = vi(); if (n > p.length) fail('version'); return Array.from({ length: n }, f); };
   const need = ok => { if (!ok) fail('version'); };
-  const dest = () => { const address = new TextDecoder().decode(bytes(vi())), amount = big(), spend = toHex(bytes(32)), view = toHex(bytes(32)); bytes(2); return { address, amount, spend, view }; };
+  const dest = () => { const address = new TextDecoder().decode(bytes(vi())), amount = big(), spend = toHex(bytes(32)), view = toHex(bytes(32)), sub = bytes(2)[0] === 1; return { address, amount, spend, view, sub }; };
   need(vi() === 0);
   const txs = many(() => {
     need(vi() === 1);

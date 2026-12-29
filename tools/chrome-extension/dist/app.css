@@ -58,7 +58,8 @@ dialog { background: var(--card); color: var(--text); border: 1px solid var(--li
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; background: var(--accent); } }
 input.code { font: 600 28px ui-monospace, Consolas, monospace; letter-spacing: .15em; text-align: center; }
 .row + p { margin: 14px 0 0; }
-.wallets { width: auto; max-width: 100%; margin: 0 0 10px; }
+.wallets { width: auto; max-width: 100%; } .pick { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: end; } .pair .field { margin-bottom: 6px; } .pair + small { margin-bottom: 16px; }
 .mark { display: inline-block; margin-left: 8px; padding: 0 8px; border: 1px solid var(--warn); border-radius: 6px; color: var(--warn); font-size: 13.5px; } .note { color: var(--text); overflow-wrap: anywhere; }
 dd .quiet { margin-left: -10px; } dialog h2 { margin-top: 0; }
 video { display: block; width: 100%; max-height: 46vh; background: #000; border-radius: 8px; object-fit: contain; }

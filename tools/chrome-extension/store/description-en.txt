@@ -8,6 +8,7 @@ WHAT IT DOES
 • Sends: you enter the address and amount or scan a QR code, check them on the device screen and sign there. The extension then shows what the signed payment contains and sends it only after you confirm.
 • Checks with the device which coins are already spent (key images).
 • Keeps several wallets under one password, with private comments on payments.
+• Shows each account on its own: balance, history and addresses are never mixed.
 
 HOW IT CONNECTS TO THE DEVICE
 • USB cable or COM port.
@@ -24,7 +25,7 @@ PRIVACY
 BEFORE YOU START
 • This is an early version. Try a small amount first.
 • Always compare the address and amount with the device screen.
-• The first scan can take hours if the wallet is old. You can close the tab and continue later.
+• The first scan can take hours if the wallet is old. It goes on in the background while the tab is open, and continues later if you close it.
 
 Interface in English and Russian.
 Website: https://monerocoldwallet.diy/

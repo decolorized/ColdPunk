@@ -40,7 +40,7 @@ export function unpack(b) {
 }
 
 // ---- chain
-export function makeNode({ spendPub, viewSec, blocks = 260, log = () => {}, delay = 0 }) {
+export function makeNode({ spendPub, viewSec, blocks = 260, extra = {}, log = () => {}, delay = 0 }) {
   const chain = [], outs = [], cum = []; let time = Math.floor(Date.now() / 1000) - blocks * 120;
   const pool = new Map(), sent = []; const spent = new Set();
   const S = P.fromBytes(spendPub), V = P.BASE.multiply(le(viewSec));
@@ -58,9 +58,11 @@ export function makeNode({ spendPub, viewSec, blocks = 260, log = () => {}, dela
   const gtx = B.from('013c01ff0001ffffffffffff03029b2e4c0281c0b02e7c53291a94d1d0cbff8883f8024f5142ee494ffbbd08807121017767aafcde9be00dcfd098715ebcf7f410daebc582fda69d24a28e9d0bc890d1', 'hex');
   push(1, 0, B.alloc(32), 10000, gtx, B.from(K(gtx)), []); chain[0].idx = [[0]]; cum.push(0);
   if (chain[0].id.toString('hex') !== '418015bb9ae982a1975da7d79277c2705727a56894ba0fb246adaabb1f4632e3') throw new Error('genesis');
-  function mine(payments = []) {                 // payments: amounts to the wallet
+  // payments: amounts to the wallet, or { a, to: [account, address] } to one of its subaddresses
+  const subaddr = (i, j) => { const n = B.alloc(8); n.writeUInt32LE(i); n.writeUInt32LE(j, 4); const D = P.BASE.multiply(hs(B.from('SubAddr\0'), viewSec, n)).add(S); return { S: D, V: D.multiply(le(viewSec)), G: D }; };
+  function mine(payments = []) {
     const h = chain.length, r = hs(B.from('r'), vi(seed++)), R = B.from(P.BASE.multiply(r).toBytes());
-    const list = [...payments.map(a => ({ a, S, V })), { a: 600000000000n, S: other, V: other }, { a: 1000000000n, S: other, V: other }];
+    const list = [...payments.map(p => p.to ? { a: p.a, ...subaddr(...p.to) } : { a: p, S, V }), { a: 600000000000n, S: other, V: other }, { a: 1000000000n, S: other, V: other }];
     const vout = list.map((o, i) => {
       const D = B.from(o.V.multiply(8n * r % L).toBytes());
       const key = B.from(P.BASE.multiply(hs(D, vi(i))).add(o.S).toBytes());
@@ -69,14 +71,14 @@ export function makeNode({ spendPub, viewSec, blocks = 260, log = () => {}, dela
       return cat([vi(o.a), B.from([3]), key, B.from([tag])]);
     });
     const base = outs.length - list.length;
-    const prefix = cat([vi(2), vi(h + 60), vi(1), B.from([0xff]), vi(h), vi(list.length), ...vout, vi(33), B.from([1]), R]);
+    const prefix = cat([vi(2), vi(h + 60), vi(1), B.from([0xff]), vi(h), vi(list.length), ...vout, ...(payments.some(p => p.to) ? [vi(35 + 32 * list.length), B.from([1]), R, B.from([4, list.length]), ...list.map(o => B.from((o.G ?? P.BASE).multiply(r).toBytes()))] : [vi(33), B.from([1]), R])]);
     const mh = B.from(K(cat([B.from(K(prefix)), B.from(K(B.from([0]))), B.alloc(32)])));
     const tx = [...pool.values()].slice(0, 1); tx.forEach(t => pool.delete(t.hash.toString('hex')));
     push(1, time += 120, chain[h - 1].id, h, cat([prefix, B.from([0])]), mh, tx);
     chain[h].idx = [list.map((_, i) => base + i), ...tx.map(t => t.outs.map(o => { outs.push({ ...o, h, unlock: h + 10 }); return outs.length - 1; }))];
     cum.push(outs.length);
   }
-  for (let i = 1; i < blocks; i++) mine(i === 20 ? [1500000000000n] : i === 30 ? [700000000000n, 250000000000n] : i === 40 ? [300000000000n] : []);
+  for (let i = 1; i < blocks; i++) mine(i === 20 ? [1500000000000n] : i === 30 ? [700000000000n, 250000000000n] : i === 40 ? [300000000000n] : extra[i] ?? []);
 
   // Enough of a RingCT transaction to put its outputs into a block.
   function parseTx(b) {
@@ -98,6 +100,7 @@ export function makeNode({ spendPub, viewSec, blocks = 260, log = () => {}, dela
     if (m === 'hard_fork_info') return { version: 16, enabled: true, window: 1, votes: 1, threshold: 0, voting: 16, state: 2, earliest_height: 1, status: 'OK', untrusted: false };
     if (m === 'get_fee_estimate') return { fee: 20000, fees: [20000, 80000, 320000, 4000000], quantization_mask: 10000, status: 'OK', untrusted: false };
     if (m === 'get_last_block_header') return { block_header: { height: chain.length - 1, timestamp: chain.at(-1).time, hash: chain.at(-1).id.toString('hex'), major_version: 16 }, status: 'OK', untrusted: false };
+    if (m === 'get_block_header_by_height' && chain[p.height]) return { block_header: { height: p.height, timestamp: chain[p.height].time }, status: 'OK', untrusted: false };
     if (m === 'get_txpool_backlog') return { backlog: '', status: 'OK', untrusted: false };
     log('?? rpc', m, p); return null;
   };
