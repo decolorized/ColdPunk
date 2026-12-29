@@ -36,7 +36,9 @@ const own = path.join(import.meta.dirname, 'site-app');
 const hat = path.join(import.meta.dirname, 'art', 'new-year'), newYear = fs.readFileSync(path.join(dist, 'icons', '128.png')).equals(fs.readFileSync(path.join(hat, '128.png')));
 for (const n of fs.readdirSync(own)) fs.copyFileSync(path.join(newYear && n.endsWith('.png') ? hat : own, n), path.join(out, n.endsWith('.png') ? 'icons' : '', n));
 let page = fs.readFileSync(path.join(dist, 'index.html'), 'utf8');
-for (const [from, to] of [["base-uri 'none'", "manifest-src 'self'; base-uri 'none'"],
+// A browser keeps the icon of a tab for long: a new version has a new address.
+const { version } = JSON.parse(fs.readFileSync(path.join(dist, 'manifest.json'), 'utf8'));
+for (const [from, to] of [['href="icons/32.png"', `href="icons/32.png?v=${version}"`], ["base-uri 'none'", "manifest-src 'self'; base-uri 'none'"],
   ['<link rel="stylesheet"', '<meta name="theme-color" content="#0a0a0c">\n<link rel="manifest" href="app.webmanifest">\n<link rel="stylesheet"'],
   ['<script src="app.js"></script>', '<script src="app.js"></script><script src="install.js"></script>']]) {
   if (page.split(from).length !== 2) throw new Error('index.html: ' + from);

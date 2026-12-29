@@ -1,4 +1,4 @@
-# Материалы для Chrome Web Store (дополнение 0.8.0, 2026-12-29)
+# Материалы для Chrome Web Store (дополнение 0.8.1, 2026-12-29)
 
 Тексты для вкладок Privacy и Test instructions: https://claude.ai/artifact/1yDJ8aFg45ESykZ4qLETwT
 
@@ -7,4 +7,4 @@
 - `promo`: 440×280 и 1400×560.
 - Политика конфиденциальности: `site/extension-privacy/index.html` в new3, адрес https://monerocoldwallet.diy/extension-privacy/.
 
-В магазин загружается `res/chrome-extension/ColdPunk-Wallet-0.8.0.zip` без изменений.
+В магазин загружается `res/chrome-extension/ColdPunk-Wallet-0.8.1.zip` без изменений.
