@@ -139,9 +139,17 @@ function linkChoice() {
   return box;
 }
 // Bluetooth on an iPhone: only in Bluefy, a browser of its own with its own data.
-const bluefy = () => isPhoneApple && !HAS.ble && h('div.bluefy', {}, h('p', {}, t('bluefyText')),
-  h('div.row', {}, h('a.button', { href: 'https://apps.apple.com/app/id1492822055', target: '_blank', rel: 'noopener noreferrer' }, t('bluefyGet')), onSite && button(t('bluefyCopy'), async () => { await navigator.clipboard.writeText(location.origin + location.pathname); toast(t('copied')); })),
+// Its own link opens a page in it at once. Bluefy does not describe the link,
+// other projects use it. A file has no address, so it opens the site's page.
+const bluefy = () => {
+  if (!isPhoneApple || HAS.ble) return false;
+  const here = onSite ? location.origin + location.pathname : 'https://monerocoldwallet.diy/wallet/', hint = h('p', { role: 'status' });
+  return h('div.bluefy', {}, h('p', {}, t('bluefyText')),
+  h('div.row', {}, h('a.button', { href: 'bluefy://open?url=' + encodeURIComponent(here), onclick: () => setTimeout(() => { if (!document.hidden) hint.textContent = t('bluefyMissing'); }, 2500) }, t('bluefyOpen')),
+    h('a.button.other', { href: 'https://apps.apple.com/app/id1492822055', target: '_blank', rel: 'noopener noreferrer' }, t('bluefyGet')),
+    button(t('bluefyCopy'), async () => { await navigator.clipboard.writeText(here); toast(t('copied')); })), hint,
   h('p.dim', {}, t('bluefyNote')));
+};
 const linkOptions = () => Object.entries(KINDS).filter(([k]) => HAS[k]).map(([k, n]) => h('option', { value: k }, t('link_' + n)));
 // A window over the page while the person answers on the device.
 async function onDevice(body, f) {
