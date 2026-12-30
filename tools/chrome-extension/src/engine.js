@@ -1,8 +1,9 @@
 // The watching side: monero-project's wallet2 (monero-ts, WebAssembly, in a
 // worker) with the view key only. It never gets a spend key or a seed.
 import { createWalletFull, openWalletFull, LibraryUtils, MoneroKeyImage, MoneroWalletListener } from 'monero-ts';
-import { fromHex, toHex, isKind, openKeyImages, outputKeys, signedPayment, withKeyImages } from './monerofile.js';
+import { fromHex, toHex, isKind, forgetKey, openKeyImages, outputKeys, prepareKey, ready, signedPayment, withKeyImages } from './monerofile.js';
 import { decode, encode } from './address.js';
+import { drawn, failed, step } from './progress.js';
 import { isExtension, loadMonero } from './platform.js';
 
 export const NODES = {
@@ -57,16 +58,32 @@ export async function heightAt(node, time, height) {
 
 export class Engine extends EventTarget {
   constructor(wallet) { super(); this.wallet = wallet; this.progress = null; this.busy = Promise.resolve(); }
-  #lock(f) { const p = this.busy.then(f, f); this.busy = p.catch(() => {}); return p; }
+  async #quiet() {
+    this.hold = new Promise(r => { this.go = r; });
+    if (!this.piece) return;
+    step('waitScan'); this.#stop();
+    const again = setInterval(() => this.w?.stopSyncing().catch(() => {}), 2000);     // one that came too early is not heard
+    try { await this.piece; } finally { clearInterval(again); }
+  }
+  #free() { this.hold = null; this.go?.(); }
+  // The library answers nothing before a piece of the scan ends. So the piece is
+  // asked to end now, and the next one waits until f is done.
+  #lock(f) {
+    const run = async () => {
+      try { await this.#quiet(); const r = await f(); step(null); return r; } catch (e) { failed(); throw e; } finally { this.#free(); }
+    };
+    const p = this.busy.then(run, run); this.busy = p.catch(() => {}); return p; }
 
   async open(node) {
     const begun = Date.now(), times = this.times = {};
-    LibraryUtils.setWorkerLoader(await loadMonero()); times.load = Date.now() - begun;
+    step('engine'); LibraryUtils.setWorkerLoader(await loadMonero()); times.load = Date.now() - begun;
     const { address, network, viewKey, restoreHeight, filePassword, look = LOOK, made = 1 } = this.wallet.meta;
     const base = { networkType: network, password: filePassword, server: { uri: node }, proxyToWorker: true };
     const c = await this.wallet.loadCache();
+    if (c) step('restore', 0, 1 + (c.cache.length >> 16));
     if (c) try { this.w = await openWalletFull({ ...base, keysData: c.keys, cacheData: c.cache }); } catch (e) { console.warn("saved scan not used, scanning again:", e.message); }
     if (!this.w) {
+      step('addresses', look.accounts * look.subaddresses);
       this.w = await createWalletFull({ ...base, primaryAddress: address, privateViewKey: viewKey, restoreHeight, accountLookahead: look.accounts, subaddressLookahead: look.subaddresses });
       for (let n = 1; n < made; n++) await this.w.createAccount();       // those the user has added, paid or not
       this.fresh = true;
@@ -74,7 +91,7 @@ export class Engine extends EventTarget {
     times.open = Date.now() - begun - times.load;
     if (await this.w.getPrimaryAddress() !== address || !await this.w.isViewOnly()) fail('viewKey');
     // Saved at once: a page loaded again must not compute the addresses again.
-    if (this.fresh) await this.save(); else { const h = await this.w.getHeight(); if (h > restoreHeight + 1) this.reached = h; }
+    if (this.fresh) { step('saving'); await this.save(); } else { const h = await this.w.getHeight(); if (h > restoreHeight + 1) this.reached = h; }
     const self = this, part = (h, end) => Math.min(1, Math.max(0, h - restoreHeight) / Math.max(1, end - restoreHeight));
     await this.w.addListener(new class extends MoneroWalletListener {
       async onSyncProgress(height, start, end) { start = self.from ??= start; if (height > start) { self.first ||= Date.now(); self.times.first ??= self.first - self.begun; } self.progress = { height, start, end, pct: part(height, end) }; self.dispatchEvent(new Event('progress')); }
@@ -91,9 +108,11 @@ export class Engine extends EventTarget {
   // The library writes out a wallet only between scans. So a long scan is made
   // of pieces with a save after each: a closed tab costs the last piece only.
   async #sync() {
-    let pause = 15000, timer, more;
+    let pause = 15000, timer, more, over;
     try {
       do {
+        while (this.hold) await this.hold;
+        this.piece = new Promise(r => { over = r; });
         this.cut = false; this.first = 0;
         const begun = this.begun = Date.now();
         // Every piece asks the node again for the blocks it had ready. Where
@@ -105,13 +124,14 @@ export class Engine extends EventTarget {
         more = this.cut && !!this.w;
         const t = Date.now(), at = this.progress?.height; await this.save(); this.savedAt = Date.now();
         if (at) this.reached = at;
+        this.piece = null; over();
         this.dispatchEvent(new Event('saved')); this.dispatchEvent(new Event('progress'));
         pause = Math.min(180000, Math.max(60000, 20 * (this.savedAt - t)));      // a big wallet takes a while to write
       } while (more);
     } catch (e) {
       await this.save().catch(() => {});                       // what was scanned before the node was lost
       fail('sync', e.message);
-    } finally { this.from = null; this.progress = null; this.dispatchEvent(new Event('saved')); this.dispatchEvent(new Event('progress')); }
+    } finally { this.piece = null; over?.(); this.from = null; this.progress = null; this.dispatchEvent(new Event('saved')); this.dispatchEvent(new Event('progress')); }
     this.dispatchEvent(new Event('changed'));
   }
   #stop() { if (!this.cut) { this.cut = true; this.w?.stopSyncing().catch(() => {}); } }
@@ -138,6 +158,7 @@ export class Engine extends EventTarget {
         height: t.getHeight(), confirmations: t.getNumConfirmations() ?? 0, locked: !!t.getIsLocked(), failed: !!t.getIsFailed(),
       };
     };
+    this.outputs = outs.length;
     return {
       height, unsynced: open.length, outputs: outs.length,
       accounts: accounts.map(a => ({
@@ -147,40 +168,51 @@ export class Engine extends EventTarget {
       })),
     };
   }
-  async newAccount() {
-    const index = (await this.w.createAccount()).getIndex();
-    await this.save(); await this.wallet.setMeta({ made: Math.max(this.wallet.meta.made ?? 1, index + 1) });
-    return index;
+  newAccount() {
+    return this.#lock(async () => {
+      step('addresses', (this.wallet.meta.look ?? LOOK).subaddresses);
+      const index = (await this.w.createAccount()).getIndex();
+      step('saving'); await this.save(); await this.wallet.setMeta({ made: Math.max(this.wallet.meta.made ?? 1, index + 1) });
+      return index;
+    });
   }
-  async addresses(account) { return (await this.w.getSubaddresses(account)).map(s => ({ index: s.getIndex(), address: s.getAddress(), label: s.getLabel() || '', balance: s.getBalance() ?? 0n })); }
-  async newAddress(account, label) { const s = await this.w.createSubaddress(account, label); await this.save(); return s.getIndex(); }
+  addresses(account) { return this.#lock(async () => { step('list'); return (await this.w.getSubaddresses(account)).map(s => ({ index: s.getIndex(), address: s.getAddress(), label: s.getLabel() || '', balance: s.getBalance() ?? 0n })); }); }
+  newAddress(account, label) { return this.#lock(async () => { step('address'); const s = await this.w.createSubaddress(account, label); step('saving'); await this.save(); return s.getIndex(); }); }
 
   // Outputs -> device -> key images: after it the balance is exact.
   syncKeyImages(device, maxPayload, opt) {
     return this.#lock(async () => {
-      let file = fromHex(await this.w.exportOutputs(true));
+      let file = await this.#outputs();
       if (file.length > maxPayload) file = fromHex(await this.w.exportOutputs(false));
       if (file.length > maxPayload) fail('tooBig');
-      const KI = 1, answer = await device.sendFile(file, KI, opt);
+      const KI = 1, answer = await this.#ask(device, file, KI, opt);
       return this.#importKeyImages(answer);
     });
   }
   importKeyImageFile(file) { return this.#lock(() => this.#importKeyImages(file)); }
   async #importKeyImages(file) {
     const { viewKey, address } = this.wallet.meta;
+    await this.#key();
     const { offset, images } = openKeyImages(file, viewKey, decode(address).spend);
+    step('images', images.length);
     if (images.length) await this.w.importKeyImages(images.map(i => new MoneroKeyImage(i.hex, i.signature)), offset);
-    await this.save();
+    step('saving'); await this.save();
     this.dispatchEvent(new Event('changed'));
     return images.length;
   }
-  async exportOutputs() { return fromHex(await this.w.exportOutputs(true)); }
+  exportOutputs() { return this.#lock(() => this.#outputs()); }
+  async #outputs(name = 'outputs') { step(name, this.outputs ?? 0, 1 + (this.outputs ?? 0) / 100); return fromHex(await this.w.exportOutputs(true)); }
+  // The key of the exchange files, once. It is computed on this very page.
+  async #key() { const { viewKey } = this.wallet.meta; if (ready(viewKey)) return; step('key'); await drawn(); prepareKey(viewKey); }
+  // While the device is asked there is no step of ours: the person acts, and
+  // that can take minutes. The scan goes on meanwhile.
+  async #ask(device, file, kind, opt) { step(null); this.#free(); const f = await device.sendFile(file, kind, opt); await this.#quiet(); return f; }
 
   // The unsigned set for the device and what it says, for the review screen.
   // One payment spends the money of one account; the change stays there.
   prepare({ account, address, amount, all, priority }) {
     return this.#lock(async () => {
-      let txs;
+      let txs; step('building');
       try {
         txs = all ? await this.w.sweepUnlocked({ accountIndex: account, address, priority, relay: false })
                   : await this.w.createTxs({ accountIndex: account, address, amount, priority, relay: false, canSplit: false });
@@ -195,9 +227,11 @@ export class Engine extends EventTarget {
       return { file, dests: [{ address, amount: all ? sent : amount }], fee, count: txs.length };
     });
   }
-  sign(device, unsigned, opt) { return device.sendFile(unsigned.file, 3, opt); }
+  async sign(device, unsigned, opt) { try { step(null); const f = await device.sendFile(unsigned.file, 3, opt); await this.#key(); step(null); return f; } catch (e) { failed(); throw e; } }
   // What the signed file pays, from the file itself.
-  read(signed) {
+  async read(signed) {
+    if (!isKind(signed, 'signed')) fail('wrongFile');
+    try { await this.#key(); } finally { step(null); }
     const { viewKey, network } = this.wallet.meta, { fee, dests } = signedPayment(signed, viewKey), sums = new Map();
     for (const d of dests) {
       // A payment of the whole balance carries only the keys (of an integrated address too).
@@ -213,15 +247,16 @@ export class Engine extends EventTarget {
     return this.#lock(async () => {
       if (!isKind(signed, 'signed')) fail('wrongFile');
       const { viewKey } = this.wallet.meta, known = new Map((await this.w.getOutputs({})).map(o => [o.getStealthPublicKey(), o.getKeyImage()?.getHex()]));
-      const images = outputKeys(fromHex(await this.w.exportOutputs(true)), viewKey).map(k => known.get(k));
+      const file = await this.#outputs('coins'); await this.#key();
+      const images = outputKeys(file, viewKey).map(k => known.get(k));
       if (images.every(Boolean)) signed = withKeyImages(signed, viewKey, images);
-      let hashes;
+      let hashes; step('submit');
       try { hashes = await this.w.submitTxs(toHex(signed)); } catch (e) { fail('submit', e.message); }
-      await this.save();
+      step('saving'); await this.save();
       this.dispatchEvent(new Event('changed'));
       return hashes;
     });
   }
   // Nothing is written here, so a worker that does not answer is simply stopped.
-  async close() { const w = this.w; this.w = null; if (w) { await Promise.race([w.close(false).catch(() => {}), new Promise(r => setTimeout(() => { console.warn('close: no answer'); r(); }, 2000))]); await LibraryUtils.terminateWorker(); } }
+  async close() { forgetKey(); const w = this.w; this.w = null; if (w) { await Promise.race([w.close(false).catch(() => {}), new Promise(r => setTimeout(() => { console.warn('close: no answer'); r(); }, 2000))]); await LibraryUtils.terminateWorker(); } }
 }

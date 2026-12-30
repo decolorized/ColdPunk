@@ -1,6 +1,7 @@
 // Link to the wallet, protocol 3 (tools/docs/usb_link_protocol.md).
 // HID is preferred; the serial port is for boards built without HID.
 // Bluetooth carries the same messages: ble.js.
+import { part } from './progress.js';
 import { Ble } from './ble.js';
 import { LinkError } from './linkerror.js';
 export { LinkError };
@@ -180,7 +181,7 @@ export class Device extends EventTarget {
       });
       answer.catch(() => {});
       try {
-        await this.t.send(build(cmd, arg, payload), (done, all) => { if (all > 4096) this.dispatchEvent(new CustomEvent('progress', { detail: done / all })); });
+        await this.t.send(build(cmd, arg, payload), (done, all) => { if (all > 4096) part('sending', done / all); });
         const m = await answer;
         if (m.cmd === 0xff) throw new LinkError(m.arg === 10 ? 'busy' : m.arg === 11 ? 'notOpen' : 'refused', text(m.payload), m.arg);
         return m;
@@ -202,7 +203,7 @@ export class Device extends EventTarget {
     if (p.length < 48) throw new LinkError('protocol');
     return { waiting: [0, 1, 2, 3, 4].some(k => v.getUint32(4 * k, true)), outbox: [0, 1, 2, 3, 4].map(k => v.getUint32(20 + 4 * k, true)), state: p[40], request: p[41] };
   }
-  get(kind) { return this.#expect(0x84, CMD.GET, kind, undefined, 60000).then(m => { if (m.arg !== kind) throw new LinkError('protocol'); return m.payload; }); }
+  get(kind) { return this.#expect(0x84, CMD.GET, kind, undefined, 60000).finally(() => part('receive', 1)).then(m => { if (m.arg !== kind) throw new LinkError('protocol'); return m.payload; }); }
   clear(kind) { return this.#expect(0x83, CMD.CLEAR, kind); }
 
   // Sends a file or a request and waits until the user has confirmed it on the

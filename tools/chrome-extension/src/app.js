@@ -13,6 +13,7 @@ import { Decoder, encode } from './ur.js';
 import { readPicture, watch } from './scan.js';
 import { format, parse } from './amount.js';
 import { Rates, fromUsd, toUsd } from './rates.js';
+import { current, failed, remember, step, steps } from './progress.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 const NET = ['mainnet', 'testnet', 'stagenet'];
@@ -50,6 +51,27 @@ const explain = e => {
   const more = { declined: e.message !== code && e.message, refused: e.device && e.message, submit: e.detail, prepare: e.detail, unknown: e?.message }[code];
   return t('e_' + code) + (more ? ' ' + more : '');
 };
+// Shows the steps of a long work while they run: those that are done, the one
+// that is going on, its time and, where it is known, its part. idle(yes) tells
+// when there is none, for a window in which the person acts in between.
+function busyView(idle) {
+  const el = h('div.doing', { role: 'status' }), done = [], secs = ms => (ms / 1000).toLocaleString(locale(), { maximumFractionDigits: ms < 9500 ? 1 : 0 });
+  let at = null, line, bar, time;
+  const label = c => t('do_' + c.name, c.count.toLocaleString(locale()));
+  const tick = () => {
+    if (!at) return;
+    const ms = Date.now() - at.since, share = at.part ?? (at.usual > 1500 ? Math.min(.96, ms / at.usual) : null);
+    bar.hidden = share == null; bar.value = share ?? 0; line.hidden = !bar.hidden;
+    time.textContent = at.part != null ? t('percent', Math.floor(at.part * 100)) : ms < 1500 ? '' : t('elapsed', secs(ms)) + (at.usual > 1500 ? ' ' + t(ms > at.usual * 1.3 ? 'slower' : 'usually', secs(at.usual)) : '') + (at.name === 'addresses' && ms > 20000 && opening ? ' ' + t('fewer') : '');
+  };
+  const draw = () => {
+    if (at?.ms > 1000) done.push(h('p.done', {}, label(at) + ' · ' + t('seconds', secs(at.ms))));
+    at = current(); line = h('div.pulse'); bar = h('progress', { max: 1, hidden: true }); time = h('small');
+    el.replaceChildren(...done, ...(at ? [h('p', {}, label(at) + '…'), line, bar, time] : [])); el.hidden = !at; idle?.(!at); tick();
+  };
+  const timer = setInterval(tick, 250); steps.addEventListener('step', draw); draw();
+  return { el, end() { clearInterval(timer); steps.removeEventListener('step', draw); el.remove(); } };
+}
 // A form or button action: shows its error next to it and cannot run twice.
 function action(f) {
   return async ev => {
@@ -57,9 +79,10 @@ function action(f) {
     const box = ev.currentTarget, scope = box.closest('.card, form') ?? root, btns = [...scope.querySelectorAll('button')].filter(b => !b.disabled);
     scope.querySelectorAll(':scope > .error').forEach(x => x.remove());
     btns.forEach(b => b.disabled = true);
+    let view; const soon = setTimeout(() => { if (scope.isConnected) { view = busyView(); scope.append(view.el); } }, 300);
     try { await f(box); }
     catch (e) { if (scope.isConnected) scope.append(h('p.error', { role: 'alert' }, explain(e))); else toast(explain(e), true); }
-    finally { btns.forEach(b => b.disabled = false); }
+    finally { clearTimeout(soon); view?.end(); btns.forEach(b => b.disabled = false); }
   };
 }
 const button = (label, f, cls = '') => h('button' + cls, { type: 'button', onclick: action(f) }, label);
@@ -153,17 +176,18 @@ const bluefy = () => {
 const linkOptions = () => Object.entries(KINDS).filter(([k]) => HAS[k]).map(([k, n]) => h('option', { value: k }, t('link_' + n)));
 // A window over the page while the person answers on the device.
 async function onDevice(body, f) {
-  const ctl = new AbortController();
-  const line = h('small', {}), d = h('dialog', {}, h('h2', {}, t('confirmDevice')), h('div.pulse'), body, line,
+  const ctl = new AbortController(), line = h('small', {});
+  // Until the file is at the device there is nothing to confirm there yet.
+  const title = h('h2'), pulse = h('div.pulse'), view = busyView(idle => { title.textContent = t(idle ? 'confirmDevice' : 'getReady'); pulse.hidden = body.hidden = line.hidden = !idle; });
+  const d = h('dialog', {}, title, view.el, pulse, body, line,
     h('button.quiet', { type: 'button', onclick: () => ctl.abort() }, t('cancel')));
   d.addEventListener('cancel', e => { e.preventDefault(); ctl.abort(); });
   const log = e => { if (e.detail.level === 0) line.textContent = e.detail.line.replace(/^\[[^\]]*\]\s*/, ''); };
-  const sent = e => { line.textContent = e.detail < 1 ? t('sending', Math.floor(e.detail * 100)) : ''; };
-  device.addEventListener('log', log); device.addEventListener('progress', sent);
+  device.addEventListener('log', log);
   document.body.append(d); d.showModal();
   const hint = h('p.warn', { role: 'status', hidden: true }); body.after(hint);
   const onState = s => { hint.hidden = s === 'confirm'; hint.textContent = hint.hidden ? '' : t(s === 'earlier' ? 'devEarlier' : 'devWaiting') + ' ' + t(device.kind === 'ble' ? 'devWaitBle' : 'devWaitUsb'); };
-  try { return await f({ signal: ctl.signal, onState }); } finally { device.removeEventListener('log', log); device.removeEventListener('progress', sent); d.remove(); }
+  try { return await f({ signal: ctl.signal, onState }); } finally { device.removeEventListener('log', log); view.end(); d.remove(); }
 }
 function ask(text, yes) {
   return new Promise(ok => {
@@ -334,16 +358,14 @@ function setup(w) {
   if (vault?.find(w.address)) { toast(t('haveWallet')); return switchTo(vault.find(w.address)); }
   const p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(w.restoreHeight), many = lookPicker();
   const node = nodePicker(w.network ?? 0, conf.node[w.network ?? 0]);
-  const nm = h('input', { type: 'text', maxlength: 40, value: w.name ?? '' }), money = usdSwitch(), stage = h('p.dim', { role: 'status' });
+  const nm = h('input', { type: 'text', maxlength: 40, value: w.name ?? '' }), money = usdSwitch();
   show(vault ? nav() : brand(langSwitch()), h('main', {}, h('h1', {}, t(vault ? 'addWallet' : 'setupTitle')), h('form.card', { onsubmit: action(async () => {
     if (w.manual) { w.address = a.value.trim(); w.viewKey = k.value.trim().toLowerCase(); w.network = checkKeys(w); }
     if (vault?.find(w.address)) throw err('haveWallet');
     const pw = !vault && newPassword(p1, p2), look = many.take(), url = await node.take();
-    stage.textContent = t('askNode');
-    await checkNode(url, w.network);
-    const restoreHeight = await from.take(url, w.network);
-    keepData(); stage.textContent = t('sealing');
-    const v = vault ?? await Vault.create(pw);
+    const restoreHeight = await timed('node', async () => { await checkNode(url, w.network); return from.take(url, w.network); });
+    keepData();
+    const v = vault ?? await timed('password', () => Vault.create(pw));
     await closeWallet();
     wallet = await v.add({ address: w.address, viewKey: w.viewKey, network: w.network, name: nm.value.trim(), restoreHeight, look, filePassword: toHex(crypto.getRandomValues(new Uint8Array(32))), notes: {} });
     if (!vault) { vault = v; await savePairing(); }
@@ -352,12 +374,14 @@ function setup(w) {
   }) },
     w.manual ? [field(t('address'), a), field(t('viewKey'), k)] : [h('p', {}, t('setupCheck')), addr(w.address), bleHint()],
     field(t('walletName'), nm), !vault && [h('p', {}, t('setupText')), field(t('password'), p1), field(t('password2'), p2)], from.el, h('details', {}, h('summary', {}, t('look')), many.el), node.el, money.el,
-    h('div.row', {}, h('button.main', { type: 'submit' }, t('create')), h('button.quiet', { type: 'button', onclick: welcome }, t('back'))), stage)));
+    h('div.row', {}, h('button.main', { type: 'submit' }, t('create')), h('button.quiet', { type: 'button', onclick: welcome }, t('back'))))));
 }
 
+// A step that is one call.
+async function timed(name, f) { step(name); try { const r = await f(); step(null); return r; } catch (e) { failed(); throw e; } }
 function unlock() {
   const p = pwInput('current-password');
-  show(brand(langSwitch()), h('main', {}, h('form.card.narrow', { onsubmit: action(async () => { vault = await Vault.open(p.value); await openCurrent(); }) },
+  show(brand(langSwitch()), h('main', {}, h('form.card.narrow', { onsubmit: action(async () => { vault = await timed('password', () => Vault.open(p.value)); await openCurrent(); }) },
     h('h1', {}, t('open')), h('div', { id: 'behind', role: 'status' }), field(t('password'), p), h('button.main', { type: 'submit' }, t('unlock')),
     h('details', {}, h('summary', {}, t('forgot')), h('p', {}, t('forgotText')), button(t('erase'), async () => { if (await ask(t('forgotText'), t('erase'))) { const k = kept; kept = null; await k?.engine.close(); await k?.vault.busy; await Vault.erase(); scanLine(); welcome(); } }, '.danger')))));
   scanLine(); p.focus();
@@ -400,16 +424,14 @@ function scanLine() {
 const currentNode = () => conf.node[wallet.meta.network] ?? NODES[wallet.meta.network][0];
 async function start() {
   // A new wallet computes every address it looks at. A phone may need a minute.
-  const { accounts, subaddresses } = wallet.meta.look ?? LOOK, since = Date.now(), line = h('p.dim', { role: 'status' });
-  show(brand(), h('main', {}, h('p.lead', {}, t('loading') + '…'), h('div.pulse'), line));
-  const clock = setInterval(() => { const s = Math.floor((Date.now() - since) / 1000); if (s > 3) line.textContent = t('preparing2', (accounts * subaddresses).toLocaleString(locale())) + ' ' + t('elapsed', s) + (s > 20 ? ' ' + t('fewer') : ''); }, 1000);
   opening = true; scanLine();
-  const e = new Engine(wallet);
-  try { await e.open(currentNode()); } catch (x) { await e.close(); await lock(); throw x; } finally { clearInterval(clock); opening = false; }
+  const view = busyView(), e = new Engine(wallet);
+  show(brand(), h('main', {}, h('p.lead', {}, t('loading') + '…'), view.el));
+  try { await e.open(currentNode()); } catch (x) { failed(); view.end(); await e.close(); await lock(); throw x; } finally { opening = false; }
   engine = e; page = 'home'; touch();
   engine.addEventListener('changed', () => reload());
   engine.addEventListener('progress', scanLine);
-  askRates(); await reload(); render(); refresh();
+  step('history'); askRates(); await reload(); step(null); view.end(); render(); refresh();
 }
 async function openCurrent() {
   if (vault.pair) pairing = vault.pair;
@@ -518,9 +540,9 @@ const account = () => data?.accounts.find(a => a.index === wallet.meta.account) 
 const accName = a => a.index ? t('accN', a.index) : t('accMain');
 function accountPicker(d) {
   const s = h('select.wallets', { 'aria-label': t('account'), onchange: async () => {
-    s.disabled = true;
+    s.disabled = true; const view = busyView(); s.after(view.el);
     try { let i = +s.value; if (s.value === 'new') { i = await engine.newAccount(); await reloading; await reload(); } await wallet.setMeta({ account: i }); } catch (e) { toast(explain(e), true); }
-    if (page === 'home') redraw();
+    view.end(); if (page === 'home') redraw();
   } }, d.accounts.map(a => h('option', { value: a.index }, accName(a) + ' · ' + (a.unsynced ? '≈ ' : '') + format(a.balance) + ' XMR')), h('option', { value: 'new', disabled: sync.state === 'busy' }, '+ ' + t('newAcc')));
   s.value = account().index;
   return s;
@@ -581,7 +603,12 @@ function qr(text) {
   return s;
 }
 async function receive(pick) {
-  const acc = account() ?? { index: 0 }, list = await engine.addresses(acc.index), a = list[pick ?? 0] ?? list[0];
+  const acc = account() ?? { index: 0 }, view = busyView(), slow = setTimeout(() => { if (page === 'receive' && pick == null) sub(t('receive'), view.el); }, 300);
+  let list;
+  try { list = await engine.addresses(acc.index); }
+  catch (e) { if (page === 'receive') sub(t('receive'), h('p.error', { role: 'alert' }, explain(e))); return; }
+  finally { clearTimeout(slow); view.end(); }
+  const a = list[pick ?? 0] ?? list[0];
   if (page !== 'receive') return;
   const name = x => addrName(x.index, acc.index), sum = x => (acc.unsure?.has(x.index) ? '≈ ' : '') + format(x.balance);
   const line = x => h('li', {}, h('button.line', { type: 'button', onclick: () => receive(list.indexOf(x)) }, h('span', {}, name(x), h('small', {}, x.address.slice(0, 12) + '…' + x.address.slice(-8))), x.balance ? h('b', {}, sum(x)) : ''));
@@ -626,7 +653,6 @@ function send(old = {}) {
     if (inUsd() && !all && !rates.now()) throw err('rate');
     const amount = coins;
     if (!all && !amount) throw err('amount');
-    toast(t('preparing') + '…');
     const form = { account: from.index, address, amount, inUsd: inUsd(), all, priority: +pr.value, note: nt.value.trim() };
     const tx = await engine.prepare({ account: from.index, address, amount, all, priority: +pr.value });
     document.querySelector('.toast')?.remove();
@@ -647,8 +673,8 @@ function review(tx, form) {
     let signed;
     try { signed = await run(false); }
     catch (e) { if (e.code !== 'stale') throw e; if (!await ask(t('staleQ'), t('discard'))) return; signed = await run(true); }
-    if (!sameTx(engine.read(signed), tx)) throw err('otherTx');
-    confirm(signed, tx.note);
+    if (!sameTx(await engine.read(signed), tx)) throw err('otherTx');
+    await confirm(signed, tx.note);
   };
   sub(t('review'), accLine(data.accounts.find(a => a.index === form.account) ?? account()), h('section.card', {}, details(tx), h('p', {}, t('confirmTx')), linkChoice(), h('div.row', {}, button(t('sign'), sign, '.main'), h('button.quiet', { type: 'button', onclick: () => send(form) }, t('back'))),
     h('details', {}, h('summary', {}, t('signFiles')), h('p', {}, t('txF1')), button(t('save'), async () => saveFile(`${stamp()}_unsigned_monero_tx`, tx.file)), h('p', {}, t('txF2')), h('p', {}, t('txF3')),
@@ -656,27 +682,30 @@ function review(tx, form) {
     h('details', {}, h('summary', {}, t('signCodes')), h('p', {}, t('qrNeeds')), button(t('qrStart'), async () => {
       const signed = await byQr('txunsigned', tx.file, 'txsigned');
       if (!signed) return;
-      if (!sameTx(engine.read(signed), tx)) throw err('otherTx');
-      confirm(signed, tx.note);
+      if (!sameTx(await engine.read(signed), tx)) throw err('otherTx');
+      await confirm(signed, tx.note);
     }))));
 }
 const saveSigned = signed => button(t('saveSigned'), async () => saveFile(`${stamp()}_signed_monero_tx`, signed));
 // The device has signed; nothing is sent until the person agrees here too.
 // The address and the amounts come from the signed file itself.
-function confirm(signed, note) {
-  const tx = { ...engine.read(signed), note };
+async function confirm(signed, note) {
+  const tx = { ...await engine.read(signed), note };
   page = 'confirm';                                    // no way out but the buttons: the signed file is only here
   show(brand(), h('main', {}, h('h1', {}, t('confirmTitle')), h('section.card', {}, details(tx), h('p', {}, t('confirmText')),
     h('div.row', {}, button(t('confirmSend'), () => broadcast(signed, tx), '.main'), saveSigned(signed), h('button.quiet', { type: 'button', onclick: async () => { if (await ask(t('dropText'), t('drop'))) go('home'); } }, t('drop'))))));
 }
 async function broadcast(signed, tx) {
   page = 'sent';
-  show(nav(), h('main', {}, h('p.lead', {}, t('broadcasting') + '…')));
+  const view = busyView();
+  show(nav(), h('main', {}, h('p.lead', {}, t('broadcasting') + '…'), view.el));
   let ids;
   try { ids = await engine.send(signed); }
   catch (e) {
+    view.end();
     return sub(t('review'), h('section.card.warn', {}, h('p', {}, explain(e)), h('p', {}, t('signedNotSent')), h('div.row', {}, button(t('retry'), () => broadcast(signed, tx), '.main'), saveSigned(signed))));
   }
+  view.end();
   if (tx.note) await setNote(ids, tx.note).catch(e => toast(explain(e), true));
   sub(t('sent'), h('section.card', {}, h('p', {}, t('sentText')), details(tx), ids.map(x => h('p', {}, h('small', {}, t('txid')), h('span.addr', {}, x), copy(x)))));
 }
@@ -699,12 +728,12 @@ function settings() {
   showRate();
   sub(t('settings'),
     h('form.card', { onsubmit: action(async () => { await wallet.rename(nm.value.trim()); toast(t('saved')); }) }, field(t('walletName'), nm), addr(wallet.meta.address), h('button', { type: 'submit' }, t('apply'))),
-    h('section.card', {}, node.el, button(t('apply'), async () => { const u = await node.take(); await checkNode(u, wallet.meta.network); await setConf({ node: { ...conf.node, [wallet.meta.network]: u } }); await engine.setNode(u); toast(t('saved')); refresh(); })),
+    h('section.card', {}, node.el, button(t('apply'), async () => { const u = await node.take(); await timed('node', () => checkNode(u, wallet.meta.network)); await setConf({ node: { ...conf.node, [wallet.meta.network]: u } }); await engine.setNode(u); toast(t('saved')); refresh(); })),
     h('section.card', {}, bluefy() || [field(t('link'), link), bleHint()],
       conf.link === 'ble' && pairing.devs.length > 0 && button(t('pairForget'), async () => { pairing = newPairing(); await device.disconnect(); await savePairing(); toast(t('pairForgot')); settings(); })),
     h('section.card', {}, field(t('language'), lang), field(t('autolock'), idle)),
     h('section.card', {}, money.el, state),
-    h('details.card', {}, h('summary', {}, t('changePw')), h('form', { onsubmit: action(async () => { await vault.changePassword(o.value, newPassword(p1, p2)); toast(t('saved')); if (o.isConnected) settings(); }) }, field(t('oldPw'), o), field(t('newPw'), p1), field(t('password2'), p2), h('button', { type: 'submit' }, t('apply')))),
+    h('details.card', {}, h('summary', {}, t('changePw')), h('form', { onsubmit: action(async () => { const p = newPassword(p1, p2); await timed('password', () => vault.changePassword(o.value, p)); toast(t('saved')); if (o.isConnected) settings(); }) }, field(t('oldPw'), o), field(t('newPw'), p1), field(t('password2'), p2), h('button', { type: 'submit' }, t('apply')))),
     h('details.card', {}, h('summary', {}, t('rescan')), h('p', {}, t('rescanHint')), from.el, many.el, button(t('rescan'), async () => {
       const w = wallet, look = many.take(), restoreHeight = await from.take(currentNode(), w.meta.network); await closeWallet(); wallet = w; await wallet.setMeta({ restoreHeight, look }); await wallet.dropCache(); await start(); })),
     h('details.card', {}, h('summary', {}, t('remove')), h('p', {}, t('removeText')), button(t('removeGo'), async () => {
@@ -737,6 +766,7 @@ if (!isSecureContext) show(brand(), h('main', {}, h('p.lead', {}, t('needHttps')
   if (!HAS[conf.link]) conf.link = Object.keys(HAS).find(k => HAS[k]) ?? 'hid';
   if (!held) { show(brand(), h('main', {}, h('p.lead', {}, t('otherTab')))); return; }
   await initNative(cn);
+  remember(conf.took, took => setConf({ took }).catch(() => {}));
   route();
   await new Promise(() => {});
 });

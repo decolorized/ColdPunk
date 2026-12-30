@@ -71,3 +71,4 @@ video { display: block; width: 100%; max-height: 46vh; background: #000; border-
 a.button { display: inline-block; background: var(--accent); color: #000; font-weight: 600; border-radius: 8px; padding: 9px 16px; text-decoration: none; }
 a.button.other { background: var(--field); border: 1px solid var(--line); color: var(--text); font-weight: inherit; padding: 8px 16px; }
 .bluefy p { margin: 12px 0; } .bluefy p:empty { display: none; }
+.doing { margin-top: 16px; } .doing p { margin: 6px 0; } .doing .done { color: var(--dim); font-size: 14.5px; } .doing .done::before { content: '✓ '; color: var(--accent); } .doing .pulse { margin: 10px 0 8px; } [hidden] { display: none !important; }

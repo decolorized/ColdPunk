@@ -11,7 +11,19 @@ export const fromHex = h => Uint8Array.from(h.match(/../g) ?? [], x => parseInt(
 export const isKind = (f, kind) => MAGIC[kind].every((x, i) => f[i] === x);
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 
-let cn;
+// The key of the files comes from the view key by a slow hash: seconds on a slow
+// phone. It is kept while the wallet is open.
+let cn, known = null;
+export const ready = viewKeyHex => known?.of === viewKeyHex;
+export function forgetKey() { known?.key.fill(0); known = null; }
+export function prepareKey(viewKeyHex) {
+  if (ready(viewKeyHex)) return known.key;
+  const at = cn.buf(), mem = () => new Uint8Array(cn.memory.buffer, at);
+  mem().set(fromHex(viewKeyHex));
+  if (cn.kdf()) fail('memory');
+  const key = mem().slice(0, 32); cn.wipe(); forgetKey(); known = { of: viewKeyHex, key };
+  return key;
+}
 export async function initNative(bytes) {
   const { instance } = await WebAssembly.instantiate(bytes);
   instance.exports._initialize?.();
@@ -38,8 +50,7 @@ const scalar = b => { const o = new Uint8Array(32); for (let i = 0; i < 32; i++,
 function crypt(sec, iv, data) {
   const at = cn.buf(), mem = () => new Uint8Array(cn.memory.buffer, at);
   if (data.length > 262144) fail('tooBig');
-  mem().set(sec);
-  if (cn.kdf()) fail('memory');
+  mem().set(prepareKey(toHex(sec)));
   mem().set(iv, 32); mem().set(data, 40);
   cn.xor20(data.length);
   const out = mem().slice(40, 40 + data.length);

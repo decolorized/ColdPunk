@@ -2,6 +2,7 @@
 // the device shows a 6-digit code, the person types it here, and the device
 // checks it (PAKE). A paired computer connects without the code (§8.8).
 // Protocol 3 messages travel sealed inside.
+import { part } from './progress.js';
 import { x25519 } from '@noble/curves/ed25519.js';
 import { sha256, sha512 } from '@noble/hashes/sha2.js';
 import { extract, expand } from '@noble/hashes/hkdf.js';
@@ -143,6 +144,7 @@ class Session {
       }
       const n = Math.min(this.body.length - this.fill, b.length);
       this.body.set(b.subarray(0, n), this.fill); this.fill += n; b = b.subarray(n);
+      if (this.onMsg && this.body.length > 4096) part('receive', this.fill / this.body.length);
       if (this.fill < this.body.length) return;
       const r = { type: this.head[0], body: this.body };
       this.head = []; this.body = null; this.fill = 0;
