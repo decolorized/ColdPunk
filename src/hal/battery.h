@@ -29,6 +29,7 @@ int      mw_batt_percent_from_mv(uint32_t mv, uint32_t mv_empty, uint32_t mv_ful
 #define MW_AXP2101_ADDR         0x34
 #define MW_AXP2101_REG_STATUS1  0x00   // bit5 VBUS good, bit3 battery present
 #define MW_AXP2101_REG_CHIP_ID  0x03   // 0x4A
+#define MW_AXP2101_REG_COMMON   0x10   // bit0 soft power-off
 #define MW_AXP2101_REG_ADC_EN   0x30   // bit0 battery voltage, bit1 TS
 #define MW_AXP2101_REG_VBAT_H   0x34   // 13-bit battery voltage, 1 mV
 #define MW_AXP2101_REG_TS_CTRL  0x50
@@ -58,6 +59,16 @@ void mw_battery_power_hold(void);     // latch the supply, first thing at boot
 void mw_battery_init(void);           // after the touch panel (shared I2C)
 void mw_battery_poll(void);           // UI task only, about once a second
 bool mw_battery_vbus_present(void);   // false when the board cannot tell
+
+// 0.3.66: switching the board off from software. Possible with an AXP2101
+// (its REG10 bit0 drops every rail, on USB power too; the PWR key starts it
+// again) and with a supply latch (BATTERY_PWR_HOLD_PIN, battery only). A
+// charger without a switch (TP4054, TP4065, ETA6098 alone, SW6106) cannot.
+bool mw_battery_can_power_off(void);
+// UI task only (shared I2C). Does not return when the power goes. false: the
+// board is still running (USB feeds a latch board, or the PMU did not answer)
+// and everything is as before.
+bool mw_battery_power_off(void);
 
 #ifdef __cplusplus
 }

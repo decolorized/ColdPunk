@@ -64,3 +64,8 @@ input.code { font: 600 28px ui-monospace, Consolas, monospace; letter-spacing: .
 dd .quiet { margin-left: -10px; } dialog h2 { margin-top: 0; }
 video { display: block; width: 100%; max-height: 46vh; background: #000; border-radius: 8px; object-fit: contain; }
 .scan .qr { display: block; width: min(100%, 52vh); height: auto; margin: 0 auto 8px; } .scan progress, .scan select { margin-top: 14px; }
+.at + .at { margin-top: 14px; }
+.check { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 16px; cursor: pointer; } .check input { width: 18px; height: 18px; margin: 4px 0 0; flex: none; accent-color: var(--accent); }
+.amount.with { grid-template-columns: 1fr auto auto; } .amount .unit { width: auto; margin-top: 29px; } .amount > small { grid-column: 1 / -1; margin-top: -4px; }
+.list b { text-align: right; } .list b small, .sum small { font-weight: 400; } .usd { margin: 4px 0 0; }
+a.button { display: inline-block; background: var(--accent); color: #000; font-weight: 600; border-radius: 8px; padding: 9px 16px; text-decoration: none; }

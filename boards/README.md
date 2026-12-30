@@ -197,6 +197,8 @@ header never has to be touched when a new knob is added.
 | `IOEXP_I2C_ADDR` / `IOEXP_SDA` / `IOEXP_SCL` | 0x20 / `TOUCH_SDA` / `TOUCH_SCL` | expander bus; init scans 0x20–0x27 if the address does not answer |
 | `IOEXP_LCD_RST` / `IOEXP_SD_CS` / `IOEXP_CAM_PWDN` / `IOEXP_PA_EN` | −1 | expander bit (0–7) for panel reset, SD DAT3/CS (held high), camera PWDN (held high), amplifier enable (held low) |
 
+With `BATTERY_AXP2101` or a `BATTERY_PWR_HOLD_PIN` the firmware (0.3.66) also switches the board off by itself after `MW_LOGIN_POWER_OFF_MIN` (5) minutes without input on the login screens. Other boards cannot cut their own supply and stay on.
+
 ### Checks to run before trusting a new header
 
 ```sh

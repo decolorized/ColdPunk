@@ -135,6 +135,13 @@ void mw_ui_lock_request(void);
 // 0.3.29: counts as user input for the autolock (and the screen timeout):
 // long operations the user waits on (Format SD) call it now and then.
 void mw_ui_activity_kick(void);
+// 0.3.66: the shell marks the login screens; the LVGL task asks how long
+// nobody has used them. 0 while not marked, and whenever the crypto task is
+// not waiting for the user (a password check, a wipe, a storage write): the
+// power may be cut only while it waits. Counts from the mark at the earliest.
+void     mw_ui_login_wait(bool on);
+uint32_t mw_ui_login_idle_ms(void);
+void     mw_ui_login_idle_restart(void);
 
 #ifdef __cplusplus
 }

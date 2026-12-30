@@ -235,10 +235,13 @@ class Session {
 export class Ble {
   constructor(dev, onMsg, onLost, opt) { Object.assign(this, { dev, onMsg, onLost, opt, name: dev.name }); }
   static async choose() {
-    if (!navigator.bluetooth || !await navigator.bluetooth.getAvailability()) throw new LinkError('noBluetooth');
+    // Some browsers leave the question without an answer: then just try.
+    const has = navigator.bluetooth && await Promise.race([navigator.bluetooth.getAvailability(), sleep(5000).then(() => true)]);
+    if (!has) throw new LinkError('noBluetooth');
     let dev;
     try { dev = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'ColdPunk ' }], optionalServices: [SVC] }); }
-    catch (e) { throw new LinkError(e.name === 'NotFoundError' ? 'bleNotChosen' : 'bleOpen', e.message); }
+    // Brave refuses every page at once, without a window, until its flag is set.
+    catch (e) { throw new LinkError(/disabled/i.test(e.message) ? 'bleOff' : e.name === 'NotFoundError' ? 'bleNotChosen' : 'bleOpen', e.message); }
     return dev;
   }
   async open() {

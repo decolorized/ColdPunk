@@ -236,6 +236,9 @@ typedef enum {
     MW_FW_NOTE_ROLLED_BACK,  // the new one did not start; this old one is back
 } mw_fw_note_t;
 void         mw_fw_boot_confirm(void);
+// 0.3.66: this firmware is on trial (not confirmed yet): a power-off now
+// would bring the old one back.
+bool         mw_fw_on_trial(void);
 // Once per update: the note and the two versions (from, to).
 mw_fw_note_t mw_fw_boot_note(char from[16], char to[16]);
 

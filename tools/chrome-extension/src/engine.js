@@ -60,7 +60,8 @@ export class Engine extends EventTarget {
   #lock(f) { const p = this.busy.then(f, f); this.busy = p.catch(() => {}); return p; }
 
   async open(node) {
-    LibraryUtils.setWorkerLoader(await loadMonero());
+    const begun = Date.now(), times = this.times = {};
+    LibraryUtils.setWorkerLoader(await loadMonero()); times.load = Date.now() - begun;
     const { address, network, viewKey, restoreHeight, filePassword, look = LOOK, made = 1 } = this.wallet.meta;
     const base = { networkType: network, password: filePassword, server: { uri: node }, proxyToWorker: true };
     const c = await this.wallet.loadCache();
@@ -69,10 +70,11 @@ export class Engine extends EventTarget {
       this.w = await createWalletFull({ ...base, primaryAddress: address, privateViewKey: viewKey, restoreHeight, accountLookahead: look.accounts, subaddressLookahead: look.subaddresses });
       for (let n = 1; n < made; n++) await this.w.createAccount();       // those the user has added, paid or not
     }
+    times.open = Date.now() - begun - times.load;
     if (await this.w.getPrimaryAddress() !== address || !await this.w.isViewOnly()) fail('viewKey');
     const self = this;
     await this.w.addListener(new class extends MoneroWalletListener {
-      async onSyncProgress(height, start, end) { start = self.from ??= start; if (height > start) self.first ||= Date.now(); self.progress = { height, start, end, pct: Math.min(1, Math.max(0, height - start) / Math.max(1, end - start)) }; self.dispatchEvent(new Event('progress')); }
+      async onSyncProgress(height, start, end) { start = self.from ??= start; if (height > start) { self.first ||= Date.now(); self.times.first ??= self.first - self.begun; } self.progress = { height, start, end, pct: Math.min(1, Math.max(0, height - start) / Math.max(1, end - start)) }; self.dispatchEvent(new Event('progress')); }
       async onBalancesChanged() { self.dispatchEvent(new Event('changed')); }
     }());
   }
@@ -90,7 +92,7 @@ export class Engine extends EventTarget {
     try {
       do {
         this.cut = false; this.first = 0;
-        const begun = Date.now();
+        const begun = this.begun = Date.now();
         // Every piece asks the node again for the blocks it had ready. Where
         // the first of them take long to come, the pieces are longer.
         timer = setInterval(() => { const gone = Date.now() - begun; if (this.first && gone > pause && gone > (this.savedAt ? 12 : 4) * (this.first - begun)) this.#stop(); }, 1000);
@@ -124,6 +126,7 @@ export class Engine extends EventTarget {
       return (out || inc.length > 0) && {
         hash: t.getHash(), out: !!out, unsynced: unsynced.has(t.getHash() + index), fee: t.getFee() ?? 0n,
         amount: out ? out.getAmount() ?? 0n : inc.reduce((s, i) => s + i.getAmount(), 0n),
+        at: inc.map(i => ({ index: i.getSubaddressIndex(), address: i.getAddress(), amount: i.getAmount() })).sort((a, b) => a.index - b.index),
         to: out?.getDestinations()?.map(d => d.getAddress()) ?? [],
         time: (t.getBlock()?.getTimestamp() ?? t.getReceivedTimestamp() ?? 0) * 1000,
         height: t.getHeight(), confirmations: t.getNumConfirmations() ?? 0, locked: !!t.getIsLocked(), failed: !!t.getIsFailed(),
@@ -133,6 +136,7 @@ export class Engine extends EventTarget {
       height, unsynced: open.length, outputs: outs.length,
       accounts: accounts.map(a => ({
         index: a.getIndex(), balance: a.getBalance() ?? 0n, unlocked: a.getUnlockedBalance() ?? 0n, unsynced: open.filter(o => o.getAccountIndex() === a.getIndex()).length,
+        unsure: new Set(open.filter(o => o.getAccountIndex() === a.getIndex()).map(o => o.getSubaddressIndex())),   // addresses whose coins the device has not checked
         history: txs.map(t => line(t, a.getIndex())).filter(Boolean).sort((a, b) => (b.height ?? Infinity) - (a.height ?? Infinity) || b.time - a.time),
       })),
     };
@@ -142,7 +146,7 @@ export class Engine extends EventTarget {
     await this.save(); await this.wallet.setMeta({ made: Math.max(this.wallet.meta.made ?? 1, index + 1) });
     return index;
   }
-  async addresses(account) { return (await this.w.getSubaddresses(account)).map(s => ({ index: s.getIndex(), address: s.getAddress(), label: s.getLabel() || '', used: !!s.getIsUsed(), received: s.getBalance() ?? 0n })); }
+  async addresses(account) { return (await this.w.getSubaddresses(account)).map(s => ({ index: s.getIndex(), address: s.getAddress(), label: s.getLabel() || '', balance: s.getBalance() ?? 0n })); }
   async newAddress(account, label) { const s = await this.w.createSubaddress(account, label); await this.save(); return s.getIndex(); }
 
   // Outputs -> device -> key images: after it the balance is exact.

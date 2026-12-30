@@ -2,7 +2,7 @@ import qrcode from 'qrcode-generator';
 import { t, has, setLang, locale } from './i18n.js';
 import { Device, STATE } from './link.js';
 import { newPairing } from './ble.js';
-import { VERSION, allowHost, isExtension, keepAwake, keepData, onSite, readConf, writeConf } from './platform.js';
+import { VERSION, allowHost, dropRates, isExtension, isPhoneApple, onScreen, screenHeld, keepAwake, keepData, onSite, readConf, writeConf } from './platform.js';
 import cn from '../native/cn.wasm';
 import { Vault } from './vault.js';
 import { Engine, NODES, checkNode, heightAt, LOOK } from './engine.js';
@@ -12,6 +12,7 @@ import { change, punk } from './punk.js';
 import { Decoder, encode } from './ur.js';
 import { readPicture, watch } from './scan.js';
 import { format, parse } from './amount.js';
+import { Rates, fromUsd, toUsd } from './rates.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 const NET = ['mainnet', 'testnet', 'stagenet'];
@@ -19,6 +20,12 @@ const root = document.getElementById('app');
 const device = new Device();
 const conf = { language: 'en', lockMin: 15, node: {}, link: 'hid' };
 const setConf = o => { Object.assign(conf, o); return writeConf(conf); };
+// Dollars next to XMR, only if the user has turned them on and the coins are real.
+const rates = new Rates(), usdOn = () => !!conf.usd && !wallet?.meta.network;
+const dollars = v => new Intl.NumberFormat(locale(), { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' }).format(v);
+const usd = (amount, price = rates.now()) => usdOn() && price ? '≈ ' + dollars(toUsd(amount, price)) : '';
+const askRates = force => usdOn() ? rates.refresh(force).catch(e => console.warn('rates:', e.message)) : undefined;
+rates.addEventListener('changed', () => { if (engine && page === 'home') redraw(); });
 const err = code => Object.assign(new Error(code), { code });
 
 let vault, wallet, engine, data, pairing = newPairing(), sync = { state: 'idle' }, page = 'home', upgrade = false;
@@ -87,7 +94,8 @@ async function connected(kind = conf.link) {
     // Connecting by radio takes seconds: nothing else may be started meanwhile.
     const wait = kind === 'ble' && h('dialog', {}, h('h2', {}, t('bleWait')), h('div.pulse'), h('p', {}, t('bleHint')));
     if (wait) { wait.addEventListener('cancel', e => e.preventDefault()); document.body.append(wait); wait.showModal(); }
-    try { info = await device.connect(kind, true, { askCode, pairing, savePairing, onPairing: k => { offered = k === 'offer'; if (k !== 'offer') toast(t(k === 'done' ? 'pairDone' : 'pairForgotten')); } }); } finally { wait && wait.remove(); }
+    try { info = await device.connect(kind, true, { askCode, pairing, savePairing, onPairing: k => { offered = k === 'offer'; if (k !== 'offer') toast(t(k === 'done' ? 'pairDone' : 'pairForgotten')); } }); }
+    catch (e) { if (e.code === 'bleOff') bleOff(); throw e; } finally { wait && wait.remove(); }
   }
   if (kind !== conf.link) await setConf({ link: kind });
   if (wallet && page !== 'add' && info.network !== wallet.meta.network) throw err('network');
@@ -96,6 +104,15 @@ async function connected(kind = conf.link) {
 }
 // The key of this computer and of the devices that remember it live in the
 // sealed vault; before there is one, in memory.
+// Brave has Bluetooth switched off for every page and extension. Its settings
+// page cannot be opened from here, only copied.
+const FLAG = 'brave://flags/#brave-web-bluetooth-api';
+function bleOff() {
+  const d = h('dialog', {}, h('h2', {}, t('bleOffTitle')), h('p', {}, t('bleOffText')), h('ol', {}, h('li', {}, t('bleOff1'), h('span.addr', {}, FLAG), copy(FLAG)), h('li', {}, t('bleOff2')), h('li', {}, t('bleOff3'))),
+    h('div.row', {}, h('button.main', { type: 'button', onclick: () => d.remove() }, t('close'))));
+  d.addEventListener('cancel', () => d.remove());
+  document.body.append(d); d.showModal();
+}
 const savePairing = async () => { await vault?.save({ pair: pairing }); };
 function askCode(attempt, name, signal) {
   return new Promise(ok => {
@@ -118,9 +135,13 @@ const bleHint = () => conf.link === 'ble' && (!device.connected || offered) && h
 function linkChoice() {
   const s = h('select', { 'aria-label': t('link'), onchange: async () => { await device.disconnect(); await setConf({ link: s.value }); box.replaceWith(linkChoice()); } }, linkOptions());
   s.value = conf.link;
-  const box = h('div.via', {}, field(t('link'), s), bleHint());
+  const box = h('div.via', {}, bluefy() || [field(t('link'), s), bleHint()]);
   return box;
 }
+// Bluetooth on an iPhone: only in Bluefy, a browser of its own with its own data.
+const bluefy = () => isPhoneApple && !HAS.ble && h('div.bluefy', {}, h('p', {}, t('bluefyText')),
+  h('div.row', {}, h('a.button', { href: 'https://apps.apple.com/app/id1492822055', target: '_blank', rel: 'noopener noreferrer' }, t('bluefyGet')), onSite && button(t('bluefyCopy'), async () => { await navigator.clipboard.writeText(location.origin + location.pathname); toast(t('copied')); })),
+  h('p.dim', {}, t('bluefyNote')));
 const linkOptions = () => Object.entries(KINDS).filter(([k]) => HAS[k]).map(([k, n]) => h('option', { value: k }, t('link_' + n)));
 // A window over the page while the person answers on the device.
 async function onDevice(body, f) {
@@ -230,7 +251,7 @@ function welcome() {
   };
   show(vault ? nav() : brand(langSwitch()), h('main', {}, vault && backHome(),
     h('h1', {}, vault ? t('addWallet') : 'ColdPunk Wallet'), h('p.lead', {}, t(vault ? 'addText' : 'lead')),
-    !Object.values(HAS).some(Boolean) ? h('section.card', {}, h('p', {}, t('noDevices'))) : h('section.card', {}, h('ol', {}, h('li', {}, t(HAS.hid || HAS.serial ? 's1' : 's1ble')), h('li', {}, t('s2')), h('li', {}, t('s3'))),
+    !Object.values(HAS).some(Boolean) ? h('section.card', {}, bluefy() || h('p', {}, t('noDevices'))) : h('section.card', {}, h('ol', {}, h('li', {}, t(HAS.hid || HAS.serial ? 's1' : 's1ble')), h('li', {}, t('s2')), h('li', {}, t('s3'))),
       h('div.row', {}, HAS.hid && button(t('connect'), via('hid'), '.main'), HAS.serial && button(t('connectSerial'), via('serial')), hasBle && button(t('connectBle'), via('ble'), HAS.hid ? '' : '.main')),
       hasBle && h('p.dim', {}, t('bleHint'))),
     h('details', {}, h('summary', {}, t('noUsb')), h('section.card', {}, h('p', {}, t('sdHint')), h('div.row', {},
@@ -283,13 +304,18 @@ function startPicker(height) {
 function lookPicker(look = LOOK) {
   const count = v => h('input', { type: 'number', min: 1, max: LOOK.max, step: 1, required: true, value: v }), a = count(look.accounts), s = count(look.subaddresses);
   return {
-    el: h('div', {}, h('div.pair', {}, field(t('lookAcc'), a), field(t('lookSub'), s)), h('small', {}, t('lookHint', LOOK.accounts, LOOK.subaddresses, LOOK.max.toLocaleString(locale())))),
+    el: h('div', {}, h('div.pair', {}, field(t('lookAcc'), a), field(t('lookSub'), s)), h('small', {}, t('lookHint', LOOK.accounts, LOOK.subaddresses, LOOK.max.toLocaleString(locale())) + (isPhoneApple ? ' ' + t('lookPhone') : ''))),
     take() {
       const look = { accounts: +a.value, subaddresses: +s.value };
       if (!Object.values(look).every(n => Number.isInteger(n) && n > 0) || look.accounts * look.subaddresses > LOOK.max) throw err('look');
       return look;
     },
   };
+}
+// The price is asked for only after a yes, here or in Settings.
+function usdSwitch(onchange) {
+  const box = h('input', { type: 'checkbox', checked: !!conf.usd, onchange });
+  return { box, el: h('label.check', {}, box, h('span', {}, t('usd'), h('small', {}, t('usdHint')))) };
 }
 const pwInput = auto => h('input', { type: 'password', autocomplete: auto, required: true });
 function newPassword(a, b) { if (a.value.length < 8) throw err('short'); if (a.value !== b.value) throw err('mismatch'); return a.value; }
@@ -300,24 +326,25 @@ function setup(w) {
   if (vault?.find(w.address)) { toast(t('haveWallet')); return switchTo(vault.find(w.address)); }
   const p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(w.restoreHeight), many = lookPicker();
   const node = nodePicker(w.network ?? 0, conf.node[w.network ?? 0]);
-  const nm = h('input', { type: 'text', maxlength: 40, value: w.name ?? '' });
+  const nm = h('input', { type: 'text', maxlength: 40, value: w.name ?? '' }), money = usdSwitch(), stage = h('p.dim', { role: 'status' });
   show(vault ? nav() : brand(langSwitch()), h('main', {}, h('h1', {}, t(vault ? 'addWallet' : 'setupTitle')), h('form.card', { onsubmit: action(async () => {
     if (w.manual) { w.address = a.value.trim(); w.viewKey = k.value.trim().toLowerCase(); w.network = checkKeys(w); }
     if (vault?.find(w.address)) throw err('haveWallet');
     const pw = !vault && newPassword(p1, p2), look = many.take(), url = await node.take();
+    stage.textContent = t('askNode');
     await checkNode(url, w.network);
     const restoreHeight = await from.take(url, w.network);
-    keepData();
+    keepData(); stage.textContent = t('sealing');
     const v = vault ?? await Vault.create(pw);
     await closeWallet();
     wallet = await v.add({ address: w.address, viewKey: w.viewKey, network: w.network, name: nm.value.trim(), restoreHeight, look, filePassword: toHex(crypto.getRandomValues(new Uint8Array(32))), notes: {} });
     if (!vault) { vault = v; await savePairing(); }
-    await setConf({ node: { ...conf.node, [w.network]: url } });
+    await setConf({ node: { ...conf.node, [w.network]: url }, usd: money.box.checked });
     await start();
   }) },
     w.manual ? [field(t('address'), a), field(t('viewKey'), k)] : [h('p', {}, t('setupCheck')), addr(w.address), bleHint()],
-    field(t('walletName'), nm), !vault && [h('p', {}, t('setupText')), field(t('password'), p1), field(t('password2'), p2)], from.el, h('details', {}, h('summary', {}, t('look')), many.el), node.el,
-    h('div.row', {}, h('button.main', { type: 'submit' }, t('create')), h('button.quiet', { type: 'button', onclick: welcome }, t('back'))))));
+    field(t('walletName'), nm), !vault && [h('p', {}, t('setupText')), field(t('password'), p1), field(t('password2'), p2)], from.el, h('details', {}, h('summary', {}, t('look')), many.el), node.el, money.el,
+    h('div.row', {}, h('button.main', { type: 'submit' }, t('create')), h('button.quiet', { type: 'button', onclick: welcome }, t('back'))), stage)));
 }
 
 function unlock() {
@@ -342,7 +369,8 @@ async function scanOn(k) {
 // Shows the scan where it can be seen: the page, the lock screen, the tab.
 function scanLine() {
   const p = (engine ?? kept?.engine)?.progress, behind = p ? p.end - p.height : 0, long = behind > 1000;
-  keepAwake(long || (!!p && p.end - p.start > 1000));
+  // The first scan counts from the start: finding its first block takes a while too.
+  keepAwake(long || opening || (!!engine && !engine.caught && sync.state === 'busy') || (!!p && p.end - p.start > 1000));
   document.title = (long ? Math.floor(p.pct * 100) + '% · ' : '') + 'ColdPunk Wallet';
   document.getElementById('behind')?.replaceChildren(...(kept ? [h('p', {}, p ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…'),
     h('progress', { max: 1, value: p ? Math.max(0.002, p.pct) : 0 }), h('small', {}, t('scanLocked'))] : []));
@@ -352,13 +380,17 @@ function scanLine() {
 // ---- the open wallet
 const currentNode = () => conf.node[wallet.meta.network] ?? NODES[wallet.meta.network][0];
 async function start() {
-  show(brand(), h('main', {}, h('p.lead', {}, t('loading') + '…')));
+  // A new wallet computes every address it looks at. A phone may need a minute.
+  const { accounts, subaddresses } = wallet.meta.look ?? LOOK, since = Date.now(), line = h('p.dim', { role: 'status' });
+  show(brand(), h('main', {}, h('p.lead', {}, t('loading') + '…'), h('div.pulse'), line));
+  const clock = setInterval(() => { const s = Math.floor((Date.now() - since) / 1000); if (s > 3) line.textContent = t('preparing2', (accounts * subaddresses).toLocaleString(locale())) + ' ' + t('elapsed', s) + (s > 20 ? ' ' + t('fewer') : ''); }, 1000);
+  opening = true; scanLine();
   const e = new Engine(wallet);
-  try { await e.open(currentNode()); } catch (x) { await e.close(); await lock(); throw x; }
+  try { await e.open(currentNode()); } catch (x) { await e.close(); await lock(); throw x; } finally { clearInterval(clock); opening = false; }
   engine = e; page = 'home'; touch();
   engine.addEventListener('changed', () => reload());
   engine.addEventListener('progress', scanLine);
-  await reload(); render(); refresh();
+  askRates(); await reload(); render(); refresh();
 }
 async function openCurrent() {
   if (vault.pair) pairing = vault.pair;
@@ -378,7 +410,7 @@ async function switchTo(id) {
   await closeWallet();
   wallet = await vault.wallet(id); await start();
 }
-let reloading;
+let reloading, opening = false;
 function reload() {
   if (!engine) return;
   if (reloading) return reloading;
@@ -389,18 +421,19 @@ function reload() {
   return p;
 }
 async function refresh() {
+  askRates();
   if (sync.state === 'busy' || !engine) return;
   const mine = engine;
-  sync = { state: 'busy' }; statusLine();
+  sync = { state: 'busy', since: Date.now() }; scanLine();
   try {
     const n = await checkNode(currentNode(), wallet.meta.network);
     if (engine !== mine) return;
     upgrade = n.unsupported; await mine.sync();
     await reloading; await reload();                 // one that began earlier may have missed the last block
     if (engine !== mine) return;
-    sync = { state: 'ok' };
+    sync = { state: 'ok' }; mine.caught = true;
   } catch (e) { if (engine !== mine) return; sync = { state: 'bad', text: e.code === 'sync' ? t('e_sync') : explain(e) }; }
-  if (page === 'home') redraw(); else statusLine();
+  scanLine(); if (page === 'home') redraw();
 }
 // A background update must not close what the user has opened or move the page.
 function redraw() {
@@ -415,13 +448,18 @@ setInterval(() => { if (engine && (!document.hidden || sync.state === 'bad')) re
 document.addEventListener('visibilitychange', () => { const e = engine ?? kept?.engine; if (document.hidden && e?.syncing && Date.now() - (e.savedAt ?? 0) > 10000) e.checkpoint().catch(() => {}); });
 addEventListener('online', () => { if (sync.state === 'bad') refresh(); });
 
+// The node first names all blocks up to the starting one, which says nothing for a while.
+const waited = () => { const s = Math.floor((Date.now() - sync.since) / 1000); return s > 5 ? ' ' + t('elapsed', s) : ''; };
+setInterval(() => { if (sync.state === 'busy' && page === 'home') statusLine(); }, 1000);
+onScreen(() => statusLine());
+const screenNote = () => screenHeld() ? t(isPhoneApple ? 'scanPhone' : 'scanPage') : t(isPhoneApple && navigator.wakeLock ? 'scanTap' : 'scanOff');
 function statusLine() {
   const e = document.getElementById('status');
   if (!e || !engine) return;
   const p = engine.progress, behind = p && p.end - p.height;
   e.className = 'status ' + sync.state;
-  e.replaceChildren(h('span', {}, sync.state === 'busy' ? p && behind > 2 ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…' : sync.state === 'bad' ? sync.text : t('synced', data?.height.toLocaleString(locale()) ?? '')),
-    ...(sync.state === 'busy' ? p && behind > 2 ? [h('progress', { max: 1, value: Math.max(0.002, p.pct) }), behind > 20000 && h('small', {}, t('scanLong') + (isExtension ? '' : ' ' + t('scanPage')))].filter(Boolean) : []
+  e.replaceChildren(h('span', {}, sync.state === 'busy' ? p && behind > 2 ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…' + waited() : sync.state === 'bad' ? sync.text : t('synced', data?.height.toLocaleString(locale()) ?? '')),
+    ...(sync.state === 'busy' ? p && behind > 2 ? [h('progress', { max: 1, value: Math.max(0.002, p.pct) }), (behind > 20000 || isPhoneApple) && h('small', {}, (behind > 20000 ? t('scanLong') + ' ' : '') + (isExtension ? '' : screenNote()))].filter(Boolean) : isPhoneApple && !engine.caught ? [h('small', {}, screenNote())] : []
       : [h('button.quiet', { type: 'button', onclick: refresh }, t('refresh'))]));
 }
 
@@ -462,6 +500,7 @@ function accountPicker(d) {
   s.value = account().index;
   return s;
 }
+const addrName = (index, account) => index || account ? t('addrN', index) : t('mainAddr');
 // A comment belongs to the wallet, not to its scan: a new scan keeps it.
 async function setNote(hashes, text) {
   const notes = { ...wallet.meta.notes };
@@ -478,13 +517,15 @@ function editNote(x) {
 }
 function payment(x) {
   const note = wallet.meta.notes?.[x.hash];
+  const at = x.out ? '' : x.at.map(a => addrName(a.index, account().index)).join(', ');
+  const worth = x.time ? usd(x.amount, rates.at(x.time)) : usd(x.amount);
   const wait = x.failed ? t('failed') : !x.height ? t('pending') : x.confirmations < 10 ? t('confs', x.confirmations) : '';
   return h('li', {}, h('details', { id: 'tx' + x.hash }, h('summary', {},
     h('span', {}, x.out ? t('out') : t('in'), x.unsynced && h('span.mark', {}, t('unsynced')),
-      h('small', {}, [x.time && new Date(x.time).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }), wait].filter(Boolean).join(' · ')), note && h('small.note', {}, note)),
-    h('b' + (x.out ? '' : '.plus'), {}, (x.out ? '−' : '+') + format(x.amount))),
+      h('small', {}, [x.time && new Date(x.time).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }), at, wait].filter(Boolean).join(' · ')), note && h('small.note', {}, note)),
+    h('b' + (x.out ? '' : '.plus'), {}, (x.out ? '−' : '+') + format(x.amount), worth && h('small', {}, worth))),
     x.unsynced && h('p.dim', {}, t('unsyncedText')),
-    h('dl', {}, ...(x.to.length ? [h('dt', {}, t('to')), h('dd', {}, x.to.map(addr))] : []), ...(x.out ? [h('dt', {}, t('fee')), h('dd', {}, format(x.fee))] : []), h('dt', {}, t('txid')), h('dd', {}, h('span.addr', {}, x.hash), copy(x.hash), h('button.quiet', { type: 'button', onclick: () => editNote(x) }, t(note ? 'editNote' : 'addNote'))))));
+    h('dl', {}, ...(x.at.length ? [h('dt', {}, t('at')), h('dd', {}, x.at.map(a => h('div.at', {}, addrName(a.index, account().index) + (x.at.length > 1 ? ' · ' + format(a.amount) + ' XMR' : ''), addr(a.address), copy(a.address))))] : []), ...(x.to.length ? [h('dt', {}, t('to')), h('dd', {}, x.to.map(addr))] : []), ...(x.out ? [h('dt', {}, t('fee')), h('dd', {}, format(x.fee))] : []), h('dt', {}, t('txid')), h('dd', {}, h('span.addr', {}, x.hash), copy(x.hash), h('button.quiet', { type: 'button', onclick: () => editNote(x) }, t(note ? 'editNote' : 'addNote'))))));
 }
 function home() {
   const d = data, a = account(), list = a?.history ?? [];
@@ -492,6 +533,7 @@ function home() {
     upgrade && h('section.card.warn', {}, h('p', {}, t('upgrade'))),
     h('section.hero', {}, h('div.pick', {}, picker(), d && accountPicker(d)),
       h('div.big' + (a?.unsynced ? '.unsure' : ''), {}, a ? (a.unsynced ? '≈ ' : '') + format(a.balance) : '…', h('small', {}, ' XMR')),
+      a && usd(a.balance) && h('p.dim.usd', {}, usd(a.balance) + ' · ' + t('usdRate', dollars(rates.now()))),
       a && a.unlocked !== a.balance && h('p.dim', {}, t('available', format(a.unlocked))),
       h('div.row', {}, h('button' + (d?.unsynced ? '' : '.main'), { type: 'button', disabled: !d || upgrade || !!d.unsynced || !a.unlocked, onclick: () => go('send') }, t('send')), h('button', { type: 'button', onclick: () => go('receive') }, t('receive')),
         d?.outputs > 0 && button(t('kiGo'), verify, d.unsynced ? '.main' : '')),
@@ -516,10 +558,12 @@ function qr(text) {
 async function receive(pick) {
   const acc = account() ?? { index: 0 }, list = await engine.addresses(acc.index), a = list[pick ?? 0] ?? list[0];
   if (page !== 'receive') return;
-  const name = x => x.index || acc.index ? t('addrN', x.index) : t('mainAddr');
-  sub(t('receive'), accLine(acc), h('section.card.recv', {}, qr('monero:' + a.address), h('div', {}, h('h2', {}, name(a)), addr(a.address), h('div.row', {}, copy(a.address),
+  const name = x => addrName(x.index, acc.index), sum = x => (acc.unsure?.has(x.index) ? '≈ ' : '') + format(x.balance);
+  const line = x => h('li', {}, h('button.line', { type: 'button', onclick: () => receive(list.indexOf(x)) }, h('span', {}, name(x), h('small', {}, x.address.slice(0, 12) + '…' + x.address.slice(-8))), x.balance ? h('b', {}, sum(x)) : ''));
+  const full = list.filter(x => x.balance), rest = list.filter(x => !x.balance);
+  sub(t('receive'), accLine(acc), h('section.card.recv', {}, qr('monero:' + a.address), h('div', {}, h('h2', {}, name(a)), h('p.dim', {}, a.balance ? t('coinsHere', sum(a)) : t('noCoins')), addr(a.address), h('div.row', {}, copy(a.address),
     button(t('newAddr'), async () => receive(await engine.newAddress(acc.index, '')))))), h('p.dim', {}, t('recvHint')),
-    list.length > 1 && h('ul.list', {}, list.map((x, i) => h('li', {}, h('button.line', { type: 'button', onclick: () => receive(i) }, h('span', {}, name(x), h('small', {}, x.address.slice(0, 12) + '…' + x.address.slice(-8))), x.received ? h('b', {}, format(x.received)) : '')))));
+    list.length > 1 && [[t('withCoins'), full], [t('without'), rest]].flatMap(([title, l]) => l.length ? [h('h2', {}, title), h('ul.list', {}, l.map(line))] : []));
 }
 
 const accLine = a => data?.accounts.length > 1 && h('p.lead', {}, accName(a));
@@ -527,30 +571,45 @@ const accLine = a => data?.accounts.length > 1 && h('p.lead', {}, accName(a));
 function send(old = {}) {
   const from = data.accounts.find(a => a.index === old.account) ?? account();
   let all = !!old.all;
-  const to = h('textarea', { rows: 3, spellcheck: 'false', value: old.address ?? '' }), am = h('input', { inputmode: 'decimal', autocomplete: 'off', value: all ? format(from.unlocked) : old.text ?? '', oninput: () => { all = false; allB.classList.remove('on'); } });
-  const allB = h('button' + (all ? '.on' : ''), { type: 'button', onclick: () => { all = !all; allB.classList.toggle('on', all); am.value = all ? format(from.unlocked) : ''; } }, t('all'));
+  const to = h('textarea', { rows: 3, spellcheck: 'false', value: old.address ?? '' });
+  // What is typed may be dollars; what is sent is always the XMR shown below it.
+  let coins = old.amount ?? null;
+  const unit = usdOn() && h('select.unit', { 'aria-label': t('unit'), onchange: () => { put(all ? from.unlocked : coins); } }, h('option', { value: 'xmr' }, 'XMR'), h('option', { value: 'usd' }, '$'));
+  const inUsd = () => unit && unit.value === 'usd', under = h('small', { role: 'status' });
+  const read = () => { const v = parse(am.value); coins = all ? from.unlocked : v == null ? null : !inUsd() ? v : rates.now() ? fromUsd(v, rates.now()) : null; tell(); };
+  const tell = () => { under.textContent = [coins && (inUsd() ? '= ' + format(coins) + ' XMR' : usd(coins)), usdOn() && (rates.now() ? t('usdRate', dollars(rates.now())) : t(rates.busy ? 'usdWait' : 'usdNone')), t('available', format(from.unlocked))].filter(Boolean).join(' · '); };
+  const put = v => { const p = rates.now(); if (inUsd() && !p) unit.value = 'xmr'; am.value = v == null ? '' : inUsd() ? toUsd(v, p).toFixed(2) : format(v); coins = v ?? null; tell(); };
+  const off = () => { all = false; allB.classList.remove('on'); };
+  const am = h('input', { inputmode: 'decimal', autocomplete: 'off', oninput: () => { off(); read(); } });
+  const allB = h('button' + (all ? '.on' : ''), { type: 'button', onclick: () => { all = !all; allB.classList.toggle('on', all); put(all ? from.unlocked : null); } }, t('all'));
   const nt = h('input', { type: 'text', maxlength: NOTE, value: old.note ?? '' });
   const pr = h('select', {}, h('option', { value: 1 }, t('slow')), h('option', { value: 2 }, t('normal')), h('option', { value: 3 }, t('fast'))); pr.value = old.priority ?? 1;
-  const fill = u => { if (!u) return; to.value = u.address; if (u.amount && !am.value) am.value = u.amount; if (u.note && !nt.value) nt.value = u.note.slice(0, NOTE); };
+  const fill = u => { if (!u) return; to.value = u.address; if (u.amount && !am.value) { if (unit) unit.value = 'xmr'; am.value = u.amount; read(); } if (u.note && !nt.value) nt.value = u.note.slice(0, NOTE); };
   const scanTo = async () => {
     const u = await scan(t('scanTo'), text => { const u = parseUri(text); if (!u || decode(u.address)?.network !== wallet.meta.network) throw err('address'); return u; });
     // The code decides: what was typed for somebody else must not stay.
-    if (u) { if (u.amount) { all = false; allB.classList.remove('on'); am.value = ''; } if (u.note) nt.value = ''; fill(u); }
+    if (u) { if (u.amount) { off(); am.value = ''; } if (u.note) nt.value = ''; fill(u); }
   };
+  if (unit && old.inUsd && rates.now()) unit.value = 'usd';
+  put(all ? from.unlocked : coins);
+  // A new price while the form is open: the dollars stay, the XMR follow.
+  const priced = () => { if (!under.isConnected) return rates.removeEventListener('changed', priced); inUsd() && !all ? read() : all ? put(from.unlocked) : tell(); };
   sub(t('send'), accLine(from), h('form.card', { onsubmit: action(async () => {
     if (/^\s*monero:/i.test(to.value)) fill(parseUri(to.value));
     const address = to.value.trim();
     if (decode(address)?.network !== wallet.meta.network) throw err('address');
-    const amount = parse(am.value);
+    if (inUsd() && !all && !rates.now()) throw err('rate');
+    const amount = coins;
     if (!all && !amount) throw err('amount');
     toast(t('preparing') + '…');
-    const form = { account: from.index, address, text: am.value, all, priority: +pr.value, note: nt.value.trim() };
+    const form = { account: from.index, address, amount, inUsd: inUsd(), all, priority: +pr.value, note: nt.value.trim() };
     const tx = await engine.prepare({ account: from.index, address, amount, all, priority: +pr.value });
     document.querySelector('.toast')?.remove();
     if (page === 'send') review(tx, form);
-  }) }, h('div', {}, field(t('to'), to), scanButton(scanTo)), h('div.amount', {}, field(t('amount'), am, t('available', format(from.unlocked))), allB), field(t('speed'), pr), field(t('note'), nt, t('noteHint')), h('button.main', { type: 'submit' }, t('next'))));
+  }) }, h('div', {}, field(t('to'), to), scanButton(scanTo)), h('div.amount' + (unit ? '.with' : ''), {}, field(unit ? t('amountIn') : t('amount'), am), unit, allB, under), field(t('speed'), pr), field(t('note'), nt, t('noteHint')), h('button.main', { type: 'submit' }, t('next'))));
+  if (usdOn()) { rates.addEventListener('changed', priced); if (Date.now() - rates.time > 60000) askRates(true); tell(); }
 }
-const details = tx => h('dl', {}, tx.dests.flatMap(d => [h('dt', {}, t('to')), h('dd', {}, addr(d.address)), h('dt', {}, t('amount')), h('dd.sum', {}, format(d.amount))]), h('dt', {}, t('fee')), h('dd', {}, format(tx.fee)), h('dt', {}, t('total')), h('dd', {}, format(tx.dests.reduce((s, d) => s + d.amount, tx.fee))), tx.note && [h('dt', {}, t('note')), h('dd', {}, tx.note)]);
+const details = tx => h('dl', {}, tx.dests.flatMap(d => [h('dt', {}, t('to')), h('dd', {}, addr(d.address)), h('dt', {}, t('amount')), h('dd.sum', {}, format(d.amount), usd(d.amount) && h('small', {}, usd(d.amount)))]), h('dt', {}, t('fee')), h('dd', {}, format(tx.fee)), h('dt', {}, t('total')), h('dd', {}, format(tx.dests.reduce((s, d) => s + d.amount, tx.fee))), tx.note && [h('dt', {}, t('note')), h('dd', {}, tx.note)]);
 // The signed file of a whole balance names an integrated address by its keys alone.
 const samePlace = (signed, asked) => { const a = decode(signed), b = decode(asked); return signed === asked || (a.kind === 'standard' && b.kind === 'integrated' && a.spend === b.spend && a.view === b.view); };
 const sameTx = (a, b) => a.fee === b.fee && a.dests.length === b.dests.length && a.dests.every((d, i) => samePlace(d.address, b.dests[i].address) && d.amount === b.dests[i].amount);
@@ -597,6 +656,8 @@ async function broadcast(signed, tx) {
   sub(t('sent'), h('section.card', {}, h('p', {}, t('sentText')), details(tx), ids.map(x => h('p', {}, h('small', {}, t('txid')), h('span.addr', {}, x), copy(x)))));
 }
 
+// How long the last opening took: a slow phone can be told by these numbers.
+const took = () => { const { load, open, first } = engine?.times ?? {}, s = v => (v / 1000).toLocaleString(locale(), { maximumFractionDigits: 1 }); return open == null ? '' : t('took', s(load), s(open)) + (first == null ? '' : t('tookFirst', s(first))); };
 function settings() {
   const node = nodePicker(wallet.meta.network, currentNode());
   const lang = h('select', { onchange: async () => { setLang(lang.value); await setConf({ language: lang.value }); render(); } }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский')); lang.value = locale();
@@ -604,12 +665,20 @@ function settings() {
   const link = h('select', { onchange: async () => { await device.disconnect(); await setConf({ link: link.value }); settings(); } }, linkOptions()); link.value = conf.link;
   const o = pwInput('current-password'), p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(wallet.meta.restoreHeight), many = lookPicker(wallet.meta.look);
   const nm = h('input', { type: 'text', maxlength: 40, value: wallet.meta.name ?? '' });
+  const money = usdSwitch(async () => {
+    const on = money.box.checked; await setConf({ usd: on }); state.textContent = '';
+    if (!on) { rates.clear(); await dropRates(); return; }
+    if (wallet.meta.network) return;
+    state.textContent = t('usdWait'); await askRates(true); showRate();
+  }), state = h('p.dim', { role: 'status' }), showRate = () => { state.textContent = !usdOn() ? '' : rates.failed ? t('e_rate') : rates.now() ? t('usdRate', dollars(rates.now())) + ' · ' + new Date(rates.time).toLocaleTimeString(locale(), { timeStyle: 'short' }) : ''; };
+  showRate();
   sub(t('settings'),
     h('form.card', { onsubmit: action(async () => { await wallet.rename(nm.value.trim()); toast(t('saved')); }) }, field(t('walletName'), nm), addr(wallet.meta.address), h('button', { type: 'submit' }, t('apply'))),
     h('section.card', {}, node.el, button(t('apply'), async () => { const u = await node.take(); await checkNode(u, wallet.meta.network); await setConf({ node: { ...conf.node, [wallet.meta.network]: u } }); await engine.setNode(u); toast(t('saved')); refresh(); })),
-    h('section.card', {}, field(t('link'), link), bleHint(),
+    h('section.card', {}, bluefy() || [field(t('link'), link), bleHint()],
       conf.link === 'ble' && pairing.devs.length > 0 && button(t('pairForget'), async () => { pairing = newPairing(); await device.disconnect(); await savePairing(); toast(t('pairForgot')); settings(); })),
     h('section.card', {}, field(t('language'), lang), field(t('autolock'), idle)),
+    h('section.card', {}, money.el, state),
     h('details.card', {}, h('summary', {}, t('changePw')), h('form', { onsubmit: action(async () => { await vault.changePassword(o.value, newPassword(p1, p2)); toast(t('saved')); if (o.isConnected) settings(); }) }, field(t('oldPw'), o), field(t('newPw'), p1), field(t('password2'), p2), h('button', { type: 'submit' }, t('apply')))),
     h('details.card', {}, h('summary', {}, t('rescan')), h('p', {}, t('rescanHint')), from.el, many.el, button(t('rescan'), async () => {
       const w = wallet, look = many.take(), restoreHeight = await from.take(currentNode(), w.meta.network); await closeWallet(); wallet = w; await wallet.setMeta({ restoreHeight, look }); await wallet.dropCache(); await start(); })),
@@ -617,7 +686,7 @@ function settings() {
       if (!await ask(t('removeText'), t('removeGo'))) return;
       const { id } = wallet; await closeWallet(); await vault.remove(id);
       if (vault.current) await openCurrent(); else { await stop(); await Vault.erase(); welcome(); } }, '.danger')),
-    h('p.dim', {}, t('version', VERSION)));
+    h('p.dim', {}, t('version', VERSION), h('small', {}, took())));
 }
 
 // An answer the closed engine still owes may never come: nobody waits for it.
@@ -639,7 +708,7 @@ setInterval(() => { if (engine && Date.now() - seen > conf.lockMin * 60000 && !d
 
 // One tab at a time: two would overwrite each other's scan.
 if (!isSecureContext) show(brand(), h('main', {}, h('p.lead', {}, t('needHttps')))); else navigator.locks.request('coldpunk-wallet', { ifAvailable: true }, async held => {
-  Object.assign(conf, await readConf()); setLang(conf.language);
+  Object.assign(conf, await readConf()); if (conf.usd) await rates.load(); setLang(conf.language);
   if (!HAS[conf.link]) conf.link = Object.keys(HAS).find(k => HAS[k]) ?? 'hid';
   if (!held) { show(brand(), h('main', {}, h('p.lead', {}, t('otherTab')))); return; }
   await initNative(cn);

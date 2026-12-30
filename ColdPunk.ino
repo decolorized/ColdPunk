@@ -153,6 +153,17 @@ static void ui_task(void* arg) {
             // passphrase every second here, which made a double entry never
             // match.)
             mw_ui_autolock_tick();
+#if MW_LOGIN_POWER_OFF_MIN > 0
+            // 0.3.66: nobody at the login screen: off, where the board can.
+            if (mw_battery_can_power_off() &&
+                mw_ui_login_idle_ms() >= MW_LOGIN_POWER_OFF_MIN * 60000u) {
+                MW_LOGI("batt", "login screen idle for %u min: power off",
+                        (unsigned)MW_LOGIN_POWER_OFF_MIN);
+                // Returns only when USB keeps the board running: try again
+                // after the same time.
+                if (!mw_battery_power_off()) mw_ui_login_idle_restart();
+            }
+#endif
         }
         vTaskDelay(pdMS_TO_TICKS(5));
     }

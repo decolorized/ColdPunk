@@ -1073,6 +1073,39 @@ void mw_ui_autolock_tick(void) {
 }
 
 // ---------------------------------------------------------------------------
+// Login idle time (0.3.66, ui.h). An autolock leaves LVGL's inactivity time
+// at its full length, so the time since the mark is a second limit.
+// ---------------------------------------------------------------------------
+static volatile bool     s_login_wait  = false;
+static volatile uint32_t s_login_since = 0;
+
+void mw_ui_login_wait(bool on) {
+    if (on && !s_login_wait) s_login_since = mw_millis();
+    s_login_wait = on;
+}
+
+void mw_ui_login_idle_restart(void) { s_login_since = mw_millis(); }
+
+uint32_t mw_ui_login_idle_ms(void) {
+    if (!s_inited || !s_login_wait) return 0;
+    mw_ui_lock();
+    // A dialog the crypto task waits on: only this task can close it, so
+    // nothing else runs until the caller is done.
+    const int  top     = s_frame_top;
+    const bool waiting = top >= 0 && top < MW_MODAL_DEPTH &&
+                         !s_frames[top].done && !s_frames[top].local;
+#if LVGL_VERSION_MAJOR >= 9
+    const uint32_t idle = lv_display_get_inactive_time(NULL);
+#else
+    const uint32_t idle = lv_disp_get_inactive_time(NULL);
+#endif
+    mw_ui_unlock();
+    if (!waiting) return 0;
+    const uint32_t since = mw_millis() - s_login_since;
+    return idle < since ? idle : since;
+}
+
+// ---------------------------------------------------------------------------
 // Status bar values (TZ 4.2)
 // ---------------------------------------------------------------------------
 void mw_ui_set_status(int battery_percent, bool sd, bool usb) {

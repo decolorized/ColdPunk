@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.65"
+#define MW_FIRMWARE_VERSION      "0.3.69"
 // 2026-12-01 (rollback_once.md): the format of what the firmware stores
 // (password record, directories, wallet and key image files, settings).
 // Raised whenever an older firmware could no longer read the files of a
@@ -97,6 +97,13 @@
 #define MW_INPUT_TIMEOUT_MS      (5 * 60 * 1000)
 // TZ 4.2 settings screen: auto-lock timeout options (minutes).
 #define MW_AUTOLOCK_DEFAULT_MIN  5
+
+// 0.3.66 (owner, 2026-12-29): the login screens (the game, the password
+// field) without a touch or a key for this many minutes switch the board off,
+// where the hardware can (battery.h, mw_battery_can_power_off). 0 = never.
+#ifndef MW_LOGIN_POWER_OFF_MIN
+#define MW_LOGIN_POWER_OFF_MIN   5
+#endif
 
 // TZ 11.3
 #define MW_MAX_KEYIMAGE_RECORDS  1000

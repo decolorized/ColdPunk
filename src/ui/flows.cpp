@@ -520,6 +520,25 @@ void mw_flow_auth_progress_off(void) {
     mw_device_auth_set_progress(NULL, NULL);
 }
 
+// 0.3.66: the login screens may switch the board off after
+// MW_LOGIN_POWER_OFF_MIN without input (ColdPunk.ino). Not when a power cut
+// would cost the owner something:
+//   - firmware on trial or recovery mode: the next start is the other one;
+//   - so many wrong passwords that there is a delay: it starts over;
+//   - the eFuse counter with wrong passwords open: its series ends with the
+//     power, and the next attempt, even a correct one, burns a bit.
+// Called on the crypto task, before every screen that waits.
+static void login_wait_mark(void) {
+    const uint8_t fails = mw_device_auth_failed_attempts();
+    bool keep = mw_fw_recovery() || mw_device_pw_delay_for(fails, false) > 0;
+#if defined(ARDUINO) && !defined(MW_HOST_BUILD)
+    keep = keep || mw_fw_on_trial();
+#endif
+    if (!keep && mw_efc_state(NULL) == MW_EFC_ACTIVE)
+        keep = fails > 0 || mw_efc_series_fails() > 0;
+    mw_ui_login_wait(!keep);
+}
+
 // Returns true once the user key is installed; false when the user backed
 // out (the shell returns to the game).
 static bool device_auth(void) {
@@ -559,6 +578,7 @@ static bool device_auth(void) {
     if (!mw_device_auth_is_set()) {
         // First start: a password has to be created before anything else.
         MW_LOGI("auth", "no device password yet: asking the user to set one");
+        login_wait_mark();
         mw_ui_message(TX(XSTR_PW_TITLE), TX(XSTR_PW_SET_HINT));
         for (;;) {
             if (ask_text(TX(XSTR_PW_ENTER), TX(XSTR_FLD_PASSWORD), pw, sizeof(pw)) != MW_OK) break;
@@ -586,6 +606,7 @@ static bool device_auth(void) {
     } else {
         MW_LOGI("auth", "waiting for the device password");
         for (;;) {
+            login_wait_mark();                      // 0.3.66: the counts may have changed
             // A running delay is shown (until it ends or a tap); the field
             // still opens afterwards, for the reset phrase - a password
             // typed meanwhile is not checked and not counted.
@@ -618,6 +639,7 @@ static bool device_auth(void) {
             mw_memzero(pw, sizeof(pw));
             if (e == MW_OK) {
                 ok = true;
+                mw_ui_login_wait(false);
                 if (mw_device_auth_save_pending())
                     MW_LOGE("auth", "failed-attempt counter not cleared in storage, will retry");
                 mw_ui_logo_greet();       // 0.3.21: the device's own logo, if any
@@ -632,6 +654,7 @@ static bool device_auth(void) {
                 mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_PW_EMPTY));
                 continue;
             }
+            login_wait_mark();
             if (e == MW_ERR_DECRYPT)
                 MW_LOGE("auth", "wrong device password (%u failed attempts)",
                         (unsigned)mw_device_auth_failed_attempts());
@@ -639,6 +662,7 @@ static bool device_auth(void) {
         }
     }
 
+    mw_ui_login_wait(false);
     mw_memzero(pw, sizeof(pw));
     mw_memzero(again, sizeof(again));
     mw_session_wipe_input();
@@ -4462,7 +4486,11 @@ extern "C" void mw_shell_run(void) {
         // BOOT held for a minute starts the other firmware once (or this
         // one) in recovery mode - only while nobody is logged in.
         mw_fw_rescue_arm(true);
-        if (mw_ui_settings()->game) mw_screen_game_run();
+        if (mw_ui_settings()->game) {
+            login_wait_mark();                    // 0.3.66
+            mw_screen_game_run();
+            mw_ui_login_wait(false);
+        }
         if (!efuse_gate()) continue;
         // 0.3.27 (owner's ask): in recovery mode a password that cannot be
         // checked (record damaged, lost, from a newer firmware, or none)

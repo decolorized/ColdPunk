@@ -97,11 +97,29 @@ int  mw_battery_percent(void)      { return s_percent; }
 bool mw_battery_vbus_present(void) { return s_vbus; }
 static void measure(void)          { if (s_pmu) pmu_read(); }
 
+bool mw_battery_can_power_off(void) { return s_pmu; }
+static void supply_off(void)
+{
+    if (!update_bits(MW_AXP2101_REG_COMMON, 0x00, 0x01))
+        MW_LOGE("batt", "AXP2101 did not take the power-off");
+}
+static void supply_back(void)      {}
+
 #else   // ---- divider on an ADC pin, or nothing ----------------------------
 
 void mw_battery_init(void)         {}
 bool mw_battery_vbus_present(void) { return false; }
 static void measure(void)          {}
+
+#if BATTERY_PWR_HOLD_PIN >= 0
+bool mw_battery_can_power_off(void) { return true; }
+static void supply_off(void)       { digitalWrite(BATTERY_PWR_HOLD_PIN, LOW); }
+static void supply_back(void)      { digitalWrite(BATTERY_PWR_HOLD_PIN, HIGH); }
+#else
+bool mw_battery_can_power_off(void) { return false; }
+static void supply_off(void)       {}
+static void supply_back(void)      {}
+#endif
 
 int mw_battery_percent(void)
 {
@@ -135,6 +153,17 @@ void mw_battery_power_hold(void)
 #if BATTERY_PWR_KEY_PIN >= 0
     pinMode(BATTERY_PWR_KEY_PIN, INPUT_PULLUP);
 #endif
+}
+
+bool mw_battery_power_off(void)
+{
+    if (!mw_battery_can_power_off()) return false;
+    supply_off();
+    delay(500);                         // the rails are gone long before this
+    // Still here: a latch board runs from USB. The latch goes back, so that
+    // pulling the cable does not cut a session that started meanwhile.
+    supply_back();
+    return false;
 }
 
 void mw_battery_poll(void)

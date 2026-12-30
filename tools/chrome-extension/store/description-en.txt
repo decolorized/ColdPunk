@@ -19,6 +19,7 @@ HOW IT CONNECTS TO THE DEVICE
 PRIVACY
 • No account, analytics or advertising. Nothing is sent to the ColdPunk developers.
 • View keys, history and comments are stored on your computer, encrypted with your password.
+• Amounts in US dollars are off until you turn them on. Then the price comes from the Kraken exchange, which sees your IP address but nothing about the wallet.
 • The camera is used only while you scan a QR code. Pictures are not saved or sent.
 • The extension talks to the Monero node you choose, including your own. The node sees your IP address and the payments you send, but not your balance.
 

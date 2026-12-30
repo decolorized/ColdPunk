@@ -679,6 +679,8 @@ extern "C" mw_err_t mw_fw_activate(const mw_fw_result_t* r)
     return MW_OK;
 }
 
+extern "C" bool mw_fw_on_trial(void) { return running_on_trial(); }
+
 extern "C" void mw_fw_boot_confirm(void)
 {
     rcv_check();
