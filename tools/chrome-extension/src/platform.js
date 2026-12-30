@@ -53,7 +53,7 @@ export function keepAwake(on) {
   if (isExtension) return on ? chrome.power.requestKeepAwake('system') : chrome.power.releaseKeepAwake();
   if (on) holdScreen(); else { screen?.release(); bluefy(false); }
 }
-globalThis.document?.addEventListener('visibilitychange', () => { if (!isExtension) holdScreen(); });
+globalThis.document?.addEventListener('visibilitychange', () => { if (isExtension || document.visibilityState !== 'visible') return; bluefyOn = false; holdScreen(); });
 globalThis.addEventListener?.('pagehide', () => keepAwake(false));
 
 const script = src => new Promise((ok, no) => {

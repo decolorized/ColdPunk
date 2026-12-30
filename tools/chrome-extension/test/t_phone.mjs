@@ -10,7 +10,7 @@ const [sp, vw] = execFileSync(DEVSIM, ['--keys']).toString().trim().split('\n'),
 const body = Buffer.concat([Buffer.from([18]), pub(sp), pub(vw)]), raw = Buffer.concat([body, Buffer.from(keccak_256(body)).subarray(0, 4)]);
 const A = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz', SIZE = [0, 2, 3, 5, 6, 7, 9, 10, 11];
 let address = ''; for (let i = 0; i < raw.length; i += 8) { const b = raw.subarray(i, i + 8); let n = BigInt('0x' + b.toString('hex')), s = ''; for (let k = 0; k < SIZE[b.length]; k++) { s = A[Number(n % 58n)] + s; n /= 58n; } address += s; }
-const node = makeNode({ spendPub: pub(sp), viewSec: Buffer.from(vw, 'hex'), blocks: 3500, delay: 900 });
+const node = makeNode({ spendPub: pub(sp), viewSec: Buffer.from(vw, 'hex'), blocks: 2500, delay: 700 });
 await new Promise(r => node.srv.listen(0, '127.0.0.1', r)); const T = Date.now(), step = s => console.log(`ok ${s}  +${((Date.now() - T) / 1000).toFixed(1)}s`);
 const br = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--headless=new'] });
 const open = async kind => {
@@ -39,6 +39,14 @@ try {
     await page.waitForTimeout(0); await page.waitForFunction(() => /block [\d,]+ of/.test(document.getElementById('status')?.innerText), null, { timeout: 60000 }); assert.equal(await page.evaluate(() => window.__held), 1); await text('The screen stays on meanwhile'); await shot('scan'); step(kind + ': and while it scans');
     if (kind === 'safari') { await page.evaluate(() => window.__lock.release()); await text('Tap this page once'); await page.locator('main').click({ position: { x: 3, y: 3 } }); await text('The screen stays on meanwhile'); assert.equal(await page.evaluate(() => window.__held), 1); step('lost, a tap brings it back'); }
     await page.getByText('Up to date').first().waitFor({ timeout: 90000 }); await page.waitForTimeout(500); assert.equal(await page.evaluate(() => window.__held), 0, await page.evaluate(() => window.__log.join())); step(kind + ': let go at the end, ' + await page.evaluate(() => window.__log.join(' ')));
+    // Later scans. The page comes back after a break: more blocks, less than a thousand.
+    const held = () => page.evaluate(() => window.__held), see = v => page.evaluate(v => { Object.defineProperty(document, 'visibilityState', { value: v, configurable: true }); Object.defineProperty(document, 'hidden', { value: v !== 'visible', configurable: true }); if (v !== 'visible') window.__lock?.release(); document.dispatchEvent(new Event('visibilitychange')); }, v), wait = v => page.waitForFunction(v => window.__held === v, v, { timeout: 60000 });
+    await page.waitForTimeout(3000); assert.equal(await held(), 0); await see('hidden'); await page.evaluate(() => { const n = Date.now; Date.now = () => n() + 72e4; }); for (let i = 0; i < 300; i++) node.mine();
+    await see('visible'); await wait(1); step(kind + ': held again after a break'); await wait(0); await text('Up to date'); step(kind + ': and let go');
+    // Loaded again in the middle of a scan, then locked, then the wallet scanned again.
+    await click('Settings'); await page.locator('summary', { hasText: 'Scan again' }).click(); await page.locator('details[open] input[type=number]').first().fill('0'); await page.locator('details[open] button').click(); await wait(1); await page.waitForFunction(() => /block [\d,]+ of/.test(document.getElementById('status')?.innerText), null, { timeout: 60000 }); assert.equal(await held(), 1); step(kind + ': held while scanned again');
+    await click('Lock'); await text('The scan goes on while the wallet is locked'); await page.waitForTimeout(1500); assert.equal(await held(), 1); step(kind + ': and behind the lock');
+    await page.reload(); await page.locator('input[type=password]').first().fill('correct horse'); await click('Unlock'); await wait(1); await page.waitForTimeout(4000); assert.equal(await held(), 1); step(kind + ': and after the page was loaded again'); await page.getByText('Up to date').first().waitFor({ timeout: 120000 }); await wait(0);
     await click('Settings'); await text(/Last opening: engine .* first block/); assert.equal(await shop.count(), kind === 'safari' ? 1 : 0); await shot('settings');
     await page.context().close();
   }

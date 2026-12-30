@@ -367,10 +367,21 @@ async function scanOn(k) {
   kept = null; leaving = k.engine.close(); scanLine(); await leaving;
 }
 // Shows the scan where it can be seen: the page, the lock screen, the tab.
+// The screen (the computer for the extension) stays on during every scan that
+// takes a while: from its start, as finding the first block is slow too, and for
+// ten minutes after the node was lost. Not for the short look at each new block.
+let alive = 0;
+function working() {
+  const e = engine ?? kept?.engine, p = e?.progress, lately = Date.now() - alive < 600000;
+  if (!e || opening) return opening;
+  if (p && p.end - p.start > 30) return true;
+  if (!engine) return !!e.syncing || lately;
+  return sync.state === 'busy' ? !e.caught || Date.now() - sync.since > 5000 : sync.state === 'bad' && !e.caught && lately;
+}
 function scanLine() {
   const p = (engine ?? kept?.engine)?.progress, behind = p ? p.end - p.height : 0, long = behind > 1000;
-  // The first scan counts from the start: finding its first block takes a while too.
-  keepAwake(long || opening || (!!engine && !engine.caught && sync.state === 'busy') || (!!p && p.end - p.start > 1000));
+  if (p) alive = Date.now();
+  keepAwake(working());
   document.title = (long ? Math.floor(p.pct * 100) + '% · ' : '') + 'ColdPunk Wallet';
   document.getElementById('behind')?.replaceChildren(...(kept ? [h('p', {}, p ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…'),
     h('progress', { max: 1, value: p ? Math.max(0.002, p.pct) : 0 }), h('small', {}, t('scanLocked'))] : []));
@@ -424,6 +435,8 @@ async function refresh() {
   askRates();
   if (sync.state === 'busy' || !engine) return;
   const mine = engine;
+  if (Date.now() - mine.okAt > 600000) mine.caught = false;      // after a break there is a lot to catch up with
+  if (!mine.caught) alive = Date.now();
   sync = { state: 'busy', since: Date.now() }; scanLine();
   try {
     const n = await checkNode(currentNode(), wallet.meta.network);
@@ -431,7 +444,7 @@ async function refresh() {
     upgrade = n.unsupported; await mine.sync();
     await reloading; await reload();                 // one that began earlier may have missed the last block
     if (engine !== mine) return;
-    sync = { state: 'ok' }; mine.caught = true;
+    sync = { state: 'ok' }; mine.caught = true; mine.okAt = Date.now();
   } catch (e) { if (engine !== mine) return; sync = { state: 'bad', text: e.code === 'sync' ? t('e_sync') : explain(e) }; }
   scanLine(); if (page === 'home') redraw();
 }
@@ -452,7 +465,9 @@ addEventListener('online', () => { if (sync.state === 'bad') refresh(); });
 const savedNote = () => { const n = engine?.reached; return t(n ? 'savedTo' : 'notSaved', n?.toLocaleString(locale())); };
 // The node first names all blocks up to the starting one, which says nothing for a while.
 const waited = () => { const s = Math.floor((Date.now() - sync.since) / 1000); return s > 5 ? ' ' + t('elapsed', s) : ''; };
-setInterval(() => { if (sync.state === 'busy' && page === 'home') statusLine(); }, 1000);
+setInterval(() => { keepAwake(working()); if (sync.state === 'busy' && page === 'home') statusLine(); }, 1000);
+// Back on the page after a while: catch up at once, not at the next look.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && engine && (sync.state === 'bad' || Date.now() - engine.okAt > 60000)) refresh(); });
 onScreen(() => statusLine());
 const screenNote = () => screenHeld() ? t(isPhoneApple ? 'scanPhone' : 'scanPage') : t(isPhoneApple && navigator.wakeLock ? 'scanTap' : 'scanOff');
 function statusLine() {
