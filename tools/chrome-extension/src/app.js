@@ -448,6 +448,8 @@ setInterval(() => { if (engine && (!document.hidden || sync.state === 'bad')) re
 document.addEventListener('visibilitychange', () => { const e = engine ?? kept?.engine; if (document.hidden && e?.syncing && Date.now() - (e.savedAt ?? 0) > 10000) e.checkpoint().catch(() => {}); });
 addEventListener('online', () => { if (sync.state === 'bad') refresh(); });
 
+// What a page loaded again goes on from.
+const savedNote = () => { const n = engine?.reached; return t(n ? 'savedTo' : 'notSaved', n?.toLocaleString(locale())); };
 // The node first names all blocks up to the starting one, which says nothing for a while.
 const waited = () => { const s = Math.floor((Date.now() - sync.since) / 1000); return s > 5 ? ' ' + t('elapsed', s) : ''; };
 setInterval(() => { if (sync.state === 'busy' && page === 'home') statusLine(); }, 1000);
@@ -459,7 +461,7 @@ function statusLine() {
   const p = engine.progress, behind = p && p.end - p.height;
   e.className = 'status ' + sync.state;
   e.replaceChildren(h('span', {}, sync.state === 'busy' ? p && behind > 2 ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…' + waited() : sync.state === 'bad' ? sync.text : t('synced', data?.height.toLocaleString(locale()) ?? '')),
-    ...(sync.state === 'busy' ? p && behind > 2 ? [h('progress', { max: 1, value: Math.max(0.002, p.pct) }), (behind > 20000 || isPhoneApple) && h('small', {}, (behind > 20000 ? t('scanLong') + ' ' : '') + (isExtension ? '' : screenNote()))].filter(Boolean) : isPhoneApple && !engine.caught ? [h('small', {}, screenNote())] : []
+    ...(sync.state === 'busy' ? p && behind > 2 ? [h('progress', { max: 1, value: Math.max(0.002, p.pct) }), p.end - p.start > 1000 && h('small', {}, savedNote()), (behind > 20000 || isPhoneApple) && h('small', {}, (behind > 20000 ? t('scanLong') + ' ' : '') + (isExtension ? '' : screenNote()))].filter(Boolean) : engine.caught ? [] : [engine.reached && h('small', {}, savedNote()), isPhoneApple && h('small', {}, screenNote())].filter(Boolean)
       : [h('button.quiet', { type: 'button', onclick: refresh }, t('refresh'))]));
 }
 

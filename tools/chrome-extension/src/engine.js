@@ -69,12 +69,15 @@ export class Engine extends EventTarget {
     if (!this.w) {
       this.w = await createWalletFull({ ...base, primaryAddress: address, privateViewKey: viewKey, restoreHeight, accountLookahead: look.accounts, subaddressLookahead: look.subaddresses });
       for (let n = 1; n < made; n++) await this.w.createAccount();       // those the user has added, paid or not
+      this.fresh = true;
     }
     times.open = Date.now() - begun - times.load;
     if (await this.w.getPrimaryAddress() !== address || !await this.w.isViewOnly()) fail('viewKey');
-    const self = this;
+    // Saved at once: a page loaded again must not compute the addresses again.
+    if (this.fresh) await this.save(); else { const h = await this.w.getHeight(); if (h > restoreHeight + 1) this.reached = h; }
+    const self = this, part = (h, end) => Math.min(1, Math.max(0, h - restoreHeight) / Math.max(1, end - restoreHeight));
     await this.w.addListener(new class extends MoneroWalletListener {
-      async onSyncProgress(height, start, end) { start = self.from ??= start; if (height > start) { self.first ||= Date.now(); self.times.first ??= self.first - self.begun; } self.progress = { height, start, end, pct: Math.min(1, Math.max(0, height - start) / Math.max(1, end - start)) }; self.dispatchEvent(new Event('progress')); }
+      async onSyncProgress(height, start, end) { start = self.from ??= start; if (height > start) { self.first ||= Date.now(); self.times.first ??= self.first - self.begun; } self.progress = { height, start, end, pct: part(height, end) }; self.dispatchEvent(new Event('progress')); }
       async onBalancesChanged() { self.dispatchEvent(new Event('changed')); }
     }());
   }
@@ -94,13 +97,16 @@ export class Engine extends EventTarget {
         this.cut = false; this.first = 0;
         const begun = this.begun = Date.now();
         // Every piece asks the node again for the blocks it had ready. Where
-        // the first of them take long to come, the pieces are longer.
-        timer = setInterval(() => { const gone = Date.now() - begun; if (this.first && gone > pause && gone > (this.savedAt ? 12 : 4) * (this.first - begun)) this.#stop(); }, 1000);
+        // the first of them take long to come, the pieces are longer, but only
+        // up to a limit: on a slow phone minutes of work were lost otherwise.
+        // The first piece ends soon after its first block.
+        timer = setInterval(() => { const now = Date.now(), wait = this.first - begun; if (this.first && now - begun > pause && (!this.savedAt || now - this.first > Math.min(12 * wait, Math.max(120000, 3 * wait)))) this.#stop(); }, 1000);
         try { await this.w.sync(); } finally { clearInterval(timer); }
         more = this.cut && !!this.w;
-        const t = Date.now(); await this.save(); this.savedAt = Date.now();
-        this.dispatchEvent(new Event('saved'));
-        pause = Math.max(60000, 20 * (this.savedAt - t));      // a big wallet takes a while to write
+        const t = Date.now(), at = this.progress?.height; await this.save(); this.savedAt = Date.now();
+        if (at) this.reached = at;
+        this.dispatchEvent(new Event('saved')); this.dispatchEvent(new Event('progress'));
+        pause = Math.min(180000, Math.max(60000, 20 * (this.savedAt - t)));      // a big wallet takes a while to write
       } while (more);
     } catch (e) {
       await this.save().catch(() => {});                       // what was scanned before the node was lost
