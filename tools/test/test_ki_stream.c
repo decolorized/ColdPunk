@@ -178,6 +178,53 @@ MW_TEST(test_gcm_stream_matches_one_shot)
     CHECK(mw_gcm_stream_new(key, iv, 0, 0) == NULL);
 }
 
+// 0.3.76: the bitsliced AES and the integer GHASH behind GCM against the
+// byte-wise block cipher: the keystream block by block, odd lengths, and the
+// tag of an all-zero message (GHASH by hand: one bit at a time).
+MW_TEST(test_gcm_software_against_block_cipher)
+{
+    for (int round = 0; round < 40; round++) {
+        uint8_t key[32], iv[16], ct[180], zero[180], tag[16], ctr[16], ks[16], h[16], y[16];
+        const size_t len = round == 0 ? 0 : (size_t)(rnd() % sizeof ct);
+        rnd_fill(key, sizeof key);
+        rnd_fill(iv, sizeof iv);
+        memset(zero, 0, sizeof zero);
+        CHECK_EQ_INT(mw_aes256_gcm_encrypt(key, iv, 12, NULL, 0, zero, len, ct, tag), MW_AES_GCM_OK);
+        mw_aes256_encrypt_block(key, zero, h);
+        memcpy(ctr, iv, 12);
+        ctr[12] = ctr[13] = ctr[14] = 0;
+        memset(y, 0, sizeof y);
+        int same = 1;
+        const size_t blocks = (len + 15) / 16;
+        for (size_t b = 0; b <= blocks; b++) {
+            uint8_t v[16], acc[16] = { 0 };
+            if (b < blocks) {
+                const size_t n = len - 16 * b < 16 ? len - 16 * b : 16;
+                ctr[15] = (uint8_t)(b + 2);
+                mw_aes256_encrypt_block(key, ctr, ks);
+                if (memcmp(ct + 16 * b, ks, n) != 0) same = 0;
+                for (size_t i = 0; i < n; i++) y[i] ^= ct[16 * b + i];
+            } else {
+                y[14] ^= (uint8_t)((len * 8) >> 8);
+                y[15] ^= (uint8_t)(len * 8);
+            }
+            memcpy(v, h, 16);
+            for (int i = 0; i < 128; i++) {
+                if ((y[i / 8] >> (7 - i % 8)) & 1) for (int j = 0; j < 16; j++) acc[j] ^= v[j];
+                const int low = v[15] & 1;
+                for (int j = 15; j > 0; j--) v[j] = (uint8_t)((v[j] >> 1) | (v[j - 1] << 7));
+                v[0] = (uint8_t)((v[0] >> 1) ^ (low ? 0xe1 : 0));
+            }
+            memcpy(y, acc, 16);
+        }
+        ctr[15] = 1;
+        mw_aes256_encrypt_block(key, ctr, ks);
+        for (int i = 0; i < 16; i++) y[i] ^= ks[i];
+        CHECK(same);
+        CHECK(memcmp(y, tag, 16) == 0);
+    }
+}
+
 MW_TEST(test_seal_in_parts_opens_with_unseal)
 {
     uint8_t pt[777], ct[777], back[777], iv[16], tag[16], commit[32];
@@ -524,6 +571,7 @@ MW_TEST(test_big_growth_keeps_room_to_rewrite_itself)
 int main(void)
 {
     RUN_TEST(test_gcm_stream_matches_one_shot);
+    RUN_TEST(test_gcm_software_against_block_cipher);
     RUN_TEST(test_seal_in_parts_opens_with_unseal);
     RUN_TEST(test_container_in_parts_round_trip);
     RUN_TEST(test_old_version_container_widened_in_parts);

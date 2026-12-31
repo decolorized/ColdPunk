@@ -1,6 +1,7 @@
 // Heights of the Monero chain without a clock or a network - see heights.h.
 #include "heights.h"
 #include "heights_table.h"
+#include "../crypto/hash.h"
 
 #include <stdio.h>
 
@@ -73,10 +74,24 @@ uint32_t mw_height_of_output(uint64_t gidx, uint32_t* upper)
     return k_out[i < N_OUT ? i : N_OUT - 1];
 }
 
-uint32_t mw_height_export(uint32_t birth)
+uint32_t mw_height_export(uint32_t birth, const uint8_t key[32])
 {
     if (birth == 0) return 0;
-    return birth > MW_HEIGHT_LAG ? birth - MW_HEIGHT_LAG : 1u;
+    uint32_t off = MW_HEIGHT_LAG;
+    if (key) {
+        uint8_t h[32];
+        const uint8_t b[4] = { (uint8_t)birth, (uint8_t)(birth >> 8), (uint8_t)(birth >> 16),
+                               (uint8_t)(birth >> 24) };
+        mw_keccak_ctx c;
+        mw_keccak_init(&c);
+        mw_keccak_update(&c, (const uint8_t*)"mw.birth.shift", 14);
+        mw_keccak_update(&c, key, 32);
+        mw_keccak_update(&c, b, 4);
+        mw_keccak_final(&c, h);
+        off += 1u + ((uint32_t)h[0] | (uint32_t)h[1] << 8 | (uint32_t)h[2] << 16) % (MW_HEIGHT_SHIFT - 1u);
+        if (birth > off && (birth - off) % 10u == 0) off++;
+    }
+    return birth > off ? birth - off : 1u;
 }
 
 void mw_height_month(uint32_t height, mw_network_t net, char out[8])

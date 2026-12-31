@@ -460,6 +460,8 @@ typedef enum {
     XSTR_BIRTH_TAKE_FIRST,
     XSTR_BIRTH_TAKE_Q,
     XSTR_WL_PC_QR,
+    // 0.3.75: groups of the wallet menu, the extension in the main menu
+    XSTR_WG_CONNECT, XSTR_WG_EXCHANGE, XSTR_WG_PP, XSTR_WG_SETTINGS, XSTR_MAIN_EXT,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -858,6 +860,9 @@ void mw_settings_fw_sd_update(void);
 void mw_settings_backup(void);
 // 0.3.58: keep / check / remove the Chrome extension (wallet/ext_pack.h).
 void mw_settings_ext(void);
+// 0.3.75, the main menu: writes the archive to the card at once; when the
+// device does not hold it, opens the menu above.
+void mw_settings_ext_write(void);
 // After the login: the zip flash.sh / flash.bat left in the second slot.
 void mw_settings_ext_staged(void);
 // Recovery mode while the password cannot be checked (its record is damaged,

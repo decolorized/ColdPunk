@@ -2,7 +2,7 @@ import qrcode from 'qrcode-generator';
 import { t, has, setLang, locale } from './i18n.js';
 import { Device, STATE } from './link.js';
 import { newPairing } from './ble.js';
-import { VERSION, allowHost, dropRates, isExtension, isPhoneApple, onScreen, screenHeld, keepAwake, keepData, onSite, readConf, writeConf } from './platform.js';
+import { VERSION, allowHost, dropRates, isExtension, isPhoneApple, onScreen, screenHeld, keepAwake, keepData, onSite, readConf, showOther, writeConf } from './platform.js';
 import cn from '../native/cn.wasm';
 import { Vault } from './vault.js';
 import { Engine, NODES, checkNode, heightAt, LOOK } from './engine.js';
@@ -14,6 +14,7 @@ import { readPicture, watch } from './scan.js';
 import { format, parse } from './amount.js';
 import { Rates, fromUsd, toUsd } from './rates.js';
 import { current, failed, remember, step, steps } from './progress.js';
+import * as tabs from './tabs.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
 const NET = ['mainnet', 'testnet', 'stagenet'];
@@ -73,6 +74,7 @@ function busyView(idle) {
   return { el, end() { clearInterval(timer); steps.removeEventListener('step', draw); el.remove(); } };
 }
 // A form or button action: shows its error next to it and cannot run twice.
+let running = 0;
 function action(f) {
   return async ev => {
     ev?.preventDefault();
@@ -80,9 +82,10 @@ function action(f) {
     scope.querySelectorAll(':scope > .error').forEach(x => x.remove());
     btns.forEach(b => b.disabled = true);
     let view; const soon = setTimeout(() => { if (scope.isConnected) { view = busyView(); scope.append(view.el); } }, 300);
+    running++;
     try { await f(box); }
     catch (e) { if (scope.isConnected) scope.append(h('p.error', { role: 'alert' }, explain(e))); else toast(explain(e), true); }
-    finally { clearTimeout(soon); view?.end(); btns.forEach(b => b.disabled = false); }
+    finally { running--; clearTimeout(soon); view?.end(); btns.forEach(b => b.disabled = false); }
   };
 }
 const button = (label, f, cls = '') => h('button' + cls, { type: 'button', onclick: action(f) }, label);
@@ -411,6 +414,9 @@ async function scanOn(k) {
 // takes a while: from its start, as finding the first block is slow too, and for
 // ten minutes after the node was lost. Not for the short look at each new block.
 let alive = 0;
+// A second tab asked for the wallet: the mark helps to find this one.
+const MARK = '👉'; let pointed = false, percent = '';
+function name(p = percent) { percent = p; document.title = (pointed ? MARK + ' ' : '') + p + 'ColdPunk Wallet'; }
 function working() {
   const e = engine ?? kept?.engine, p = e?.progress, lately = Date.now() - alive < 600000;
   if (!e || opening) return opening;
@@ -422,7 +428,7 @@ function scanLine() {
   const p = (engine ?? kept?.engine)?.progress, behind = p ? p.end - p.height : 0, long = behind > 1000;
   if (p) alive = Date.now();
   keepAwake(working());
-  document.title = (long ? Math.floor(p.pct * 100) + '% · ' : '') + 'ColdPunk Wallet';
+  name(long ? Math.floor(p.pct * 100) + '% · ' : '');
   document.getElementById('behind')?.replaceChildren(...(kept ? [h('p', {}, p ? t('scanning', p.height.toLocaleString(locale()), p.end.toLocaleString(locale())) : t('connecting') + '…'),
     h('progress', { max: 1, value: p ? Math.max(0.002, p.pct) : 0 }), h('small', {}, t('scanLocked'))] : []));
   statusLine();
@@ -522,7 +528,7 @@ const nav = () => brand(wallet.meta.network ? h('span.tag', {}, t('testnet', NET
   h('button.quiet', { type: 'button', onclick: () => go('settings') }, t('settings')), h('button.quiet', { type: 'button', onclick: lock }, t('lock')));
 const backHome = () => h('button.quiet.back', { type: 'button', onclick: () => go('home') }, '← ' + t('back'));
 const sub = (title, ...kids) => show(nav(), h('main', {}, backHome(), h('h1', {}, title), ...kids));
-function go(p) { if (p !== page) change(); page = p; render(); }
+function go(p) { unsent = false; if (p !== page) change(); page = p; render(); }
 const route = () => engine ? render() : Vault.exists().then(x => x ? unlock() : welcome());
 function render() { ({ home, receive, send: () => send(), settings, add: welcome })[page](); }
 
@@ -697,14 +703,15 @@ function review(tx, form) {
 const saveSigned = signed => button(t('saveSigned'), async () => saveFile(`${stamp()}_signed_monero_tx`, signed));
 // The device has signed; nothing is sent until the person agrees here too.
 // The address and the amounts come from the signed file itself.
+let unsent = false;
 async function confirm(signed, note) {
   const tx = { ...await engine.read(signed), note };
-  page = 'confirm';                                    // no way out but the buttons: the signed file is only here
+  page = 'confirm'; unsent = true;                                    // no way out but the buttons: the signed file is only here
   show(brand(), h('main', {}, h('h1', {}, t('confirmTitle')), h('section.card', {}, details(tx), h('p', {}, t('confirmText')),
     h('div.row', {}, button(t('confirmSend'), () => broadcast(signed, tx), '.main'), saveSigned(signed), h('button.quiet', { type: 'button', onclick: async () => { if (await ask(t('dropText'), t('drop'))) go('home'); } }, t('drop'))))));
 }
 async function broadcast(signed, tx) {
-  page = 'sent';
+  page = 'sent'; unsent = true;
   const view = busyView();
   show(nav(), h('main', {}, h('p.lead', {}, t('broadcasting') + '…'), view.el));
   let ids;
@@ -713,7 +720,7 @@ async function broadcast(signed, tx) {
     view.end();
     return sub(t('review'), h('section.card.warn', {}, h('p', {}, explain(e)), h('p', {}, t('signedNotSent')), h('div.row', {}, button(t('retry'), () => broadcast(signed, tx), '.main'), saveSigned(signed))));
   }
-  view.end();
+  view.end(); unsent = false;
   if (tx.note) await setNote(ids, tx.note).catch(e => toast(explain(e), true));
   sub(t('sent'), h('section.card', {}, h('p', {}, t('sentText')), details(tx), ids.map(x => h('p', {}, h('small', {}, t('txid')), h('span.addr', {}, x), copy(x)))));
 }
@@ -755,6 +762,7 @@ function settings() {
 async function closeWallet() { const e = engine; reloading = null; engine = data = wallet = undefined; sync = { state: 'idle' }; upgrade = false; await e?.close(); }
 async function stop() { const closed = closeWallet(); vault = undefined; pairing = newPairing(); offered = false; await device.disconnect().catch(() => {}); await closed; }
 async function lock() {
+  unsent = false;
   document.querySelectorAll('dialog').forEach(d => d.remove());
   if (engine?.progress) {
     const k = kept = { engine, wallet, vault, data };
@@ -768,13 +776,55 @@ const touch = () => { seen = Date.now(); };
 for (const e of ['pointerdown', 'keydown']) addEventListener(e, touch, true);
 setInterval(() => { if (engine && Date.now() - seen > conf.lockMin * 60000 && !document.querySelector('dialog')) lock(); }, 10000);
 
-// One tab at a time: two would overwrite each other's scan.
-if (!isSecureContext) show(brand(), h('main', {}, h('p.lead', {}, t('needHttps')))); else navigator.locks.request('coldpunk-wallet', { ifAvailable: true }, async held => {
+// ---- a second tab, see src/tabs.js
+// Not to be closed from another tab: something is being done, the person is
+// answering a question or the only copy of a signed payment is here.
+const occupied = () => opening || running > 0 || unsent || !!document.querySelector('dialog');
+async function handOver(to) {
+  const k = kept, e = engine ?? k?.engine, v = vault ?? k?.vault;
+  if (e) await Promise.race([e.checkpoint().catch(() => {}), new Promise(r => setTimeout(r, 5000))]);
+  kept = null; await Promise.all([k?.engine.close(), leaving, stop()]); await v?.busy; scanLine();
+  tabs.say('leave', to); elsewhere(); tabs.leave();
+}
+let moving = false;
+tabs.listen(async (what, from) => {
+  if (!tabs.mine()) return answered(what);
+  if (moving) return;
+  // Nothing is open behind an untouched lock screen: the new tab may have it.
+  const idle = !vault && !kept && !occupied() && !!document.getElementById('behind') && !document.querySelector('input[type=password]').value;
+  if (what === 'look' && !idle) { pointed = true; return name(); }
+  if (what === 'take' && occupied()) return tabs.say('busy', from);
+  if (what !== 'look' && what !== 'take') return;
+  moving = true; try { await handOver(from); } finally { moving = false; }
+});
+const seenHere = () => { if (pointed && !document.hidden) { pointed = false; name(); } };
+addEventListener('focus', seenHere); addEventListener('pointerdown', seenHere, true); document.addEventListener('visibilitychange', seenHere);
+
+let answered = () => {};
+// The page of a tab without the wallet.
+function elsewhere(fresh) {
+  const line = h('p', { role: 'status' }), go = h('button.main', { type: 'button', onclick: async () => { go.disabled = true; if (await tabs.hold()) { answered = () => {}; return ready(); } line.textContent = t('otherAsk'); tabs.say('take'); slow = setTimeout(() => { line.textContent = t('otherSilent'); take(); }, 8000); } }, t('otherTake'));
+  let slow, taking = false;
+  const take = async () => { clearTimeout(slow); if (taking) return; taking = true; await tabs.hold(true); answered = () => {}; await ready(); };
+  answered = what => {
+    if (what === 'leave') take();
+    else if (what === 'busy' && !taking) { clearTimeout(slow); go.disabled = false; line.textContent = t('otherBusy'); }
+  };
+  show(brand(), h('main', {}, h('p.lead', {}, t('otherTab')), h('section.card', {}, h('p', {}, t('otherFind', MARK)), h('p', {}, t('otherMove')), h('div.row', {}, go), line)));
+  if (fresh) tabs.say('look');
+}
+let begun = false;
+async function ready() {
+  if (!begun) { await initNative(cn); remember(conf.took, took => setConf({ took }).catch(() => {})); begun = true; }
+  Object.assign(conf, await readConf());               // the other tab may have changed it
+  setLang(conf.language); page = 'home'; name(); route();
+}
+if (!isSecureContext) show(brand(), h('main', {}, h('p.lead', {}, t('needHttps')))); else (async () => {
+  const held = await tabs.hold();
   Object.assign(conf, await readConf()); if (conf.usd) await rates.load(); setLang(conf.language);
   if (!HAS[conf.link]) conf.link = Object.keys(HAS).find(k => HAS[k]) ?? 'hid';
-  if (!held) { show(brand(), h('main', {}, h('p.lead', {}, t('otherTab')))); return; }
-  await initNative(cn);
-  remember(conf.took, took => setConf({ took }).catch(() => {}));
-  route();
-  await new Promise(() => {});
-});
+  if (held) return ready();
+  if (!isExtension) return elsewhere(true);
+  // No other tab: this one was loaded again and the lock is not free yet.
+  if (!await showOther()) { await tabs.hold(true); ready(); }
+})();

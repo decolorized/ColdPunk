@@ -56,6 +56,14 @@ int mw_aes256_gcm_decrypt(const uint8_t key[MW_AES256_KEY_BYTES],
                           const uint8_t tag[MW_GCM_TAG_BYTES],
                           uint8_t* pt);
 
+// 0.3.76: while `on`, everything here runs in software and the AES peripheral
+// is not touched (Bluetooth on: hal/ble_nimble.cpp). Nothing on the host.
+void mw_aes_gcm_hw_pause(int on);
+// 0.3.76: sealed data came back wrong. When the AES peripheral was used since
+// the last call it is given up until the next start and 1 is returned: worth
+// another try, now in software. 0: it had no part in it.
+int  mw_aes_gcm_hw_drop(void);
+
 // Raw AES-256 block encryption (FIPS-197).  Exposed for the test suite.
 void mw_aes256_encrypt_block(const uint8_t key[MW_AES256_KEY_BYTES],
                              const uint8_t in[MW_AES_BLOCK_BYTES],

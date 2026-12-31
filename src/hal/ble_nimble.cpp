@@ -42,6 +42,7 @@
 
 #include "log.h"
 #include "../transfer/link.h"
+#include "../crypto/aes_gcm.h"
 #include "../crypto/memzero.h"
 
 #define TAG          "ble"
@@ -504,7 +505,11 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
         return MW_ERR_MEMORY;
     }
 
+    // 0.3.76: no AES peripheral while the controller runs (aes_gcm.c): saving
+    // the paired PCs hung and the key image cache read back wrong.
+    mw_aes_gcm_hw_pause(1);
     if (nimble_port_init() != ESP_OK) {
+        mw_aes_gcm_hw_pause(0);
         free_all();
         MW_LOGE(TAG, "nimble_port_init failed");
         return MW_ERR_IO;
@@ -533,6 +538,7 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
     if (rc != 0) {
         MW_LOGE(TAG, "GATT setup failed (%d)", rc);
         nimble_port_deinit();
+        mw_aes_gcm_hw_pause(0);
         free_all();
         return MW_ERR_IO;
     }
@@ -581,8 +587,10 @@ void mw_ble_stop(void) {
     }
     if (g_b.connected) ble_gap_terminate(g_b.conn, BLE_ERR_REM_USER_CONN_TERM);
     if (g_b.adv_on || ble_gap_adv_active()) ble_gap_adv_stop();
-    if (nimble_port_stop() == 0) nimble_port_deinit();   // controller off, memory back
-    else MW_LOGE(TAG, "host did not stop");
+    if (nimble_port_stop() == 0) {
+        nimble_port_deinit();                            // controller off, memory back
+        mw_aes_gcm_hw_pause(0);
+    } else MW_LOGE(TAG, "host did not stop");
     mw_link_set_ble(false, false);
     xSemaphoreTake(g_b.mu, portMAX_DELAY);
     free_all();                                          // wipes keys and buffers

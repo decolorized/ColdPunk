@@ -79,10 +79,29 @@ MW_TEST(test_height_of_output)
 
 MW_TEST(test_height_export)
 {
-    CHECK_EQ_INT(mw_height_export(0), 0);
-    CHECK_EQ_INT(mw_height_export(1), 1);
-    CHECK_EQ_INT(mw_height_export(1000), 1);
-    CHECK_EQ_INT(mw_height_export(3839527u), 3838527u);
+    CHECK_EQ_INT(mw_height_export(0, NULL), 0);
+    CHECK_EQ_INT(mw_height_export(1, NULL), 1);
+    CHECK_EQ_INT(mw_height_export(1000, NULL), 1);
+    CHECK_EQ_INT(mw_height_export(3839527u, NULL), 3838527u);
+    // 0.3.75: the shift of a wallet: back only, never round, always the same.
+    uint8_t k1[32], k2[32];
+    memset(k1, 1, 32);
+    memset(k2, 2, 32);
+    CHECK_EQ_INT(mw_height_export(0, k1), 0);
+    CHECK_EQ_INT(mw_height_export(1000, k1), 1);
+    int same = 0;
+    uint32_t lo = UINT32_MAX, hi = 0;
+    for (uint32_t b = 3000; b < 3800000u; b += 1000u) {
+        const uint32_t x = mw_height_export(b, k1), d = b - x;
+        CHECK(d > MW_HEIGHT_LAG && d <= MW_HEIGHT_LAG + MW_HEIGHT_SHIFT);
+        CHECK(x % 10u != 0);
+        CHECK_EQ_INT(mw_height_export(b, k1), x);
+        same += mw_height_export(b, k2) == x;
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+    }
+    CHECK(same < 30);
+    CHECK(lo < MW_HEIGHT_LAG + 20u && hi > MW_HEIGHT_LAG + MW_HEIGHT_SHIFT - 20u);
 }
 
 static void fresh(void)
@@ -172,6 +191,46 @@ MW_TEST(test_birth_kept_per_variant)
     mw_ki_cache_close();
 }
 
+// 0.3.75: a block set by hand before any key image is known.
+MW_TEST(test_birth_without_key_images)
+{
+    fresh();
+    uint8_t seed[32];
+    uint32_t id = 0;
+    mw_account_keys_t k, kp;
+    memset(seed, 3, sizeof seed);
+    CHECK_EQ_INT(mw_wallet_create("w", MW_SEED_MONERO_LEGACY, seed, 32, 3000000, &id), MW_OK);
+    CHECK_EQ_INT(mw_seed_to_keys(MW_SEED_MONERO_LEGACY, seed, 32, "", &k), MW_OK);
+    memset(seed, 4, sizeof seed);
+    CHECK_EQ_INT(mw_seed_to_keys(MW_SEED_MONERO_LEGACY, seed, 32, "", &kp), MW_OK);
+    const uint16_t a = MW_KI_BIRTH_TYPED | 3600u, b = MW_KI_BIRTH_TYPED;     // b: "not known"
+    CHECK_EQ_INT(mw_ki_cache_open(id, 1, &kp), MW_OK);
+    mw_ki_cache_set_birth(a);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_birth(), 0);                                    // not its block
+    mw_ki_cache_set_birth(b);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_cache_open(id, 1, &kp), MW_OK);
+    CHECK(!mw_ki_cache_rolled_back());
+    CHECK_EQ_INT(mw_ki_cache_birth(), a);
+    CHECK_EQ_INT(mw_ki_cache_count(), 0);
+    mw_ki_entry_t e = entry(1, 90000000u, MW_KI_F_EXPORTED);
+    CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_birth(), b);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_cache_open(id, 1, &kp), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_birth(), a);
+    CHECK_EQ_INT(mw_ki_cache_count(), 1);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_wallet_get(id)->restore_height, 3000000);
+}
+
 MW_TEST(test_directory_heights)
 {
     fresh();
@@ -249,6 +308,7 @@ int main(void)
     RUN_TEST(test_height_of_output);
     RUN_TEST(test_height_export);
     RUN_TEST(test_birth_kept_per_variant);
+    RUN_TEST(test_birth_without_key_images);
     RUN_TEST(test_directory_heights);
     RUN_TEST(test_chain_message);
     RUN_TEST(test_viewonly_qr);

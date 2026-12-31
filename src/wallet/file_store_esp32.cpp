@@ -1033,7 +1033,7 @@ extern "C" mw_err_t mw_fstore_size(const char* name, size_t* len) {
     if (g_bk == BK_NONE && mw_fstore_init() != MW_OK) return fs_io(__LINE__);
     if (g_bk == BK_LFS) {
         const int i = idx_find(name);
-        if (i < 0) return fs_io(__LINE__);
+        if (i < 0) return MW_ERR_IO;              // no such file: not a fault, not noted
         *len = g_idx[i].size;
         return MW_OK;
     }

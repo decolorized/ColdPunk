@@ -33,9 +33,18 @@
 #  ifndef MW_AES_HW_MIN_BLOCK
 #    define MW_AES_HW_MIN_BLOCK (16u * 1024u)
 #  endif
+// 0.3.76: nor while Bluetooth is on (mw_aes_gcm_hw_pause()), nor after a
+// fault of the peripheral (until the next start). Seen on a board with
+// Bluetooth on: an update that failed with 8 KB blocks free (2026-12-13), the
+// key image container read back as garbage with 17 KB free (ki 1009), and a
+// save of the paired PCs that never came back (2026-12-31). The driver waits
+// for a short operation in a loop without a limit, and the GCM tag covers
+// the ciphertext only, so neither shows up as an error. Why the peripheral
+// does this is not known; without it there is nothing to go wrong.
+static volatile int s_hw_paused, s_hw_fault, s_hw_used;
 static int hw_room(void)
 {
-    return heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) >=
+    return !s_hw_paused && !s_hw_fault && heap_caps_get_largest_free_block(MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL) >=
            MW_AES_HW_MIN_BLOCK;
 }
 #endif
@@ -205,58 +214,237 @@ void mw_aes256_encrypt_block(const uint8_t key[32], const uint8_t in[16], uint8_
 }
 
 // ---------------------------------------------------------------------------
-// GHASH - multiplication in GF(2^128), bitwise and branch-free
+// 0.3.76: bitsliced AES-256, two blocks at a time
 // ---------------------------------------------------------------------------
+// The byte-wise code above takes about 0.2 s per 4 KiB on the ESP32-S3; the
+// key image container (64 KiB and up, read and written) is encrypted in
+// software while Bluetooth is on. Bit slicing keeps it free of tables and of
+// data-dependent branches: only AND, XOR and shifts. The S-box is the
+// Boyar-Peralta circuit; the layout is that of "aes_ct" in BearSSL (MIT).
+typedef struct {
+    uint32_t sk[8 * (AES256_NR + 1)];
+} aesbs_t;
 
-// z = x * y in GF(2^128) with the GCM bit ordering (R = 0xe1 || 0^120).
-static void gf128_mul(uint8_t z[16], const uint8_t x[16], const uint8_t y[16])
+static void bs_ortho(uint32_t* q)
 {
-    uint8_t v[16], acc[16];
-    memcpy(v, y, 16);
-    memset(acc, 0, 16);
-
-    for (int i = 0; i < 128; i++) {
-        uint8_t bit  = (uint8_t)((x[i >> 3] >> (7 - (i & 7))) & 1u);
-        uint8_t bmsk = (uint8_t)(0u - (unsigned)bit);
-        for (int j = 0; j < 16; j++) acc[j] ^= (uint8_t)(bmsk & v[j]);
-
-        uint8_t lsb  = (uint8_t)(v[15] & 1u);
-        uint8_t lmsk = (uint8_t)(0u - (unsigned)lsb);
-        for (int j = 15; j > 0; j--)
-            v[j] = (uint8_t)((v[j] >> 1) | (uint8_t)(v[j - 1] << 7));
-        v[0] = (uint8_t)(v[0] >> 1);
-        v[0] ^= (uint8_t)(lmsk & 0xe1u);
+#define BS_SWAP(cl, ch, s, x, y) do { \
+        const uint32_t a_ = (x), b_ = (y); \
+        (x) = (a_ & (uint32_t)(cl)) | ((b_ & (uint32_t)(cl)) << (s)); \
+        (y) = ((a_ & (uint32_t)(ch)) >> (s)) | (b_ & (uint32_t)(ch)); \
+    } while (0)
+    for (int i = 0; i < 8; i += 2) BS_SWAP(0x55555555, 0xAAAAAAAA, 1, q[i], q[i + 1]);
+    for (int i = 0; i < 8; i += 4) {
+        BS_SWAP(0x33333333, 0xCCCCCCCC, 2, q[i], q[i + 2]);
+        BS_SWAP(0x33333333, 0xCCCCCCCC, 2, q[i + 1], q[i + 3]);
     }
-    memcpy(z, acc, 16);
-    mw_memzero(v, sizeof v);
-    mw_memzero(acc, sizeof acc);
+    for (int i = 0; i < 4; i++) BS_SWAP(0x0F0F0F0F, 0xF0F0F0F0, 4, q[i], q[i + 4]);
+#undef BS_SWAP
+}
+
+static void bs_sbox(uint32_t* q)
+{
+    const uint32_t x0 = q[7], x1 = q[6], x2 = q[5], x3 = q[4];
+    const uint32_t x4 = q[3], x5 = q[2], x6 = q[1], x7 = q[0];
+    // Top linear transformation.
+    const uint32_t y14 = x3 ^ x5, y13 = x0 ^ x6, y9 = x0 ^ x3, y8 = x0 ^ x5;
+    const uint32_t t0 = x1 ^ x2, y1 = t0 ^ x7, y4 = y1 ^ x3, y12 = y13 ^ y14;
+    const uint32_t y2 = y1 ^ x0, y5 = y1 ^ x6, y3 = y5 ^ y8, t1 = x4 ^ y12;
+    const uint32_t y15 = t1 ^ x5, y20 = t1 ^ x1, y6 = y15 ^ x7, y10 = y15 ^ t0;
+    const uint32_t y11 = y20 ^ y9, y7 = x7 ^ y11, y17 = y10 ^ y11, y19 = y10 ^ y8;
+    const uint32_t y16 = t0 ^ y11, y21 = y13 ^ y16, y18 = x0 ^ y16;
+    // Non-linear section.
+    const uint32_t t2 = y12 & y15, t3 = y3 & y6, t4 = t3 ^ t2, t5 = y4 & x7;
+    const uint32_t t6 = t5 ^ t2, t7 = y13 & y16, t8 = y5 & y1, t9 = t8 ^ t7;
+    const uint32_t t10 = y2 & y7, t11 = t10 ^ t7, t12 = y9 & y11, t13 = y14 & y17;
+    const uint32_t t14 = t13 ^ t12, t15 = y8 & y10, t16 = t15 ^ t12, t17 = t4 ^ t14;
+    const uint32_t t18 = t6 ^ t16, t19 = t9 ^ t14, t20 = t11 ^ t16, t21 = t17 ^ y20;
+    const uint32_t t22 = t18 ^ y19, t23 = t19 ^ y21, t24 = t20 ^ y18;
+    const uint32_t t25 = t21 ^ t22, t26 = t21 & t23, t27 = t24 ^ t26, t28 = t25 & t27;
+    const uint32_t t29 = t28 ^ t22, t30 = t23 ^ t24, t31 = t22 ^ t26, t32 = t31 & t30;
+    const uint32_t t33 = t32 ^ t24, t34 = t23 ^ t33, t35 = t27 ^ t33, t36 = t24 & t35;
+    const uint32_t t37 = t36 ^ t34, t38 = t27 ^ t36, t39 = t29 & t38, t40 = t25 ^ t39;
+    const uint32_t t41 = t40 ^ t37, t42 = t29 ^ t33, t43 = t29 ^ t40, t44 = t33 ^ t37;
+    const uint32_t t45 = t42 ^ t41;
+    const uint32_t z0 = t44 & y15, z1 = t37 & y6, z2 = t33 & x7, z3 = t43 & y16;
+    const uint32_t z4 = t40 & y1, z5 = t29 & y7, z6 = t42 & y11, z7 = t45 & y17;
+    const uint32_t z8 = t41 & y10, z9 = t44 & y12, z10 = t37 & y3, z11 = t33 & y4;
+    const uint32_t z12 = t43 & y13, z13 = t40 & y5, z14 = t29 & y2, z15 = t42 & y9;
+    const uint32_t z16 = t45 & y14, z17 = t41 & y8;
+    // Bottom linear transformation.
+    const uint32_t t46 = z15 ^ z16, t47 = z10 ^ z11, t48 = z5 ^ z13, t49 = z9 ^ z10;
+    const uint32_t t50 = z2 ^ z12, t51 = z2 ^ z5, t52 = z7 ^ z8, t53 = z0 ^ z3;
+    const uint32_t t54 = z6 ^ z7, t55 = z16 ^ z17, t56 = z12 ^ t48, t57 = t50 ^ t53;
+    const uint32_t t58 = z4 ^ t46, t59 = z3 ^ t54, t60 = t46 ^ t57, t61 = z14 ^ t57;
+    const uint32_t t62 = t52 ^ t58, t63 = t49 ^ t58, t64 = z4 ^ t59;
+    const uint32_t t65 = t61 ^ t62, t66 = z1 ^ t63;
+    const uint32_t s0 = t59 ^ t63, s6 = t56 ^ ~t62, s7 = t48 ^ ~t60;
+    const uint32_t t67 = t64 ^ t65, s3 = t53 ^ t66, s4 = t51 ^ t66, s5 = t47 ^ t65;
+    const uint32_t s1 = t64 ^ ~s3, s2 = t55 ^ ~t67;
+    q[7] = s0; q[6] = s1; q[5] = s2; q[4] = s3;
+    q[3] = s4; q[2] = s5; q[1] = s6; q[0] = s7;
+}
+
+static void bs_shift_rows(uint32_t* q)
+{
+    for (int i = 0; i < 8; i++) {
+        const uint32_t x = q[i];
+        q[i] = (x & 0x000000FFu) | ((x & 0x0000FC00u) >> 2) | ((x & 0x00000300u) << 6) |
+               ((x & 0x00F00000u) >> 4) | ((x & 0x000F0000u) << 4) |
+               ((x & 0xC0000000u) >> 6) | ((x & 0x3F000000u) << 2);
+    }
+}
+
+static uint32_t bs_rotr(uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
+
+static void bs_mix_columns(uint32_t* q)
+{
+    uint32_t r[8], x[8];                       // x: q ^ (q rotated by one row)
+    for (int i = 0; i < 8; i++) { r[i] = bs_rotr(q[i], 8); x[i] = q[i] ^ r[i]; }
+    for (int i = 0; i < 8; i++) {
+        uint32_t v = r[i] ^ bs_rotr(x[i], 16);
+        if (i) v ^= x[i - 1];
+        if (i == 0 || i == 1 || i == 3 || i == 4) v ^= x[7];
+        q[i] = v;
+    }
+}
+
+static uint32_t get_le32(const uint8_t* p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+static void put_le32(uint8_t* p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static void aesbs_set(aesbs_t* bs, const uint8_t key[32])
+{
+    aes256_ks_t ks;
+    aes256_key_expand(&ks, key);
+    for (int r = 0; r <= AES256_NR; r++) {
+        uint32_t* q = bs->sk + 8 * r;
+        for (int c = 0; c < 4; c++) q[2 * c] = q[2 * c + 1] = get_le32(ks.rk[4 * r + c]);
+        bs_ortho(q);
+    }
+    mw_memzero(&ks, sizeof ks);
+}
+
+// Encrypts the 32 bytes of b (two blocks) in place.
+static void aesbs_enc2(const aesbs_t* bs, uint8_t b[32])
+{
+    uint32_t q[8];
+    const uint32_t* sk = bs->sk;
+    for (int c = 0; c < 4; c++) {
+        q[2 * c]     = get_le32(b + 4 * c);
+        q[2 * c + 1] = get_le32(b + 16 + 4 * c);
+    }
+    bs_ortho(q);
+    for (int i = 0; i < 8; i++) q[i] ^= sk[i];
+    for (int r = 1; r <= AES256_NR; r++) {
+        bs_sbox(q);
+        bs_shift_rows(q);
+        if (r != AES256_NR) bs_mix_columns(q);
+        for (int i = 0; i < 8; i++) q[i] ^= sk[8 * r + i];
+    }
+    bs_ortho(q);
+    for (int c = 0; c < 4; c++) {
+        put_le32(b + 4 * c, q[2 * c]);
+        put_le32(b + 16 + 4 * c, q[2 * c + 1]);
+    }
+    mw_memzero(q, sizeof q);
+}
+
+static void aesbs_enc1(const aesbs_t* bs, const uint8_t in[16], uint8_t out[16])
+{
+    uint8_t b[32];
+    memcpy(b, in, 16);
+    memset(b + 16, 0, 16);
+    aesbs_enc2(bs, b);
+    memcpy(out, b, 16);
+    mw_memzero(b, sizeof b);
+}
+
+// ---------------------------------------------------------------------------
+// GHASH - multiplication in GF(2^128) with integer multiplications whose
+// operands have three empty bits between the used ones, so no carry reaches
+// a used bit (0.3.76; as "ghash_ctmul" in BearSSL). No tables, no branches;
+// MULL/MULUH of the Xtensa core take the same time for every operand.
+// ---------------------------------------------------------------------------
+static uint64_t clmul32(uint32_t x, uint32_t y)
+{
+    const uint32_t x0 = x & 0x11111111u, x1 = x & 0x22222222u;
+    const uint32_t x2 = x & 0x44444444u, x3 = x & 0x88888888u;
+    const uint32_t y0 = y & 0x11111111u, y1 = y & 0x22222222u;
+    const uint32_t y2 = y & 0x44444444u, y3 = y & 0x88888888u;
+#define M_(a, b) ((uint64_t)(a) * (b))
+    const uint64_t z0 = M_(x0, y0) ^ M_(x1, y3) ^ M_(x2, y2) ^ M_(x3, y1);
+    const uint64_t z1 = M_(x0, y1) ^ M_(x1, y0) ^ M_(x2, y3) ^ M_(x3, y2);
+    const uint64_t z2 = M_(x0, y2) ^ M_(x1, y1) ^ M_(x2, y0) ^ M_(x3, y3);
+    const uint64_t z3 = M_(x0, y3) ^ M_(x1, y2) ^ M_(x2, y1) ^ M_(x3, y0);
+#undef M_
+    return (z0 & 0x1111111111111111ULL) | (z1 & 0x2222222222222222ULL) |
+           (z2 & 0x4444444444444444ULL) | (z3 & 0x8888888888888888ULL);
+}
+
+// r[4] = a[2] * b[2], least significant word first (Karatsuba).
+static void clmul64(uint32_t r[4], const uint32_t a[2], const uint32_t b[2])
+{
+    const uint64_t lo = clmul32(a[0], b[0]), hi = clmul32(a[1], b[1]);
+    const uint64_t mid = clmul32(a[0] ^ a[1], b[0] ^ b[1]) ^ lo ^ hi;
+    r[0] = (uint32_t)lo;
+    r[1] = (uint32_t)(lo >> 32) ^ (uint32_t)mid;
+    r[2] = (uint32_t)hi ^ (uint32_t)(mid >> 32);
+    r[3] = (uint32_t)(hi >> 32);
 }
 
 typedef struct {
-    uint8_t h[16];     // hash subkey
-    uint8_t y[16];     // running state
+    uint32_t h[4];     // hash subkey, least significant word first
+    uint32_t y[4];     // running state, the same way
 } ghash_ctx;
+
+static uint32_t get_be32(const uint8_t* p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
 
 static void ghash_init(ghash_ctx* g, const uint8_t h[16])
 {
-    memcpy(g->h, h, 16);
-    memset(g->y, 0, 16);
+    for (int i = 0; i < 4; i++) g->h[3 - i] = get_be32(h + 4 * i);
+    memset(g->y, 0, sizeof g->y);
+}
+
+static void ghash_block(ghash_ctx* g, const uint8_t b[16])
+{
+    uint32_t lo[4], hi[4], mid[4], as[2], bs[2], z[8];
+    for (int i = 0; i < 4; i++) g->y[3 - i] ^= get_be32(b + 4 * i);
+    clmul64(lo, g->y, g->h);
+    clmul64(hi, g->y + 2, g->h + 2);
+    for (int i = 0; i < 2; i++) { as[i] = g->y[i] ^ g->y[i + 2]; bs[i] = g->h[i] ^ g->h[i + 2]; }
+    clmul64(mid, as, bs);
+    for (int i = 0; i < 4; i++) { z[i] = lo[i]; z[i + 4] = hi[i]; mid[i] ^= lo[i] ^ hi[i]; }
+    for (int i = 0; i < 4; i++) z[i + 2] ^= mid[i];
+    // GCM numbers the bits backwards: one shift left, then the reduction.
+    for (int i = 7; i > 0; i--) z[i] = (z[i] << 1) | (z[i - 1] >> 31);
+    z[0] <<= 1;
+    for (int i = 0; i < 4; i++) {
+        const uint32_t w = z[i];
+        z[i + 4] ^= w ^ (w >> 1) ^ (w >> 2) ^ (w >> 7);
+        z[i + 3] ^= (w << 31) ^ (w << 30) ^ (w << 25);
+    }
+    memcpy(g->y, z + 4, sizeof g->y);
 }
 
 // Absorbs `len` bytes, zero-padding the final partial block.
 static void ghash_update(ghash_ctx* g, const uint8_t* data, size_t len)
 {
-    uint8_t blk[16];
-    while (len > 0) {
-        size_t n = (len < 16) ? len : 16;
+    for (; len >= 16; data += 16, len -= 16) ghash_block(g, data);
+    if (len) {
+        uint8_t blk[16];
         memset(blk, 0, 16);
-        memcpy(blk, data, n);
-        for (int i = 0; i < 16; i++) g->y[i] ^= blk[i];
-        gf128_mul(g->y, g->y, g->h);
-        data += n;
-        len  -= n;
+        memcpy(blk, data, len);
+        ghash_block(g, blk);
+        mw_memzero(blk, sizeof blk);
     }
-    mw_memzero(blk, sizeof blk);
 }
 
 static void put_be64(uint8_t out[8], uint64_t v)
@@ -269,8 +457,16 @@ static void ghash_lengths(ghash_ctx* g, uint64_t aad_len, uint64_t txt_len)
     uint8_t blk[16];
     put_be64(blk,     aad_len * 8u);
     put_be64(blk + 8, txt_len * 8u);
-    for (int i = 0; i < 16; i++) g->y[i] ^= blk[i];
-    gf128_mul(g->y, g->y, g->h);
+    ghash_block(g, blk);
+}
+
+static void ghash_out(const ghash_ctx* g, uint8_t out[16])
+{
+    for (int i = 0; i < 4; i++) {
+        const uint32_t v = g->y[3 - i];
+        out[4 * i] = (uint8_t)(v >> 24); out[4 * i + 1] = (uint8_t)(v >> 16);
+        out[4 * i + 2] = (uint8_t)(v >> 8); out[4 * i + 3] = (uint8_t)v;
+    }
 }
 
 static void inc32(uint8_t ctr[16])
@@ -285,25 +481,9 @@ static void inc32(uint8_t ctr[16])
 // GCM core
 // ---------------------------------------------------------------------------
 
-// Shared by encrypt and decrypt.  GHASH always consumes the CIPHERTEXT, so the
-// absorb happens before the XOR when decrypting and after it when encrypting -
-// that way `in` and `out` may safely alias each other.
-static int gcm_core(const uint8_t key[32],
-                    const uint8_t* iv, size_t iv_len,
-                    const uint8_t* aad, size_t aad_len,
-                    const uint8_t* in, size_t len, uint8_t* out,
-                    int decrypting,
-                    uint8_t tag[16])
+// J0, the counter block of the tag.
+static void gcm_j0(const uint8_t h[16], const uint8_t* iv, size_t iv_len, uint8_t j0[16])
 {
-    aes256_ks_t ks;
-    ghash_ctx   gh;
-    uint8_t     h[16], j0[16], ctr[16], ks_blk[16], zero[16];
-    size_t      off;
-
-    memset(zero, 0, sizeof zero);
-    aes256_key_expand(&ks, key);
-    aes256_encrypt_ks(&ks, zero, h);          // H = E_K(0^128)
-
     if (iv_len == 12) {
         memcpy(j0, iv, 12);
         j0[12] = 0; j0[13] = 0; j0[14] = 0; j0[15] = 1;
@@ -312,38 +492,92 @@ static int gcm_core(const uint8_t key[32],
         ghash_init(&gj, h);
         ghash_update(&gj, iv, iv_len);
         ghash_lengths(&gj, 0, iv_len);
-        memcpy(j0, gj.y, 16);
+        ghash_out(&gj, j0);
         mw_memzero(&gj, sizeof gj);
     }
+}
+
+// GCTR and GHASH over the payload. GHASH always consumes the CIPHERTEXT, so
+// the absorb happens before the XOR when decrypting and after it when
+// encrypting - that way `in` and `out` may safely alias each other.
+static void gcm_payload(const aesbs_t* bs, ghash_ctx* gh, uint8_t ctr[16],
+                        const uint8_t* in, size_t len, uint8_t* out, int decrypting)
+{
+    uint8_t kb[32];
+    while (len) {
+        const size_t n = len < 32 ? len : 32;
+        inc32(ctr);
+        memcpy(kb, ctr, 16);
+        if (n > 16) inc32(ctr);                // one block: the second half goes unused
+        memcpy(kb + 16, ctr, 16);
+        aesbs_enc2(bs, kb);
+        if (decrypting) ghash_update(gh, in, n);
+        for (size_t i = 0; i < n; i++) out[i] = (uint8_t)(in[i] ^ kb[i]);
+        if (!decrypting) ghash_update(gh, out, n);
+        in += n;
+        out += n;
+        len -= n;
+    }
+    mw_memzero(kb, sizeof kb);
+}
+
+// Shared by encrypt and decrypt.
+static int gcm_core(const uint8_t key[32],
+                    const uint8_t* iv, size_t iv_len,
+                    const uint8_t* aad, size_t aad_len,
+                    const uint8_t* in, size_t len, uint8_t* out,
+                    int decrypting,
+                    uint8_t tag[16])
+{
+    aesbs_t   bs;
+    ghash_ctx gh;
+    uint8_t   h[16], j0[16], ctr[16], ks_blk[16];
+
+    aesbs_set(&bs, key);
+    memset(h, 0, sizeof h);
+    aesbs_enc1(&bs, h, h);                    // H = E_K(0^128)
+    gcm_j0(h, iv, iv_len, j0);
 
     // S = GHASH_H(A || pad || C || pad || [len(A)]64 || [len(C)]64)
     ghash_init(&gh, h);
     ghash_update(&gh, aad, aad_len);
-
-    // GCTR over the payload, starting at inc32(J0).
     memcpy(ctr, j0, 16);
-    for (off = 0; off < len; off += 16) {
-        size_t n = (len - off < 16) ? (len - off) : 16;
-        if (decrypting) ghash_update(&gh, in + off, n);
-        inc32(ctr);
-        aes256_encrypt_ks(&ks, ctr, ks_blk);
-        for (size_t i = 0; i < n; i++) out[off + i] = (uint8_t)(in[off + i] ^ ks_blk[i]);
-        if (!decrypting) ghash_update(&gh, out + off, n);
-    }
-
+    gcm_payload(&bs, &gh, ctr, in, len, out, decrypting);
     ghash_lengths(&gh, (uint64_t)aad_len, (uint64_t)len);
 
     // T = MSB_128(GCTR_K(J0, S))
-    aes256_encrypt_ks(&ks, j0, ks_blk);
-    for (int i = 0; i < 16; i++) tag[i] = (uint8_t)(gh.y[i] ^ ks_blk[i]);
+    aesbs_enc1(&bs, j0, ks_blk);
+    ghash_out(&gh, tag);
+    for (int i = 0; i < 16; i++) tag[i] ^= ks_blk[i];
 
-    mw_memzero(&ks, sizeof ks);
+    mw_memzero(&bs, sizeof bs);
     mw_memzero(&gh, sizeof gh);
     mw_memzero(h, sizeof h);
     mw_memzero(j0, sizeof j0);
     mw_memzero(ctr, sizeof ctr);
     mw_memzero(ks_blk, sizeof ks_blk);
     return MW_AES_GCM_OK;
+}
+
+void mw_aes_gcm_hw_pause(int on)
+{
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+    s_hw_paused = on ? 1 : 0;
+#else
+    (void)on;
+#endif
+}
+
+int mw_aes_gcm_hw_drop(void)
+{
+#if defined(MW_AES_GCM_USE_MBEDTLS)
+    const int was = s_hw_used;
+    s_hw_used = 0;
+    if (was) s_hw_fault = 1;
+    return was;
+#else
+    return 0;
+#endif
 }
 
 static int gcm_args_ok(const uint8_t* key, const uint8_t* iv, size_t iv_len,
@@ -389,12 +623,14 @@ static int hw_encrypt(const uint8_t key[32], const uint8_t* iv, size_t iv_len,
 {
     mbedtls_gcm_context c;
     int rc;
+    s_hw_used = 1;
     mbedtls_gcm_init(&c);
     rc = mbedtls_gcm_setkey(&c, MBEDTLS_CIPHER_ID_AES, key, 256);
     if (rc == 0)
         rc = mbedtls_gcm_crypt_and_tag(&c, MBEDTLS_GCM_ENCRYPT, pt_len, iv, iv_len,
                                        aad, aad_len, pt, ct, MW_GCM_TAG_BYTES, tag);
     mbedtls_gcm_free(&c);
+    if (rc != 0) s_hw_fault = 1;
     if (rc != 0)                                  // the peripheral failed: same result in software
         return portable_encrypt(key, iv, iv_len, aad, aad_len, pt, pt_len, ct, tag);
     return MW_AES_GCM_OK;
@@ -418,6 +654,7 @@ static int hw_decrypt(const uint8_t key[32], const uint8_t* iv, size_t iv_len,
         return MW_AES_GCM_BAD_TAG;
     }
     if (rc != 0) {                                // the peripheral failed, not the tag
+        s_hw_fault = 1;
         if (ct_len) mw_memzero(pt, ct_len);
         return portable_decrypt(key, iv, iv_len, aad, aad_len, ct, ct_len, tag, pt);
     }
@@ -497,7 +734,7 @@ struct mw_gcm_stream {
     int         tail;        // an update of a length that is not a multiple of 16 came
     int         done;
     uint64_t    len;
-    aes256_ks_t ks;
+    aesbs_t     bs;
     ghash_ctx   gh;
     uint8_t     j0[16];
     uint8_t     ctr[16];
@@ -519,6 +756,7 @@ static int hw_stream_start(mw_gcm_stream_t* s, const uint8_t key[32],
                            const uint8_t* iv, size_t iv_len)
 {
     const int mode = s->decrypting ? MBEDTLS_GCM_DECRYPT : MBEDTLS_GCM_ENCRYPT;
+    s_hw_used = 1;
     mbedtls_gcm_init(&s->mc);
     int rc = mbedtls_gcm_setkey(&s->mc, MBEDTLS_CIPHER_ID_AES, key, 256);
 #if MBEDTLS_VERSION_NUMBER >= 0x03000000
@@ -607,21 +845,11 @@ static mw_gcm_stream_t* stream_new(const uint8_t key[32], const uint8_t* iv, siz
 #else
     (void)allow_hw;
 #endif
-    uint8_t h[16], zero[16];
-    memset(zero, 0, sizeof zero);
-    aes256_key_expand(&s->ks, key);
-    aes256_encrypt_ks(&s->ks, zero, h);
-    if (iv_len == 12) {
-        memcpy(s->j0, iv, 12);
-        s->j0[12] = 0; s->j0[13] = 0; s->j0[14] = 0; s->j0[15] = 1;
-    } else {
-        ghash_ctx gj;
-        ghash_init(&gj, h);
-        ghash_update(&gj, iv, iv_len);
-        ghash_lengths(&gj, 0, iv_len);
-        memcpy(s->j0, gj.y, 16);
-        mw_memzero(&gj, sizeof gj);
-    }
+    uint8_t h[16];
+    memset(h, 0, sizeof h);
+    aesbs_set(&s->bs, key);
+    aesbs_enc1(&s->bs, h, h);
+    gcm_j0(h, iv, iv_len, s->j0);
     ghash_init(&s->gh, h);
     memcpy(s->ctr, s->j0, 16);
     mw_memzero(h, sizeof h);
@@ -648,20 +876,15 @@ int mw_gcm_stream_update(mw_gcm_stream_t* s, const uint8_t* in, size_t len, uint
     s->len += len;
 #if defined(MW_AES_GCM_USE_MBEDTLS)
     if (s->hw) {
-        if (!hw_stream_update(s, in, len, out)) { s->done = 1; return MW_AES_GCM_BAD_ARG; }
+        if (!hw_stream_update(s, in, len, out)) {
+            s_hw_fault = 1;
+            s->done = 1;
+            return MW_AES_GCM_BAD_ARG;
+        }
         return MW_AES_GCM_OK;
     }
 #endif
-    uint8_t ks_blk[16];
-    for (size_t off = 0; off < len; off += 16) {
-        const size_t n = (len - off < 16) ? (len - off) : 16;
-        if (s->decrypting) ghash_update(&s->gh, in + off, n);
-        inc32(s->ctr);
-        aes256_encrypt_ks(&s->ks, s->ctr, ks_blk);
-        for (size_t i = 0; i < n; i++) out[off + i] = (uint8_t)(in[off + i] ^ ks_blk[i]);
-        if (!s->decrypting) ghash_update(&s->gh, out + off, n);
-    }
-    mw_memzero(ks_blk, sizeof ks_blk);
+    gcm_payload(&s->bs, &s->gh, s->ctr, in, len, out, s->decrypting);
     return MW_AES_GCM_OK;
 }
 
@@ -674,8 +897,9 @@ static int stream_tag(mw_gcm_stream_t* s, uint8_t tag[16])
 #endif
     uint8_t ks_blk[16];
     ghash_lengths(&s->gh, 0, s->len);
-    aes256_encrypt_ks(&s->ks, s->j0, ks_blk);
-    for (int i = 0; i < 16; i++) tag[i] = (uint8_t)(s->gh.y[i] ^ ks_blk[i]);
+    aesbs_enc1(&s->bs, s->j0, ks_blk);
+    ghash_out(&s->gh, tag);
+    for (int i = 0; i < 16; i++) tag[i] ^= ks_blk[i];
     mw_memzero(ks_blk, sizeof ks_blk);
     return MW_AES_GCM_OK;
 }

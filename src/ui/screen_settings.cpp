@@ -2279,6 +2279,11 @@ static void ext_write(void) {
     mw_ui_message(T(STR_SUCCESS), msg);
 }
 
+void mw_settings_ext_write(void) {
+    if (mw_ext_embedded() || (mw_ext_can_store() && mw_ext_state() == MW_EXT_STORED)) ext_write();
+    else mw_settings_ext();
+}
+
 void mw_settings_ext(void) {
     enum { E_LOAD, E_WRITE, E_CHECK, E_REMOVE, E_INFO };
     int focus = 0;

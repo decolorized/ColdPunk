@@ -8,7 +8,8 @@
 //                  payload length(u32) || section count(u32) || 0(12)
 //     section   := wallet id(u32) || variant(1) || kind(1) || birth(u16) ||
 //                  account(32) || count(u32) || count * entry
-//     birth     := kind 0: the learned creation block / 1000 (0.3.74), 0 none
+//     birth     := kind 0: the creation block / 1000 (0.3.74) and the flags
+//                  MW_KI_BIRTH_* (0.3.75), 0 none; count may be 0 with it
 //     account   := keccak256("mw.ki.account" || spend_pub || view_pub)
 //     kind 0    key images; entry := out_pub(32) || image(32) || major(u32) ||
 //               minor(u32) || flags(1) || amount(u64) || bal(1) ||
@@ -48,6 +49,7 @@
 #include "secure_storage.h"
 #include "wallet_store.h"
 
+#include "../crypto/aes_gcm.h"
 #include "../crypto/hash.h"
 #include "../crypto/memzero.h"
 #include "../crypto/random.h"
@@ -780,6 +782,11 @@ static mw_err_t scan_once(const char* name, bool legacy, ks_map_t* m, ks_load_t*
 static mw_err_t ks_scan(const char* name, ks_map_t* m, ks_load_t* ld)
 {
     mw_err_t e = scan_once(name, false, m, ld);
+    if ((e == MW_ERR_DECRYPT || e == MW_ERR_FORMAT || e == MW_ERR_IO) && mw_aes_gcm_hw_drop()) {
+        // 0.3.76: once more without the AES peripheral.
+        if (ld) { discard_loaded(); ld->rolled = false; }
+        e = scan_once(name, false, m, ld);
+    }
     if (e == MW_ERR_DECRYPT) {
         if (ld) { discard_loaded(); ld->rolled = false; }
         const mw_err_t e2 = scan_once(name, true, m, ld);
@@ -942,7 +949,8 @@ static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t*
         const size_t l = sec_out_len(old->version, &old->sec[i], skip, strip);
         if (l) { payload += l; nsec++; }
     }
-    const bool own_ki = add && g.count, own_tx = add && g.ntx;
+    // 0.3.75: a creation block alone is a section too (no entries).
+    const bool own_ki = add && (g.count || g.birth), own_tx = add && g.ntx;
     if (own_ki) { payload += KS_SEC_HDR + (size_t)g.count * KI_ENTRY5; nsec++; }
     if (own_tx) { payload += KS_SEC_HDR + (size_t)g.ntx * TX_ENTRY; nsec++; }
     if (payload > 0xFFFFFFFFu - KS_HDR - KS_SEAL_HDR - MW_KI_STORE_STEP) return MW_ERR_TOO_MANY;
@@ -986,6 +994,10 @@ static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t*
         if (e == MW_OK && (r.size != old->size || memcmp(r.seal, old->seal, KS_SEAL_HDR) != 0))
             e = ki_io(__LINE__);                                                  // changed meanwhile
         if (e == MW_OK) e = rd_get(&r, hdr, KS_HDR);
+        // 0.3.76: it opened a moment ago, so another header means wrong
+        // decryption (its own line, to tell it from a wrong section below).
+        if (e == MW_OK && (memcmp(hdr, KS_MAGIC, 4) != 0 || hdr[4] != old->version))
+            e = ki_io(__LINE__);
     }
     if (e == MW_OK) e = wr_open(&w, name, commit);
     if (e == MW_OK) {
@@ -1204,7 +1216,7 @@ mw_err_t mw_ki_store_room(mw_ki_room_t* out)
         out->stored += g.count;
         out->stored_open = g.count;
     }
-    if (g.open && g.count) payload += KS_SEC_HDR + (size_t)g.count * KI_ENTRY5;
+    if (g.open && (g.count || g.birth)) payload += KS_SEC_HDR + (size_t)g.count * KI_ENTRY5;
     if (g.open && g.ntx) payload += KS_SEC_HDR + (size_t)g.ntx * TX_ENTRY;
     out->need = KS_SEAL_HDR + KS_HDR + payload;
     out->reserve = store_reserve(name);
@@ -1869,6 +1881,13 @@ mw_err_t mw_ki_cache_save(void)
     // overwritten (its entries are not in RAM).
     mw_err_t e = g.keep_file ? (g.ram_reason != MW_OK ? g.ram_reason : MW_ERR_IO)
                              : store_update(mine, true);
+    if (e == MW_ERR_IO && !g.keep_file && mw_aes_gcm_hw_drop()) {
+        // 0.3.76: the old container is untouched until a save went right, so
+        // the save is simply done again, without the AES peripheral.
+        MW_LOGE("kicache", "save failed at line %d: again with software AES", g_io_line);
+        g_io_line = 0;
+        e = store_update(mine, true);
+    }
     if (e == MW_OK) {
         g.dirty = false;
         g.rolled_back = false;

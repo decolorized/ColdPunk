@@ -268,9 +268,9 @@ click).
 
 | Menu | Rows |
 | :--- | :--- |
-| main | Кошельки · Настройки · Заблокировать |
+| main (0.3.75) | Кошельки · Настройки · Дополнение Chrome на SD (boards with a card slot whose build carries or can keep the extension: card check, question, write; `mw_settings_ext_write()`) · Заблокировать |
 | wallets | one row per wallet (`*` = has a passphrase variant) · Создать · Импортировать · Назад |
-| wallet (0.3.74) | Обмен по Bluetooth (first, builds with `ble`) · Адрес (code and text on one screen, button "Текст" for the text alone) · Баланс · Private view key (the same) · QR для Feather и web · … · Блок создания · Переименовать · Удалить · [Закрыть кошелёк] |
+| wallet (0.3.75) | Обмен по Bluetooth (first, builds with `ble`) · Адрес (code and text on one screen, button "Текст" for the text alone) · Баланс · groups: **Подключить кошелёк ПК** (QR для Feather и web, Private view key, View key на SD-карту) · **Синхронизация и подпись** (QR, файлы на SD-карте, звук) · **Passphrase** (открыть / закрыть, PIN, подсказка) · **Настройки кошелька** (переименовать, блок создания, сеть, проверить seed, свободное место, удалить) · [Закрыть кошелёк]. A group with one item left on this board is that item, an empty one is not shown. A group page also wakes for files and requests from the PC (`wallet_home()` in flows.cpp: `group_of[]`) |
 
 The wallet menu is run with `wake`: a file or request from the PC bumps
 `mw_ui_wake()`, the menu returns `MW_MENU_WAKE`, the shell handles the event

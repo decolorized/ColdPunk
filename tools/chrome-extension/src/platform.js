@@ -16,6 +16,17 @@ export const allowHost = u => isExtension ? chrome.permissions.request({ origins
 // The browser may otherwise clear a site's data when the disk is full.
 export const keepData = () => isExtension || navigator.storage?.persist?.().catch(() => {});
 
+// Goes to the tab that already has the wallet and closes this one. Only the
+// extension may do that: false if there is no other tab. A window of its own counts too.
+export async function showOther() {
+  const own = await chrome.tabs.getCurrent(), other = (await chrome.runtime.getContexts({ contextTypes: ['TAB'] })).find(c => c.tabId !== own?.id);
+  if (!other) return false;
+  await chrome.tabs.update(other.tabId, { active: true });
+  await chrome.windows.update(other.windowId, { focused: true });
+  own ? await chrome.tabs.remove(own.id) : window.close();
+  return true;
+}
+
 // During a long scan. The extension keeps the computer awake (the screen may
 // turn off) and is never unloaded to save memory. A page can only keep the
 // screen on, and only while it is the visible tab. Chrome does not freeze a

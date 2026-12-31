@@ -168,9 +168,15 @@ bool     mw_ki_cache_first_output(uint64_t* gidx, bool* pre_rct, bool* whole);
 // The creation block learned from it, in thousands of blocks, kept in this
 // container because it is per passphrase variant: the directory record of a
 // wallet must not tell that a passphrase wallet exists. 0 = none.
+// 0.3.75: a block set in the wallet menu is kept here too (TYPED), so each of
+// the two wallets of a record has its own; the record keeps the block of the
+// creation or the restore, where both start.
 #define MW_KI_BIRTH_UNIT 1000u
 #define MW_KI_BIRTH_KEEP 0xFFFFu  // the user refused the learned block: the record
                                   // stays in force and is not asked about again
+#define MW_KI_BIRTH_TYPED 0x8000u // the user set it; thousands 0: "not known"
+#define MW_KI_BIRTH_ASKED 0x4000u // with TYPED: a move was refused, not asked again
+#define MW_KI_BIRTH_MASK  0x3FFFu
 uint16_t mw_ki_cache_birth(void);
 void     mw_ki_cache_set_birth(uint16_t thousands);
 uint32_t mw_ki_cache_count(void);
