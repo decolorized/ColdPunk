@@ -149,7 +149,12 @@ void mw_theme_init(mw_lv_disp_t* disp);
 
 const mw_metrics_t* mw_metrics(void);
 const mw_palette_t* mw_palette(void);
+extern const lv_font_t mw_font_pixel;  // 0.3.86: addresses on 128x64 (font_pixel.c)
 const lv_font_t* mw_font_seed_word(void);   // font for seed words on the seed screens
+// 0.3.86: the largest font, not above font_body, with `text` in one line of
+// `width` px. The pixel font when none fits, and on
+// 128x64 already in place of the 8 px one.
+const lv_font_t* mw_font_fit(const char* text, lv_coord_t width);
 
 // Shared styles. They are owned by theme.cpp and live for the whole run.
 lv_style_t* mw_style_page(void);       // screen background

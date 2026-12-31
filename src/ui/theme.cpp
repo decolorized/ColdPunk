@@ -464,6 +464,20 @@ void mw_theme_danger_button(lv_obj_t* btn) {
     lv_obj_set_style_bg_color(btn, s_p.danger, LV_PART_MAIN);
     lv_obj_set_style_text_color(btn, lv_color_white(), LV_PART_MAIN);
 }
+const lv_font_t* mw_font_fit(const char* text, lv_coord_t width) {
+    for (int px = 28; px >= 8; px -= 2) {
+        const lv_font_t* c = mw_font_montserrat(px);
+        if (lv_font_get_line_height(c) > lv_font_get_line_height(s_m.font_body)) continue;
+        lv_coord_t w = 0;                              // plain ASCII (an address)
+        for (const char* p = text; *p; p++)
+            w = (lv_coord_t)(w + lv_font_get_glyph_width(c, (uint8_t)p[0], (uint8_t)p[1]));
+        if (w <= width) return c;
+        // Without grey the 8 px face loses its dots, and an address needs them.
+        if (s_m.tier == MW_TIER_TINY && px <= 10) return &mw_font_pixel;
+    }
+    return &mw_font_pixel;                             // the narrowest one
+}
+
 const lv_font_t* mw_font_seed_word(void) {
     const mw_metrics_t* m = mw_metrics();
     int want;

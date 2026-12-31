@@ -4570,7 +4570,7 @@ static void links_menu(void) {
         const int r = mw_ui_menu_run(&m);
         if (r < 0) return;
         focus = r;
-        if (r < 3) show_code_text(items[r], urls[r]);
+        if (r < 3) mw_screen_qr_link_run(items[r], urls[r]);
         else       mw_settings_ext_write();
     }
 }

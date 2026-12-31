@@ -404,6 +404,85 @@ bool mw_screen_qr_text_run(const char* title, const char* text) {
     return mw_ui_modal_call(qrstatic_build, &s_static) == 2;
 }
 
+// 0.3.86 (owner): the address of a site must fit the screen in one line.
+//   portrait:  [code] / address / [Close]
+//   landscape: [code] [Close] / address over the full width
+static void qrlink_build(void* arg) {
+    qrstatic_ctx_t* c = (qrstatic_ctx_t*)arg;
+    const mw_metrics_t* m = mw_metrics();
+    c->done = false;
+
+    mw_ui_page_create(&c->page, c->title, false);
+    mw_ui_page_set_escape(&c->page, qrstatic_escape, c);
+    lv_obj_t* body = c->page.body;
+    lv_obj_update_layout(c->page.scr);
+
+    char shown[96];
+    const char* p = strncmp(c->text, "https://", 8) == 0 ? c->text + 8 : c->text;
+    snprintf(shown, sizeof(shown), "%s", p);
+    const size_t n = strlen(shown);
+    if (n && shown[n - 1] == '/') shown[n - 1] = 0;
+
+    // The room for the code and, in landscape, the button beside it.
+    lv_obj_t* row = lv_obj_create(body);
+    lv_obj_remove_style_all(row);
+    lv_obj_set_width(row, lv_pct(100));
+    lv_obj_set_flex_grow(row, 1);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER,
+                          m->landscape ? LV_FLEX_ALIGN_CENTER : LV_FLEX_ALIGN_END);  // right above the address
+    lv_obj_set_style_pad_column(row, m->gap, LV_PART_MAIN);
+    MW_OBJ_CLEAR_FLAG(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    const lv_coord_t w = (lv_coord_t)lv_obj_get_content_width(body);
+    lv_obj_t* l = mw_ui_label(body, shown, mw_style_mono());
+    const lv_font_t* f = mw_font_fit(shown, w);
+    lv_obj_set_style_text_font(l, f, LV_PART_MAIN);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_SCROLL_CIRCULAR);   // moves only if no font fits
+    lv_obj_set_size(l, lv_pct(100), lv_font_get_line_height(f));
+
+#if LV_USE_QRCODE
+    lv_obj_t* slot = lv_obj_create(row);
+    lv_obj_remove_style_all(slot);
+    lv_obj_set_size(slot, 0, 0);
+    lv_obj_set_style_bg_color(slot, lv_color_white(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(slot, LV_OPA_COVER, LV_PART_MAIN);
+    MW_OBJ_CLEAR_FLAG(slot, LV_OBJ_FLAG_SCROLLABLE);
+#else
+    mw_ui_label(row, TX(XSTR_NO_QRCODE), mw_style_dim());
+#endif
+
+    lv_obj_t* b = mw_ui_button(m->landscape ? row : mw_ui_page_footer(&c->page),
+                               TX(XSTR_CLOSE), qrstatic_close_cb, NULL);
+    lv_obj_set_flex_grow(b, 1);
+    mw_ui_focus_add(&c->page, b);
+    lv_group_focus_obj(b);
+
+#if LV_USE_QRCODE
+    lv_obj_update_layout(c->page.scr);
+    lv_coord_t side = (lv_coord_t)lv_obj_get_height(row);
+    const lv_coord_t max = m->landscape ? (lv_coord_t)(w * 2 / 3) : w;
+    if (side > max) side = max;
+    lv_obj_set_size(slot, side, side);
+    // LVGL draws whole pixels per module and centres the code: the rest of the
+    // slot is its white margin (4 modules are asked for, 2 are the least here).
+    const int modules = 17 + 4 * 3 + 2 * 2;            // version 3: up to 42 characters
+    const int px = side / modules > 0 ? side / modules : 1;
+    lv_obj_t* qr = qr_widget_create(slot, (lv_coord_t)(side - 2 * 2 * px));
+    lv_obj_center(qr);
+    lv_qrcode_update(qr, c->text, (uint32_t)strlen(c->text));
+#endif
+}
+
+void mw_screen_qr_link_run(const char* title, const char* url) {
+    if (!url || !url[0]) return;
+    memset(&s_static, 0, sizeof(s_static));
+    s_static.title = title ? title : TX(XSTR_SHOW_QR);
+    s_static.text  = url;
+    (void)mw_ui_modal_call(qrlink_build, &s_static);
+}
+
 // ===========================================================================
 //  Camera viewfinder + UR assembly
 // ===========================================================================

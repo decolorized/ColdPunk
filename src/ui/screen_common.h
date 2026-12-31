@@ -792,6 +792,9 @@ bool mw_screen_qr_show_run(const char* title, const char* ur_type,
 // task2 item 5: ONE static QR code of `text` (a wallet address), no UR
 // animation. The text is also shown under the code so it can be compared.
 bool mw_screen_qr_static_run(const char* title, const char* text);
+// 0.3.86: the code of a web address, the address under it always in one line
+// (without "https://", which every browser adds).
+void mw_screen_qr_link_run(const char* title, const char* url);
 // The same with a "Text" button: true when it was pressed.
 bool mw_screen_qr_text_run(const char* title, const char* text);
 
