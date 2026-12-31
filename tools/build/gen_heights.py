@@ -11,7 +11,7 @@ Needs Python 3.8+, nothing else. An interrupted run goes on where it stopped
 """
 import json, os, sys, time, urllib.request
 
-TIME_STEP, OUT_STEP = 7500, 250000
+TIME_STEP, OUT_STEP = 7500, 50000
 CACHE = 'heights_cache.json'
 
 
@@ -69,7 +69,8 @@ def main():
             c['t'][str(h)] = rpc(node, 'get_block_header_by_height', {'height': h})['block_header']['timestamp']
             json.dump(c, open(CACHE, 'w'))
         return c['t'][str(h)]
-    times = [when(h) for h in range(0, top, TIME_STEP)]
+    # The first block has no time (0): the one after it.
+    times = [when(max(h, 1)) for h in range(0, top, TIME_STEP)]
     i, n = 0, 50
     while True:
         if str(i) in c['o']: i += 1; continue

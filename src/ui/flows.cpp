@@ -221,19 +221,23 @@ static uint64_t ask_month(const char* title, const char* hint) {
 }
 
 // ---- 0.3.74: the creation block ------------------------------------------
-// The device has no clock and no network. The newest block it knows: the
-// firmware's own table, or later when a wallet program or the user said so.
-static uint32_t known_tip(void) {
+// The device has no clock and no network. What it knows for sure is the
+// newest block of the firmware's own table; a later one was told by a wallet
+// program or the user, and may be wrong. 0 = nobody told a later one.
+static uint32_t told_tip(void) {
     const uint32_t top = mw_height_top(), told = mw_wallet_store_last_height();
-    return told > top && told - top <= MW_HEIGHT_AHEAD ? told : top;
+    return told > top && told - top <= MW_HEIGHT_AHEAD ? told : 0;
 }
 
-// Remembers a later block; a directory write only once a week of blocks.
+// Remembers a block told. The last word counts, also when it is lower: a
+// wrong one goes with the next sync. A directory write only for a week of
+// blocks or more.
 static void note_tip(uint32_t height) {
-    const uint32_t known = known_tip();
-    if (height < known + 7u * 720u || height - mw_height_top() > MW_HEIGHT_AHEAD) return;
+    const uint32_t top = mw_height_top(), told = told_tip(), was = told ? told : top;
+    if (height <= top || height - top > MW_HEIGHT_AHEAD) return;
+    if ((height > was ? height - was : was - height) < 7u * 720u) return;
     if (mw_wallet_store_set_last_height(height) == MW_OK)
-        MW_LOGI("wallet", "newest known block: %u", (unsigned)height);
+        MW_LOGI("wallet", "newest block told: %u", (unsigned)height);
 }
 
 // A block by number, checked by the user against its date. false = back.
@@ -260,27 +264,43 @@ static bool ask_block(mw_network_t net, uint32_t* out) {
 }
 
 // The creation block of a wallet made on this device now. Nothing can have
-// been paid to it before the newest block the device knows of.
+// been paid to it before the newest block of the firmware's table. 0.3.81: a
+// later block that was only told (a PC, a lying node) is offered with its
+// date, never taken by itself: a wallet born in the future shows no payments
+// after a restore.
 static bool s_birth_typed;      // the last ask_birth_*(): the user typed a block or date
 static uint32_t ask_birth_new(void) {
     s_birth_typed = false;
     const mw_network_t net = active_network();
     const bool known = net == MW_NET_MAINNET;       // the tables are its
-    const uint32_t tip = known ? known_tip() : 0;
-    char first[64], when[8];
+    const uint32_t tip = known ? mw_height_top() : 0, told = known ? told_tip() : 0;
+    char first[64], later[64], when[8];
     if (known) {
-        char msg[400];
+        char msg[640], when2[8];
         mw_height_month(tip, net, when);
-        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_NEW_INFO), (unsigned)tip, when);
+        if (told) {
+            mw_height_month(told, net, when2);
+            snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_NEW_TOLD), (unsigned)tip, when, (unsigned)told, when2);
+            snprintf(later, sizeof(later), TX(XSTR_BIRTH_FROM_KNOWN), (unsigned)told, when2);
+        } else {
+            snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_NEW_INFO), (unsigned)tip, when);
+        }
         mw_ui_message(TX(XSTR_BIRTH_ITEM), msg);
         snprintf(first, sizeof(first), TX(XSTR_BIRTH_FROM_KNOWN), (unsigned)tip, when);
     } else {
         snprintf(first, sizeof(first), "%s", TX(XSTR_BIRTH_DUNNO));
     }
-    const char* items[] = { first, TX(XSTR_BIRTH_BY_DATE), TX(XSTR_BIRTH_BY_BLOCK) };
+    const char* items[4];
+    int cnt = 0;
+    items[cnt++] = first;
+    if (told) items[cnt++] = later;
+    items[cnt++] = TX(XSTR_BIRTH_BY_DATE);
+    items[cnt++] = TX(XSTR_BIRTH_BY_BLOCK);
     for (;;) {
-        const int c = mw_ui_choose(TX(XSTR_BIRTH_NEW_Q), items, 3, 0);
+        int c = mw_ui_choose(TX(XSTR_BIRTH_NEW_Q), items, cnt, 0);
         if (c <= 0) return tip;
+        if (told && c == 1) return told;
+        if (told) c--;                              // 1 = date, 2 = block
         uint32_t h = 0;
         if (c == 1) {
             const uint64_t t = ask_month(TX(XSTR_BIRTH_MONTH), TX(XSTR_DATE_YM_HINT));

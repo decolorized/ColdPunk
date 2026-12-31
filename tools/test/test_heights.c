@@ -60,8 +60,9 @@ MW_TEST(test_height_time_and_month)
         CHECK(mw_height_at(mw_height_time(h, MW_NET_MAINNET), MW_NET_MAINNET) <= h);
 }
 
-// Blocks of outputs, from get_outs of a public node. How far below the answer
-// may lie depends on the points in the table, never above.
+// Blocks of outputs, from get_outs of a public node, none of them a point of
+// the table. How far below the answer may lie depends on how many outputs the
+// blocks of that time had, never above.
 MW_TEST(test_height_of_output)
 {
     static const struct { uint64_t g; uint32_t h; } real[] = {
@@ -71,6 +72,39 @@ MW_TEST(test_height_of_output)
         const uint32_t h = mw_height_of_output(real[i].g, &up);
         CHECK(h <= real[i].h);
         CHECK(up >= real[i].h);
+    }
+    static const struct { uint64_t g; uint32_t h; } more[] = {
+        { 23241733u, 2231717u },
+        { 24116246u, 2247014u },
+        { 35768520u, 2412489u },
+        { 47997883u, 2555932u },
+        { 53545316u, 2626959u },
+        { 53708343u, 2629190u },
+        { 57067924u, 2665572u },
+        { 58168899u, 2675785u },
+        { 61811680u, 2721893u },
+        { 66688774u, 2788466u },
+        { 67418834u, 2800194u },
+        { 100390432u, 3141709u },
+        { 102208507u, 3152316u },
+        { 102829920u, 3154489u },
+        { 104183980u, 3160950u },
+        { 108443038u, 3184736u },
+        { 113183934u, 3223644u },
+        { 131339746u, 3404821u },
+        { 142489923u, 3533885u },
+        { 144588157u, 3558429u },
+        { 157950346u, 3704045u },
+        { 160911709u, 3735686u },
+        { 164609932u, 3774332u },
+        { 167483157u, 3803511u },
+    };
+    for (size_t i = 0; i < sizeof more / sizeof more[0]; i++) {
+        uint32_t up = 0;
+        const uint32_t h = mw_height_of_output(more[i].g, &up);
+        CHECK(h <= more[i].h);
+        CHECK(up >= more[i].h);
+        CHECK(more[i].h - h < (more[i].h < 2000000u ? 8200u : more[i].h < 2400000u ? 2400u : 1100u));
     }
     uint32_t up = 0;
     CHECK(mw_height_of_output(UINT64_MAX, &up) <= mw_height_top());
