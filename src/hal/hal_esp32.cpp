@@ -282,6 +282,39 @@ static RTC_NOINIT_ATTR mw_crumb_t s_crumb;
 static mw_crumb_t s_last;                   // valid when s_last.magic == MAGIC
 static uint8_t    s_reset_reason = MW_RESET_UNKNOWN;
 
+// 0.3.78: where it crashed. Code addresses only; registers and stack contents
+// (they may hold keys) are never kept.
+#define MW_PANIC_PCS 6
+struct mw_panic_rec_t {
+    uint32_t magic;
+    char     reason[28];
+    uint32_t pc[MW_PANIC_PCS];
+    uint32_t n;
+    uint32_t check;
+};
+static RTC_NOINIT_ATTR mw_panic_rec_t s_panic;
+static mw_panic_rec_t s_last_panic;
+
+static uint32_t panic_check(const mw_panic_rec_t* p)
+{
+    uint32_t h = 2166136261u;
+    const uint8_t* b = (const uint8_t*)p;
+    for (size_t i = 0; i < offsetof(mw_panic_rec_t, check); ++i) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
+
+static void on_panic(arduino_panic_info_t* info, void* arg)
+{
+    (void)arg;
+    memset(&s_panic, 0, sizeof s_panic);
+    s_panic.magic = MW_CRUMB_MAGIC;
+    for (size_t i = 0; info->reason && info->reason[i] && i + 1 < sizeof s_panic.reason; ++i)
+        s_panic.reason[i] = info->reason[i];
+    for (unsigned i = 0; i < info->backtrace_len && s_panic.n < MW_PANIC_PCS; ++i)
+        s_panic.pc[s_panic.n++] = info->backtrace[i];
+    s_panic.check = panic_check(&s_panic);
+}
+
 static uint32_t crumb_check(const mw_crumb_t* c)
 {
     return (c->magic ^ ((uint32_t)c->op << 8) ^ ((uint32_t)c->stage << 16) ^
@@ -322,6 +355,15 @@ static void crash_capture(void)
         s_last = s_crumb;
     }
     memset(&s_crumb, 0, sizeof s_crumb);
+    memset(&s_last_panic, 0, sizeof s_last_panic);
+    if (crash && s_panic.magic == MW_CRUMB_MAGIC && s_panic.n <= MW_PANIC_PCS &&
+        s_panic.check == panic_check(&s_panic)) {
+        s_last_panic = s_panic;
+        s_last_panic.reason[sizeof s_last_panic.reason - 1] = 0;
+        s_last.magic = MW_CRUMB_MAGIC;      // a crash outside a marked operation: op 0
+    }
+    memset(&s_panic, 0, sizeof s_panic);
+    set_arduino_panic_handler(on_panic, NULL);
 }
 
 uint8_t mw_hal_reset_reason(void) { return s_reset_reason; }
@@ -353,7 +395,21 @@ uint32_t mw_hal_last_crash_stack_free(void)
     return s_last.magic == MW_CRUMB_MAGIC ? s_last.stack_free : 0;
 }
 
-void mw_hal_last_crash_forget(void) { memset(&s_last, 0, sizeof s_last); }
+void mw_hal_last_crash_detail(char* out, size_t cap)
+{
+    if (!out || !cap) return;
+    int n = snprintf(out, cap, "r%u", (unsigned)s_reset_reason);
+    if (s_last_panic.magic != MW_CRUMB_MAGIC) return;
+    if (n > 0 && (size_t)n < cap) n += snprintf(out + n, cap - (size_t)n, " %s", s_last_panic.reason);
+    for (uint32_t i = 0; i < s_last_panic.n && n > 0 && (size_t)n < cap; ++i)
+        n += snprintf(out + n, cap - (size_t)n, " %08lX", (unsigned long)s_last_panic.pc[i]);
+}
+
+void mw_hal_last_crash_forget(void)
+{
+    memset(&s_last, 0, sizeof s_last);
+    memset(&s_last_panic, 0, sizeof s_last_panic);
+}
 
 uint32_t mw_stack_free_min(void)
 {

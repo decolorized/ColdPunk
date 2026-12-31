@@ -1830,6 +1830,12 @@ typedef struct {
     char        stage[48];
 } op_progress_t;
 
+// 0.3.78: the board's version is in hal_esp32.cpp; builds with another HAL
+// (the site's emulator) have no panic record.
+extern "C" __attribute__((weak)) void mw_hal_last_crash_detail(char* out, size_t cap) {
+    if (out && cap) out[0] = 0;
+}
+
 static uint8_t crumb_stage_for(const char* stage) {
     if (!stage) return MW_CRUMB_STAGE_NONE;
     if (strstr(stage, "CLSAG"))        return MW_CRUMB_STAGE_CLSAG;
@@ -4115,6 +4121,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             focus_in[1] = 0;
             continue;
         }
+        mw_hal_crumb_clear();           // 0.3.78: past the "Bluetooth is off" mark
         switch (action[r]) {
         case WA_ADDR:    show_address(keys); break;
         case WA_VK:      show_view_key(keys); break;
@@ -4891,8 +4898,13 @@ extern "C" void mw_shell_run(void) {
                 MW_LOGE("boot", "previous run crashed during op %u stage %u, "
                         "crypto stack min free %u B", (unsigned)op, (unsigned)st,
                         (unsigned)mw_hal_last_crash_stack_free());
-                char note[160];
+                char note[400], where[112];
                 snprintf(note, sizeof(note), TX(XSTR_LAST_CRASH), (unsigned)op, (unsigned)st);
+                // 0.3.78: for a photo; code addresses only.
+                mw_hal_last_crash_detail(where, sizeof(where));
+                MW_LOGE("boot", "crash: %s", where);
+                const size_t nl = strlen(note);
+                if (where[0]) snprintf(note + nl, sizeof(note) - nl, "\n[%s]", where);
                 mw_ui_message(T(STR_ERR_GENERIC), note);
                 mw_hal_last_crash_forget();
             }

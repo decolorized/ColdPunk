@@ -154,9 +154,12 @@ RESET_NAMES = {
     8: "deep sleep wake", 9: "brownout", 10: "USB/JTAG reset", 11: "other",
 }
 RESET_CRASHES = (4, 5, 6, 7, 9)
-CRASH_OPS = {1: "signing", 2: "key images", 3: "opening a wallet", 4: "wallet export"}
+CRASH_OPS = {1: "signing", 2: "key images", 3: "opening a wallet", 4: "wallet export",
+             5: "switching Bluetooth off"}
 CRASH_STAGES = {1: "loading", 2: "review", 3: "keys", 4: "CLSAG", 5: "Bulletproofs+",
                 6: "sealing", 7: "output"}
+CRASH_BLE_STAGES = {1: "closing the link", 2: "stopping the host", 3: "host task",
+                    4: "controller off", 5: "freeing buffers", 6: "back in the menu"}
 CRASH_VALID, CRASH_STACK = 1, 2
 
 # File magics, only to name and pre-filter files on the PC. The device makes
@@ -246,8 +249,9 @@ def describe_reset(info):
     flags = info.get("crash_flags", 0)
     if flags & CRASH_VALID:
         text += " during %s / %s" % (CRASH_OPS.get(info["crash_op"], "op %d" % info["crash_op"]),
-                                     CRASH_STAGES.get(info["crash_stage"],
-                                                      "stage %d" % info["crash_stage"]))
+                                     (CRASH_BLE_STAGES if info["crash_op"] == 5
+                                      else CRASH_STAGES).get(info["crash_stage"],
+                                                             "stage %d" % info["crash_stage"]))
     if flags & CRASH_STACK:
         text += ", crypto stack min free %d B" % info["crash_stack"]
     return text

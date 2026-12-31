@@ -33,7 +33,8 @@
 #  ifndef MW_AES_HW_MIN_BLOCK
 #    define MW_AES_HW_MIN_BLOCK (16u * 1024u)
 #  endif
-// 0.3.76: nor while Bluetooth is on (mw_aes_gcm_hw_pause()), nor after a
+// 0.3.76: nor once Bluetooth was on (mw_aes_gcm_hw_pause(); 0.3.78: until the
+// next start, not only while the radio runs), nor after a
 // fault of the peripheral (until the next start). Seen on a board with
 // Bluetooth on: an update that failed with 8 KB blocks free (2026-12-13), the
 // key image container read back as garbage with 17 KB free (ki 1009), and a

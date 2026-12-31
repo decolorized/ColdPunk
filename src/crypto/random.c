@@ -383,17 +383,32 @@ mw_rng_status_t mw_random_reseed(void) {
     return st;
 }
 
+static int g_radio_on;            // guarded by the RNG lock
+
 void mw_random_adc_begin(void) {
     rng_lock();
 #if !defined(MW_HOST_BUILD) && defined(ARDUINO)
-    bootloader_random_disable();
+    if (!g_radio_on) bootloader_random_disable();
 #endif
 }
 
 void mw_random_adc_end(void) {
 #if !defined(MW_HOST_BUILD) && defined(ARDUINO)
-    bootloader_random_enable();
+    if (!g_radio_on) bootloader_random_enable();
 #endif
+    rng_unlock();
+}
+
+void mw_random_radio(int on) {
+    rng_lock();
+    on = on ? 1 : 0;
+    if (on != g_radio_on) {
+        g_radio_on = on;
+#if !defined(MW_HOST_BUILD) && defined(ARDUINO)
+        if (on) bootloader_random_disable();
+        else    bootloader_random_enable();
+#endif
+    }
     rng_unlock();
 }
 

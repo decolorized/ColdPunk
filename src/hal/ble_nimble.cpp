@@ -40,14 +40,17 @@
 #include <services/gap/ble_svc_gap.h>
 #include <services/gatt/ble_svc_gatt.h>
 
+#include "hal.h"
 #include "log.h"
 #include "../transfer/link.h"
 #include "../crypto/aes_gcm.h"
 #include "../crypto/memzero.h"
+#include "../crypto/random.h"
 
 #define TAG          "ble"
 #define RING_BYTES   (96 * 1024)       // > window 32 KiB in frames of 17 bytes at MTU 23
 #define FRAME_MAX    256
+#define STOP_WAIT_MS 3000              // for the link, the worker, the host task
 #define DROP_WAIT_MS 300               // let the last notifications go out
 #define N_FAIL       3
 
@@ -65,6 +68,8 @@ struct ble_t {
     volatile bool      stop;
     volatile bool      worker_done;   // the worker left its loop; stop() deletes it
     TaskHandle_t       worker;
+    bool               stuck;         // the stack did not stop: off until a restart
+    volatile bool      host_done;     // the host task is past nimble_port_run()
     SemaphoreHandle_t  mu;              // guards dev and the status fields
     RingbufHandle_t    ring;
     volatile bool      ring_overflow;
@@ -257,6 +262,9 @@ int gap_event(ble_gap_event* ev, void* arg) {
 void host_task(void* param) {
     (void)param;
     nimble_port_run();
+    // 0.3.78: nimble_port_stop() returns while nimble_port_run() still reads the
+    // context that nimble_port_deinit() frees, so mw_ble_stop() waits for this.
+    g_b.host_done = true;
     nimble_port_freertos_deinit();
 }
 
@@ -471,6 +479,7 @@ void mw_ble_mem(uint32_t* free_b, uint32_t* largest_b, uint32_t* need_b) {
 mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
     if (g_b.running) return MW_OK;
     if (!name || !cpb1_name_valid(name)) return MW_ERR_INVALID_ARG;
+    if (g_b.stuck) return MW_ERR_IO;
     if (heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < (size_t)MW_BLE_MIN_FREE_INTERNAL) {
         MW_LOGE(TAG, "not enough internal RAM for Bluetooth (%u bytes free)",
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -507,9 +516,11 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
 
     // 0.3.76: no AES peripheral while the controller runs (aes_gcm.c): saving
     // the paired PCs hung and the key image cache read back wrong.
+    // 0.3.78: it stays off until the next restart, also after Bluetooth.
     mw_aes_gcm_hw_pause(1);
+    mw_random_radio(1);                 // the SAR ADC belongs to the radio now
     if (nimble_port_init() != ESP_OK) {
-        mw_aes_gcm_hw_pause(0);
+        mw_random_radio(0);
         free_all();
         MW_LOGE(TAG, "nimble_port_init failed");
         return MW_ERR_IO;
@@ -538,7 +549,7 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
     if (rc != 0) {
         MW_LOGE(TAG, "GATT setup failed (%d)", rc);
         nimble_port_deinit();
-        mw_aes_gcm_hw_pause(0);
+        mw_random_radio(0);
         free_all();
         return MW_ERR_IO;
     }
@@ -554,10 +565,17 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
     // board right after the code was typed. 12 KB: the same handler as the
     // USB task plus CPB1 crypto on top.
     g_b.worker_done = false;
+    g_b.host_done = false;
     if (xTaskCreatePinnedToCore(worker, "cpb1", MW_BLE_WORKER_STACK, nullptr, 3,
                                 &g_b.worker, 1) != pdPASS) {
+        // The host task never ran: nothing to stop, only to free.
         g_b.worker = NULL;
-        mw_ble_stop();
+        g_b.running = false;
+        mw_link_set_ble(false, false);
+        nimble_port_deinit();
+        mw_random_radio(0);
+        free_all();
+        g_b.radio = MW_BLE_RADIO_OFF;
         return MW_ERR_MEMORY;
     }
     nimble_port_freertos_init(host_task);
@@ -565,41 +583,77 @@ mw_err_t mw_ble_start(const char* name, const char* id, unsigned power) {
     return MW_OK;
 }
 
+// Order (0.3.78, a board rebooted after leaving the screen): first the link,
+// then the host, then its task, then the controller, and only then the worker
+// and the buffers. The host's callbacks use the worker's handle and the ring,
+// so both must outlive the host. If the stack does not stop, everything stays
+// allocated: a leak until the restart is better than freed memory in use.
 void mw_ble_stop(void) {
     if (!g_b.running) return;
+    mw_hal_crumb_set(MW_CRUMB_OP_BLE_OFF, MW_BLE_OFF_STEP_CLOSE);
     // §4.1 "Выключить Bluetooth": CLOSE(4) / ABORT(4) without waiting long.
-    if (g_b.mu && g_b.dev) {
-        xSemaphoreTake(g_b.mu, portMAX_DELAY);
-        if (g_b.connected) {
-            g_b.user_drop = true;
-            cpb1_dev_close(g_b.dev, CPB1_E_SCREEN);
-            pump_tx();
-        }
-        xSemaphoreGive(g_b.mu);
-        if (g_b.connected) delay(150);
-    }
-    g_b.stop = true;
-    for (int i = 0; i < 100 && g_b.worker && !g_b.worker_done; ++i) delay(10);
-    if (g_b.worker) {
-        if (g_b.worker_done) vTaskDelete(g_b.worker);
-        else MW_LOGE(TAG, "worker did not stop in 1 s");
-        g_b.worker = NULL;
-    }
-    if (g_b.connected) ble_gap_terminate(g_b.conn, BLE_ERR_REM_USER_CONN_TERM);
-    if (g_b.adv_on || ble_gap_adv_active()) ble_gap_adv_stop();
-    if (nimble_port_stop() == 0) {
-        nimble_port_deinit();                            // controller off, memory back
-        mw_aes_gcm_hw_pause(0);
-    } else MW_LOGE(TAG, "host did not stop");
-    mw_link_set_ble(false, false);
     xSemaphoreTake(g_b.mu, portMAX_DELAY);
-    free_all();                                          // wipes keys and buffers
-    g_b.connected = g_b.adv_on = g_b.synced = false;
-    g_b.radio = MW_BLE_RADIO_OFF;
-    g_b.seq++;
+    const bool was_conn = g_b.connected;
+    if (was_conn) {
+        g_b.user_drop = true;
+        if (g_b.dev) cpb1_dev_close(g_b.dev, CPB1_E_SCREEN);
+        pump_tx();
+    }
     xSemaphoreGive(g_b.mu);
-    g_b.running = false;
-    MW_LOGP("ble: off");
+    if (was_conn) delay(150);
+    // The worker leaves its loop (no more advertising or notifications) but
+    // stays a valid task until the end.
+    g_b.stop = true;
+    if (g_b.worker) xTaskNotifyGive(g_b.worker);
+    for (int i = 0; i < STOP_WAIT_MS / 10 && g_b.worker && !g_b.worker_done; ++i) delay(10);
+    const bool worker_ok = !g_b.worker || g_b.worker_done;
+    if (!worker_ok) MW_LOGE(TAG, "worker did not stop");
+
+    // This NimBLE reports success even when a connection outlived its own 2 s
+    // timeout and would then be freed under the controller: drop it here first.
+    ble_gap_conn_desc d;
+    if (was_conn && ble_gap_conn_find(g_b.conn, &d) == 0) {
+        ble_gap_terminate(g_b.conn, BLE_ERR_REM_USER_CONN_TERM);
+        for (int i = 0; i < STOP_WAIT_MS / 10 && ble_gap_conn_find(g_b.conn, &d) == 0; ++i) delay(10);
+    }
+    if (ble_gap_adv_active()) ble_gap_adv_stop();
+
+    mw_hal_crumb_set(MW_CRUMB_OP_BLE_OFF, MW_BLE_OFF_STEP_HOST);
+    bool off = false;
+    const int rc = nimble_port_stop();
+    if (rc == 0) {
+        mw_hal_crumb_set(MW_CRUMB_OP_BLE_OFF, MW_BLE_OFF_STEP_TASK);
+        for (int i = 0; i < STOP_WAIT_MS / 10 && !g_b.host_done; ++i) delay(10);
+        if (g_b.host_done) {
+            delay(20);                                   // its last lines on core 0
+            mw_hal_crumb_set(MW_CRUMB_OP_BLE_OFF, MW_BLE_OFF_STEP_DEINIT);
+            const esp_err_t e = nimble_port_deinit();    // controller off, memory back
+            off = (e == ESP_OK);
+            if (!off) MW_LOGE(TAG, "deinit failed (%d)", (int)e);
+        } else MW_LOGE(TAG, "host task did not end");
+    } else MW_LOGE(TAG, "host did not stop (%d)", rc);
+
+    mw_hal_crumb_set(MW_CRUMB_OP_BLE_OFF, MW_BLE_OFF_STEP_FREE);
+    mw_link_set_ble(false, false);
+    // The AES peripheral stays off until the restart (aes_gcm.c).
+    if (off) mw_random_radio(0);
+    if (off && worker_ok) {
+        if (g_b.worker) vTaskDelete(g_b.worker);
+        g_b.worker = NULL;
+        xSemaphoreTake(g_b.mu, portMAX_DELAY);
+        free_all();                                      // wipes keys and buffers
+        g_b.connected = g_b.adv_on = g_b.synced = false;
+        g_b.radio = MW_BLE_RADIO_OFF;
+        g_b.seq++;
+        xSemaphoreGive(g_b.mu);
+        g_b.running = false;
+    } else {
+        g_b.stuck = true;                                // no second start
+        g_b.radio = MW_BLE_RADIO_OFF;
+        g_b.running = false;
+    }
+    mw_hal_crumb_set(MW_CRUMB_OP_BLE_OFF, MW_BLE_OFF_STEP_AFTER);
+    MW_LOGP("ble: off%s", g_b.stuck ? " (the stack did not stop cleanly; restart the device)" : "");
 }
 
 void mw_ble_status(mw_ble_status_t* st) {

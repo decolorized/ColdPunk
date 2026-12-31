@@ -55,6 +55,12 @@ mw_rng_status_t mw_random_reseed(void);
 void mw_random_adc_begin(void);
 void mw_random_adc_end(void);
 
+// 0.3.78: call with 1 before the Bluetooth controller starts and with 0 after
+// it is gone. Espressif forbids bootloader_random_enable() together with
+// Wi-Fi/BT (both drive the SAR ADC); with the radio on, the radio itself is the
+// TRNG's noise source. While it is on, the ADC bracket above only takes the lock.
+void mw_random_radio(int on);
+
 // Hedged nonce (TZ 8.2): k = hash_to_scalar(TRNG(32) || deterministic_context).
 // Never produces a nonce that is weaker than either source alone.
 void mw_random_hedged_scalar(void* scalar_out,

@@ -225,7 +225,8 @@ enum {
     MW_CRUMB_OP_SIGN       = 1,    // unsigned tx -> signed tx
     MW_CRUMB_OP_KEYIMAGES  = 2,    // outputs -> key images
     MW_CRUMB_OP_WALLET     = 3,    // opening / creating a wallet
-    MW_CRUMB_OP_EXPORT     = 4     // address / view-only export
+    MW_CRUMB_OP_EXPORT     = 4,    // address / view-only export
+    MW_CRUMB_OP_BLE_OFF    = 5     // 0.3.78: switching Bluetooth off, MW_BLE_OFF_STEP_*
 };
 enum {
     MW_CRUMB_STAGE_NONE    = 0,
@@ -237,6 +238,15 @@ enum {
     MW_CRUMB_STAGE_SEAL    = 6,    // encrypting the result
     MW_CRUMB_STAGE_OUTPUT  = 7     // handing the result to the PC / QR
 };
+// Stages of MW_CRUMB_OP_BLE_OFF.
+enum {
+    MW_BLE_OFF_STEP_CLOSE  = 1,    // telling the PC, dropping the connection
+    MW_BLE_OFF_STEP_HOST   = 2,    // stopping the NimBLE host
+    MW_BLE_OFF_STEP_TASK   = 3,    // waiting for the host task
+    MW_BLE_OFF_STEP_DEINIT = 4,    // freeing the stack, controller off
+    MW_BLE_OFF_STEP_FREE   = 5,    // our worker and buffers
+    MW_BLE_OFF_STEP_AFTER  = 6     // Bluetooth is off, back in the menus
+};
 // Records op/stage and the calling task's minimum free stack.
 void     mw_hal_crumb_set(uint8_t op, uint8_t stage);
 void     mw_hal_crumb_clear(void);
@@ -247,6 +257,9 @@ bool     mw_hal_last_crash(uint8_t* op, uint8_t* stage);
 // Minimum free stack of the crashed task at its last crumb, bytes (0 = not
 // known). Valid only when mw_hal_last_crash() returns true.
 uint32_t mw_hal_last_crash_stack_free(void);
+// 0.3.78: reset reason, exception name and code addresses of that crash (no
+// data, no register values): "r4 LoadProhibited 4200ABCD 4037...".
+void     mw_hal_last_crash_detail(char* out, size_t cap);
 // Forgets the last crash once it has been reported to the user.
 void     mw_hal_last_crash_forget(void);
 // Minimum free stack of the calling task so far, bytes (UINT32_MAX on host).
