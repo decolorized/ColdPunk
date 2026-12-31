@@ -180,6 +180,10 @@ bool     mw_ki_cache_first_output(uint64_t* gidx, bool* pre_rct, bool* whole);
 uint16_t mw_ki_cache_birth(void);
 void     mw_ki_cache_set_birth(uint16_t thousands);
 uint32_t mw_ki_cache_count(void);
+// 0.3.82: forgets the key images of the open wallet (this passphrase variant
+// only) and the creation block learned from them; a block the user set and
+// the list of signed transactions stay. RAM only until save().
+void     mw_ki_cache_clear(void);
 // True when the file found on open was an older copy than the one last
 // saved (rollback); the cache was started empty instead.
 bool     mw_ki_cache_rolled_back(void);

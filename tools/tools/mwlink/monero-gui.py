@@ -1235,7 +1235,7 @@ class App:
     def _handle_request_result(self, what, obj):
         if what == "viewonly":
             vk = obj.get("view_key") or obj.get("private_view_key") or ""
-            self.log(f"✅ view key: {vk}", "ok")
+            self.log("✅ view key получен (показан в окне, в журнал не пишется)", "ok")
             self._show_secret_dialog(
                 title="Приватный view-ключ",
                 subtitle="Секрет. Даёт обзор входящих, но НЕ позволяет тратить.",

@@ -792,6 +792,30 @@ MW_TEST(test_ble_refusals) {
     }
 }
 
+// 0.3.83: the PC cannot pick a reason that spares it a counted try.
+MW_TEST(test_ble_wrong_code_counts) {
+    static pc_t p;
+    cpb1_status_t st;
+    for (int how = 0; how < 5; how++) {
+        cpb1_dev_t* d = new_dev();
+        pc_init(&p, d, 247);
+        pc_credit(&p);
+        cpb1_dev_status(d, &st);
+        char code[8];
+        snprintf(code, sizeof code, "%s", st.code);
+        if (how < 4) code[0] = code[0] == '9' ? '0' : (char)(code[0] + 1);
+        (void)pc_hello(&p, "mwpc1", code, DEV_NAME);
+        const uint8_t r = CPB1_E_PAIR, cl[2] = { CPB1_F_CLOSE, CPB1_E_PAIR };
+        if (how == 0) CHECK(pc_send_record(&p, CPB1_R_ABORT, &r, 1));
+        if (how == 1) cpb1_dev_on_frame(d, cl, sizeof cl, 1000);
+        if (how == 2) CHECK(pc_send_record(&p, CPB1_R_CONFIRM, p.tag_pc, 16));
+        if (how == 4) CHECK(pc_confirm(&p));                    // the right code
+        cpb1_dev_status(d, &st);                                // how 3: just gone
+        CHECK_EQ_INT(cpb1_try_failed(&st), how != 4);
+        cpb1_dev_destroy(d);
+    }
+}
+
 MW_TEST(test_ble_timeouts) {
     cpb1_status_t st;
     static pc_t p;
@@ -1052,6 +1076,7 @@ MW_TEST(test_ble_pairing) {
     cpb1_dev_status(d, &st);
     CHECK_EQ_INT(st.end_reason, CPB1_E_PAIR);
     CHECK(!st.paired);
+    CHECK(!cpb1_try_failed(&st));                     // nothing was guessed
     cpb1_dev_disconnect(d);
     cpb1_dev_status(d, &st);
     CHECK_EQ_INT(st.end_reason, CPB1_E_PAIR);
@@ -1071,6 +1096,7 @@ MW_TEST(test_ble_pairing) {
     cpb1_dev_status(d, &st);
     CHECK_EQ_INT(st.end_reason, CPB1_E_PAIR);
     CHECK(st.paired);                                 // the screen says "did not prove it"
+    CHECK(cpb1_try_failed(&st));
 
     // 5) a fake device (other static key): the PC sees the wrong proof
     pc_init(&p, d, 247);
@@ -1143,6 +1169,7 @@ int main(void) {
     RUN_TEST(test_ble_big_mtu247);
     RUN_TEST(test_ble_logs);
     RUN_TEST(test_ble_refusals);
+    RUN_TEST(test_ble_wrong_code_counts);
     RUN_TEST(test_ble_timeouts);
     RUN_TEST(test_ble_no_id);
     RUN_TEST(test_ble_usb_busy);

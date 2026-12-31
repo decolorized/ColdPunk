@@ -268,23 +268,52 @@ MW_TEST(test_add_user_rules)
     CHECK_EQ_INT(mw_device_auth_add_user("fourth-password", NULL), MW_ERR_NOT_SUPPORTED);
 }
 
-MW_TEST(test_user_limit)
+// How many accounts this chip takes: capacity() of wallet_store.c.
+static int chip_capacity(void)
+{
+    uint8_t mac[32];
+    bool bound = false;
+    CHECK_EQ_INT(mw_secure_hw_hmac((const uint8_t*)"mw.capacity.v1", 14, mac, &bound), MW_OK);
+    return MW_USERS_MIN + (int)(mac[0] % (MW_USER_FILES_MAX - MW_USERS_MIN + 1));
+}
+
+// Fills a new device. Every fresh() has a new chip key, so the capacity is
+// random: `full` picks a chip that may use every slot, else one that may not.
+static void fill_to_limit(bool full)
 {
     char pw[32];
-    fresh();
+    int cap = 0, tries = 0;
+    do {
+        fresh();
+        cap = chip_capacity();
+    } while ((cap == MW_USER_FILES_MAX) != full && ++tries < 1000);
+    CHECK((cap == MW_USER_FILES_MAX) == full);
     CHECK_EQ_INT(mw_device_auth_set("first-password"), MW_OK);
+    mw_host_fstore_set_free((size_t)64 * 1024 * 1024);
     int added = 0;
     mw_err_t e = MW_OK;
     for (int i = 0; i < 64 && e == MW_OK; i++) {
+        // Every slot is an account: no room for a slot beyond them.
+        if (added + 1 == MW_USER_FILES_MAX) mw_host_fstore_set_free(MW_KI_STORE_STEP);
         snprintf(pw, sizeof pw, "user-password-%02d", i);
         e = mw_device_auth_add_user(pw, NULL);
         if (e == MW_OK) added++;
     }
     CHECK_EQ_INT(e, MW_ERR_TOO_MANY);
-    // The first user counts too; the limit is per chip, 32..40.
-    CHECK(added + 1 >= MW_USERS_MIN && added + 1 <= MW_USER_FILES_MAX);
+    CHECK_EQ_INT(added + 1, cap);                  // the first user counts too
     CHECK_EQ_INT(user_files_same_size(), MW_USER_FILES_MAX);
+    // With room: a new slot only when no decoy is left (2026-11-29).
+    mw_host_fstore_set_free((size_t)64 * 1024 * 1024);
+    CHECK_EQ_INT(mw_device_auth_add_user("one-more-password", NULL),
+                 full ? MW_OK : MW_ERR_TOO_MANY);
+    CHECK_EQ_INT(user_files_same_size(), MW_USER_FILES_MAX + (full ? 1 : 0));
     CHECK_EQ_INT(login("user-password-00"), MW_OK);
+}
+
+MW_TEST(test_user_limit)
+{
+    fill_to_limit(true);
+    if (MW_USERS_MIN < MW_USER_FILES_MAX) fill_to_limit(false);
 }
 
 MW_TEST(test_delete_other_user)

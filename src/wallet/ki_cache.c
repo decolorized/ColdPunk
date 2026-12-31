@@ -1375,8 +1375,12 @@ bool mw_ki_cache_first_output(uint64_t* gidx, bool* pre_rct, bool* whole)
     uint64_t low = UINT64_MAX;
     for (uint32_t i = 0; g.open && i < g.count; i++) {
         const mw_ki_entry_t* e = E(i);
-        // Change of a transaction signed here has no index until exported.
+        // Change of a transaction signed here has no index until exported,
+        // and never gets one when that transaction was not sent. 0.3.82: it
+        // does have its transaction's key; index 0 was read as the first
+        // RingCT block. No RingCT output of a wallet has the index 0.
         if (mw_ct_is_zero(e->tx_pub.b, 32)) continue;
+        if (e->gidx == 0 && !(e->flags & MW_KI_F_PRE_RCT)) continue;
         any = true;
         if (e->tidx1 == 1u) all = true;
         if (e->flags & MW_KI_F_PRE_RCT) old = true;
@@ -1397,6 +1401,14 @@ void mw_ki_cache_set_birth(uint16_t thousands)
     g.dirty = true;
 }
 
+void mw_ki_cache_clear(void)
+{
+    if (!g.open) return;
+    blocks_free();
+    g.count = 0;
+    if (!(g.birth & MW_KI_BIRTH_TYPED)) g.birth = 0;       // KEEP has the bit too
+    g.dirty = true;
+}
 bool     mw_ki_cache_rolled_back(void) { return g.open && g.rolled_back; }
 
 const mw_ki_entry_t* mw_ki_cache_find_pub(const mw_pubkey_t* out_pub)

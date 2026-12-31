@@ -299,10 +299,7 @@ void handle_item(const uint8_t* it, size_t n, uint32_t now) {
         if (g_b.connected) {
             cpb1_status_t st;
             cpb1_dev_status(g_b.dev, &st);
-            // a paired HELLO of an unknown PC (ABORT 10) guesses nothing; a
-            // failed pairing proof counts like a wrong code
-            const bool fail = !st.confirmed && !g_b.user_drop &&
-                              (st.end_reason != CPB1_E_PAIR || st.paired);
+            const bool fail = !g_b.user_drop && cpb1_try_failed(&st);
             cpb1_dev_disconnect(g_b.dev);
             if (st.confirmed) g_b.fails = 0;
             else if (fail) g_b.fails++;

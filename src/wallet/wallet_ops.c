@@ -780,6 +780,7 @@ mw_err_t mw_ops_unsigned_sign(const mw_account_keys_t* keys, mw_sign_session_t* 
             ce.major = o.subaddr_major;
             ce.minor = o.subaddr_minor;
             ce.flags = MW_KI_F_EXPORTED;
+            if (!o.rct) ce.flags |= MW_KI_F_PRE_RCT;
             // 0.3.5: with the amount - these outputs never come in a later
             // incremental outputs export (their key images are known by
             // then), so without it they stayed "amount not known" for good.

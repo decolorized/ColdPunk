@@ -197,6 +197,11 @@ MW_TEST(test_birth_kept_per_variant)
     e = entry(4, 70000000u, MW_KI_F_EXPORTED); e.tidx1 = 1;
     CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
     CHECK(mw_ki_cache_first_output(&g, &old, &whole) && whole && g == 70000000u);
+    // 0.3.82: change of a payment signed here carries its transaction's key
+    // but no index: not the first payment, also when nothing else is known.
+    e = entry(5, 0, MW_KI_F_CHANGE); memset(e.tx_pub.b, 0x45, 32);
+    CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    CHECK(mw_ki_cache_first_output(&g, &old, &whole) && whole && g == 70000000u);
     CHECK_EQ_INT(mw_ki_cache_birth(), 0);
     mw_ki_cache_set_birth(2987);
     CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
@@ -217,7 +222,7 @@ MW_TEST(test_birth_kept_per_variant)
     mw_ki_cache_close();
     CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
     CHECK_EQ_INT(mw_ki_cache_birth(), 2988);
-    CHECK_EQ_INT(mw_ki_cache_count(), 4);
+    CHECK_EQ_INT(mw_ki_cache_count(), 5);
     // Balance off rewrites every section; the block stays.
     CHECK_EQ_INT(mw_wallet_store_set_opts(MW_ACC_OPT_NO_BALANCE), MW_OK);
     CHECK_EQ_INT(mw_ki_cache_balance_forget_all(), MW_OK);
@@ -227,6 +232,33 @@ MW_TEST(test_birth_kept_per_variant)
     mw_ki_cache_close();
     CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
     CHECK_EQ_INT(mw_ki_cache_birth(), 2988);
+
+    // 0.3.82: clearing takes this variant's key images and learned block only,
+    // and lasts; the list of signed transactions stays.
+    CHECK_EQ_INT(mw_wallet_store_set_opts(0), MW_OK);
+    mw_ki_tx_t t;
+    memset(&t, 0, sizeof t);
+    t.sent = 5; t.n_recipients = 1; t.seq = mw_ki_cache_tx_next_seq();
+    CHECK_EQ_INT(mw_ki_cache_tx_add(&t), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    mw_ki_cache_clear();
+    CHECK(mw_ki_cache_dirty() && mw_ki_cache_count() == 0 && mw_ki_cache_birth() == 0);
+    CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_cache_open(id, 0, &k), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_count(), 0);
+    CHECK_EQ_INT(mw_ki_cache_birth(), 0);
+    CHECK_EQ_INT(mw_ki_cache_tx_count(), 1);
+    e = entry(1, 90000000u, MW_KI_F_EXPORTED); e.tidx1 = 1;
+    CHECK_EQ_INT(mw_ki_cache_put(&e), MW_OK);
+    CHECK(mw_ki_cache_first_output(&g, &old, &whole) && whole && g == 90000000u);
+    mw_ki_cache_set_birth(MW_KI_BIRTH_TYPED | 3000u);
+    mw_ki_cache_clear();
+    CHECK_EQ_INT(mw_ki_cache_birth(), MW_KI_BIRTH_TYPED | 3000u);
+    mw_ki_cache_close();
+    CHECK_EQ_INT(mw_ki_cache_open(id, 1, &kp), MW_OK);
+    CHECK_EQ_INT(mw_ki_cache_count(), 1);
+    CHECK_EQ_INT(mw_ki_cache_birth(), 65000);
     mw_ki_cache_close();
 }
 

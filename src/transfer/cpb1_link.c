@@ -916,6 +916,11 @@ bool cpb1_dev_pair_accept(cpb1_dev_t* d, const uint8_t dev_pub[32]) {
     return true;
 }
 
+bool cpb1_try_failed(const cpb1_status_t* st) {
+    if (st->confirmed) return false;
+    return st->end_by_peer || st->end_reason != CPB1_E_PAIR || st->paired;
+}
+
 void cpb1_dev_status(const cpb1_dev_t* d, cpb1_status_t* st) {
     memset(st, 0, sizeof *st);
     if (!d) return;

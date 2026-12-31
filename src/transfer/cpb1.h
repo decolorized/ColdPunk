@@ -183,6 +183,11 @@ void        cpb1_dev_close(cpb1_dev_t* d, uint8_t reason);
 void        cpb1_dev_status(const cpb1_dev_t* d, cpb1_status_t* st);
 // 0.3.41 pairing (§8.8). The table of paired PCs (a copy is kept; NULL or
 // no key: paired HELLOs get ABORT 10, but PAIR_OFFER is still taken).
+// A session that ended before READY: does it count as a wrong code (§4.1)?
+// Only the device's own "this PC is not paired" does not: nothing was guessed.
+// The same reason sent by the PC counts (0.3.83), or a guesser would use it to
+// get past the limit.
+bool        cpb1_try_failed(const cpb1_status_t* st);
 void        cpb1_dev_set_pairs(cpb1_dev_t* d, const mw_pair_table_t* t);
 // The user ticked "Запомнить этот ПК" and the store took the offered key:
 // SEALED{PAIRED(dev_pub)} to the PC. false when there is no pending offer.

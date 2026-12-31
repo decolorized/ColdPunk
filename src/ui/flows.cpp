@@ -1781,6 +1781,7 @@ static mw_network_t active_network(void) {
     return mw_ui_settings()->network;
 }
 
+#define RCT_BLOCK 1220516u                  // RingCT began
 // 0.3.74: the block of the wallet's first known payment, never later than the
 // real one; 0 when the device cannot tell.
 static uint32_t first_payment(uint32_t* upper, bool* whole) {
@@ -1789,7 +1790,7 @@ static uint32_t first_payment(uint32_t* upper, bool* whole) {
     if (upper) *upper = 0;
     if (whole) *whole = false;
     if (active_network() != MW_NET_MAINNET || !mw_ki_cache_first_output(&gidx, &old, whole)) return 0;
-    if (old) {                              // RingCT began at 1220516
+    if (old) {                              // from before RCT_BLOCK
         if (upper) *upper = 1600000u;
         return 1;
     }
@@ -1803,8 +1804,14 @@ static uint32_t birth_block(void) {
     const uint16_t k = mw_ki_cache_birth();
     uint32_t h = (k && k != MW_KI_BIRTH_KEEP) ? (uint32_t)(k & MW_KI_BIRTH_MASK) * MW_KI_BIRTH_UNIT
                                               : s_open.restore_height;
-    const uint32_t first = first_payment(NULL, NULL);
+    bool whole = false;
+    const uint32_t first = first_payment(NULL, &whole);
     if (h && first && first < h) h = first;
+    // 0.3.74-0.3.81 took the change of a payment signed here for the first
+    // payment and could keep the first RingCT block as learned. With all
+    // outputs known the real one is in force at once, without a new sync.
+    if (k == RCT_BLOCK / MW_KI_BIRTH_UNIT && whole && first > h)
+        h = first / MW_KI_BIRTH_UNIT * MW_KI_BIRTH_UNIT;
     return h;
 }
 
@@ -3433,6 +3440,23 @@ static const char* net_label(mw_network_t n) {
 // 0.3.74: shows the creation block and changes it. 0.3.75: only for the open
 // wallet; the other one of the record (without / with the passphrase) and the
 // record itself keep theirs.
+// 0.3.82 (owner): forgets the key images of the open wallet. The other
+// passphrase variant is not touched and not mentioned.
+static void ki_clear(void) {
+    if (!mw_ki_cache_count()) {
+        mw_ui_message(TX(XSTR_KI_CLEAR), TX(XSTR_KI_CLEAR_NONE));
+        return;
+    }
+    char msg[640];
+    snprintf(msg, sizeof(msg), TX(XSTR_KI_CLEAR_Q), (unsigned)mw_ki_cache_count());
+    if (!mw_ui_confirm(TX(XSTR_KI_CLEAR), msg, TX(XSTR_KI_CLEAR_YES), T(STR_CANCEL))) return;
+    if (lock_requested()) return;
+    mw_ki_cache_clear();
+    if (ki_save() != MW_OK) return;                // it told why
+    MW_LOGI("wallet", "key images erased by the user");
+    mw_ui_message(T(STR_SUCCESS), TX(XSTR_KI_CLEAR_DONE));
+}
+
 static void birth_menu(void) {
     const mw_network_t net = active_network();
     char msg[400], when[8];
@@ -3984,13 +4008,13 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
     // 0.3.75 (owner): the rest in groups. A group with one visible item is
     // shown as that item, an empty one not at all.
     enum { WA_BLE = 0, WA_ADDR, WA_BALANCE, WA_PC_QR, WA_VK, WA_SD_VK, WA_QR, WA_SD, WA_AUDIO,
-           WA_OPEN_PP, WA_PP_CLOSE, WA_PIN, WA_PP_HINT, WA_RENAME, WA_BIRTH, WA_NETWORK,
+           WA_OPEN_PP, WA_PP_CLOSE, WA_PIN, WA_PP_HINT, WA_RENAME, WA_BIRTH, WA_KI_CLEAR, WA_NETWORK,
            WA_CHECK_SEED, WA_SPACE, WA_DELETE, WA_COUNT };
     enum { WG_TOP = 0, WG_CONNECT, WG_EXCHANGE, WG_PP, WG_SETTINGS, WG_COUNT };
     static const uint8_t group_of[WA_COUNT] = {
         WG_TOP, WG_TOP, WG_TOP, WG_CONNECT, WG_CONNECT, WG_CONNECT, WG_EXCHANGE, WG_EXCHANGE,
         WG_EXCHANGE, WG_PP, WG_PP, WG_PP, WG_PP, WG_SETTINGS, WG_SETTINGS, WG_SETTINGS,
-        WG_SETTINGS, WG_SETTINGS, WG_SETTINGS
+        WG_SETTINGS, WG_SETTINGS, WG_SETTINGS, WG_SETTINGS
     };
     // SD card files only on boards with a card slot.
     const bool with_sd = mw_hal_caps()->has_sd;
@@ -4014,7 +4038,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             TX(XSTR_WL_PC_QR), TX(XSTR_WL_VK_TEXT), TX(XSTR_WL_SD_VK),
             TX(XSTR_WL_QR), TX(XSTR_WL_SD), TX(XSTR_AU_ITEM),
             TX(XSTR_WL_OPEN_PP), TX(XSTR_WL_PP_CLOSE), TX(XSTR_WL_PIN), TX(XSTR_PP_HINT),
-            TX(XSTR_WL_RENAME), birth_item, net_item, TX(XSTR_CHECK_SEED), TX(XSTR_FREE_SPACE),
+            TX(XSTR_WL_RENAME), birth_item, TX(XSTR_KI_CLEAR), net_item, TX(XSTR_CHECK_SEED), TX(XSTR_FREE_SPACE),
             T(STR_WALLET_DELETE)
         };
         const char* all_icons[WA_COUNT] = {
@@ -4022,7 +4046,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             LV_SYMBOL_IMAGE, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_SAVE,
             LV_SYMBOL_IMAGE, LV_SYMBOL_SD_CARD, LV_SYMBOL_AUDIO,
             LV_SYMBOL_KEYBOARD, LV_SYMBOL_CLOSE, LV_SYMBOL_SETTINGS, LV_SYMBOL_KEYBOARD,
-            LV_SYMBOL_EDIT, LV_SYMBOL_BELL, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_DRIVE, LV_SYMBOL_TRASH
+            LV_SYMBOL_EDIT, LV_SYMBOL_BELL, LV_SYMBOL_REFRESH, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_DRIVE, LV_SYMBOL_TRASH
         };
         const char* const group_items[WG_COUNT] = {
             NULL, TX(XSTR_WG_CONNECT), TX(XSTR_WG_EXCHANGE), TX(XSTR_WG_PP), TX(XSTR_WG_SETTINGS)
@@ -4060,6 +4084,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             // is set from there too (it needs the passphrase wallet's keys).
             if (a == WA_PP_CLOSE && variant == 0) continue;
             if (a == WA_PIN && (variant == 0 || keys->view_only)) continue;
+            if (a == WA_KI_CLEAR && keys->view_only) continue;
             if (a == WA_CHECK_SEED && !has_seed) continue;
             if (a == WA_BALANCE && !balance_on) continue;
             avail[a] = true;
@@ -4147,6 +4172,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         case WA_VK:      show_view_key(keys); break;
         case WA_PC_QR:   show_pc_qr(keys, s_open.name, birth_for_pc()); break;
         case WA_BIRTH:   birth_menu(); break;
+        case WA_KI_CLEAR: ki_clear(); break;
         case WA_SD:      sd_files_menu(keys); break;
         case WA_QR:      qr_exchange(keys); break;
         case WA_AUDIO:   audio_exchange(keys); break;
@@ -4361,8 +4387,8 @@ void mw_flow_free_space(void) {
     const mw_err_t e = mw_ki_store_room(&r);
     if (e != MW_OK) { ui_err(e); return; }
     if (mw_fstore_total_bytes(&total) != MW_OK) total = 0;
-    MW_PSRAM_STATIC(char, body, [640]);
-    char line[160];
+    MW_PSRAM_STATIC(char, body, [800]);
+    char line[256];
     size_t n = 0;
     auto put = [&](const char* s) {
         const size_t l = strlen(s);
@@ -4391,6 +4417,14 @@ void mw_flow_free_space(void) {
              (unsigned)((used + 1023) / 1024), (unsigned)(r.store_free / 1024),
              (unsigned)(r.reserve / 1024));
     put(line);
+    // 0.3.83: the storage is only a part of the chip (owner: "Почему total
+    // flash 8мб на 16мб плате").
+    mw_flash_info_t fi;
+    mw_flash_info(&fi);
+    if (fi.board_bytes) {
+        snprintf(line, sizeof(line), TX(XSTR_SPACE_CHIP), (unsigned)(fi.board_bytes / 1024));
+        put(line);
+    }
     mw_ui_text_view(TX(XSTR_FREE_SPACE), body);
 }
 

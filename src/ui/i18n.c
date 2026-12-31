@@ -706,7 +706,9 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_SPACE_OPEN]       = "\n в этом кошельке: %u",
     [XSTR_SPACE_BY_RAM]     = "\n (предел сейчас: RAM)",
     [XSTR_SPACE_UNREAD]     = "\n (контейнер не прочитан)",
-    [XSTR_SPACE_DISK]       = "\n\nХранилище (флеш)\n всего: %u КБ\n занято: %u КБ\n свободно: %u КБ\n резерв для других\n аккаунтов: %u КБ",
+    // 0.3.83: the whole chip, so that the storage is not taken for it
+    [XSTR_SPACE_CHIP]       = "\n\nВся флеш-память: %u КБ\n прошивка и хранилище",
+    [XSTR_SPACE_DISK]       = "\n\nХранилище кошельков\n всего: %u КБ\n занято: %u КБ\n свободно: %u КБ\n резерв для других\n аккаунтов: %u КБ",
     // 2026-11-28: firmware update from the SD card
     [XSTR_FWU_TITLE] = "Обновить прошивку с SD",
     [XSTR_FWU_NO_SLOT] = "ОПАСНО: один слот\nпрошивки (вариант %s).\nНовая прошивка запишется\nповерх работающей. Сбой\nпитания в это время\n(около минуты) - и\nустройство не запустится,\nтолько прошивка кабелем.\nОтката нет. Безопасно:\nвариант %s (два слота).",
@@ -1042,6 +1044,11 @@ static const char* const X_RU[XSTR_COUNT] = {
     // 0.3.74
     [XSTR_SHOW_TEXT] = "Текст",
     [XSTR_BIRTH_ITEM] = "Блок создания",
+    [XSTR_KI_CLEAR] = "Очистить key images",
+    [XSTR_KI_CLEAR_Q] = "Стереть сохранённые key images этого кошелька (%u)?\n\nНужна будет полная синхронизация, до неё перевод не подписать. Баланс и отметки о потраченном исчезнут: сначала отправьте или отмените все подписанные переводы.\n\nМонеты, seed и список переводов останутся.",
+    [XSTR_KI_CLEAR_YES] = "Стереть",
+    [XSTR_KI_CLEAR_NONE] = "Сохранённых key images нет.",
+    [XSTR_KI_CLEAR_DONE] = "Key images стёрты.\n\nТеперь синхронизируйте кошелёк. В Feather отметьте \"Export all outputs\", web-кошелёк выгружает всё сам.",
     [XSTR_BIRTH_ITEM_AT] = "Блок создания: %u",
     [XSTR_BIRTH_ITEM_NONE] = "Блок создания: неизвестен",
     [XSTR_BIRTH_NEW_Q] = "С какого блока?",
@@ -1618,7 +1625,8 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_SPACE_OPEN]       = "\n in this wallet: %u",
     [XSTR_SPACE_BY_RAM]     = "\n (limit now: RAM)",
     [XSTR_SPACE_UNREAD]     = "\n (container not read)",
-    [XSTR_SPACE_DISK]       = "\n\nStorage (flash)\n total: %u KB\n used: %u KB\n free: %u KB\n kept for other\n accounts: %u KB",
+    [XSTR_SPACE_CHIP]       = "\n\nWhole flash: %u KB\n firmware and storage",
+    [XSTR_SPACE_DISK]       = "\n\nWallet storage\n total: %u KB\n used: %u KB\n free: %u KB\n kept for other\n accounts: %u KB",
     // 2026-11-28: firmware update from the SD card
     [XSTR_FWU_TITLE] = "Update firmware from SD",
     [XSTR_FWU_NO_SLOT] = "DANGER: one firmware\nslot (variant %s). The\nnew firmware is written\nover the running one. A\npower cut then (about a\nminute) and nothing\nstarts: cable flash only.\nNo way back. Safe:\nvariant %s (two slots).",
@@ -1954,6 +1962,11 @@ static const char* const X_EN[XSTR_COUNT] = {
     // 0.3.74
     [XSTR_SHOW_TEXT] = "Text",
     [XSTR_BIRTH_ITEM] = "Creation block",
+    [XSTR_KI_CLEAR] = "Clear key images",
+    [XSTR_KI_CLEAR_Q] = "Erase the saved key images of this wallet (%u)?\n\nA full sync is needed after it, nothing can be signed before. The balance and the spent marks go too: first send or cancel every signed payment.\n\nThe coins, the seed and the list of payments stay.",
+    [XSTR_KI_CLEAR_YES] = "Erase",
+    [XSTR_KI_CLEAR_NONE] = "No key images are saved.",
+    [XSTR_KI_CLEAR_DONE] = "Key images erased.\n\nNow sync the wallet again. In Feather tick \"Export all outputs\"; the web wallet always sends them all.",
     [XSTR_BIRTH_ITEM_AT] = "Creation block: %u",
     [XSTR_BIRTH_ITEM_NONE] = "Creation block: unknown",
     [XSTR_BIRTH_NEW_Q] = "Start from which block?",
