@@ -118,7 +118,7 @@ typedef enum {
     // task 3: game, shell, wallet menu, files and requests from the PC.
     XSTR_GAME_TITLE, XSTR_GAME_WON, XSTR_GAME_LOST, XSTR_GAME_MINES,
     XSTR_MAIN_LOCK,
-    XSTR_WL_ADDR_TEXT, XSTR_WL_ADDR_QR, XSTR_WL_VK_TEXT, XSTR_WL_VK_QR,
+    XSTR_WL_ADDR_TEXT, XSTR_WL_VK_TEXT,
     XSTR_WL_RENAME, XSTR_WL_RENAMED, XSTR_WL_CLOSE, XSTR_WL_VARIANT_BASE,
     XSTR_WL_VARIANT_PP, XSTR_WL_READY, XSTR_WL_NO_LINK, XSTR_WL_PP_MARK,
     XSTR_PP_OPEN_HINT, XSTR_PP_WRONG, XSTR_PP_UNVERIFIED,
@@ -154,7 +154,6 @@ typedef enum {
     XSTR_PW_CORRUPT,
     XSTR_DICE_MIXED,
     XSTR_BIRTH_MONTH,
-    XSTR_BIRTH_MONTH_BAD,
     XSTR_KI_CACHE_FULL,
     XSTR_KI_ROLLBACK,
     XSTR_PW_STAGE_CHECK,
@@ -428,6 +427,39 @@ typedef enum {
     XSTR_EXT_BAD, XSTR_EXT_NO_ROOM, XSTR_EXT_SD_FULL, XSTR_EXT_FAIL,
     XSTR_EXT_LOADED, XSTR_EXT_WRITTEN, XSTR_EXT_CHECKED, XSTR_EXT_REMOVED, XSTR_EXT_WRITE_Q,
     XSTR_EXT_INFO, XSTR_EXT_INFO_TEXT,
+    // 0.3.74: the creation block
+    XSTR_BIRTH_ITEM,
+    XSTR_SHOW_TEXT,
+    XSTR_BIRTH_ITEM_AT,
+    XSTR_BIRTH_ITEM_NONE,
+    XSTR_BIRTH_NEW_Q,
+    XSTR_BIRTH_FROM_KNOWN,
+    XSTR_BIRTH_BY_DATE,
+    XSTR_BIRTH_BY_BLOCK,
+    XSTR_BIRTH_DUNNO,
+    XSTR_BIRTH_NEW_INFO,
+    XSTR_BIRTH_ASK_INFO,
+    XSTR_BIRTH_DATE,
+    XSTR_BIRTH_DATE_HINT,
+    XSTR_BIRTH_DATE_BAD,
+    XSTR_BIRTH_BLOCK_BAD,
+    XSTR_BIRTH_CHECK,
+    XSTR_BIRTH_UNKNOWN_OK,
+    XSTR_BIRTH_IS,
+    XSTR_BIRTH_IS_NONE,
+    XSTR_BIRTH_FIRST,
+    XSTR_BIRTH_SAVED,
+    XSTR_BIRTH_LEARNED,
+    XSTR_BIRTH_ASK_MOVE,
+    XSTR_BIRTH_ASK_SCAN,
+    XSTR_BIRTH_KEEP,
+    XSTR_BIRTH_CHANGE,
+    XSTR_BIRTH_OTHER,
+    XSTR_BIRTH_BACK,
+    XSTR_BIRTH_BACK_NONE,
+    XSTR_BIRTH_TAKE_FIRST,
+    XSTR_BIRTH_TAKE_Q,
+    XSTR_WL_PC_QR,
     XSTR_COUNT
 } mw_xstr_id_t;
 
@@ -748,6 +780,8 @@ bool mw_screen_qr_show_run(const char* title, const char* ur_type,
 // task2 item 5: ONE static QR code of `text` (a wallet address), no UR
 // animation. The text is also shown under the code so it can be compared.
 bool mw_screen_qr_static_run(const char* title, const char* text);
+// The same with a "Text" button: true when it was pressed.
+bool mw_screen_qr_text_run(const char* title, const char* text);
 
 // --- screen_pin.cpp (task2 item 6) ---
 // Numeric keypad. Returns MW_OK with the digits in `out`, MW_ERR_ABORTED on

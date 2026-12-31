@@ -60,6 +60,7 @@ typedef struct {
 #define MW_WNET_TESTNET  3
 // wallet_entry_t.bal_flags
 #define MW_BAL_MANUAL    0x01
+#define MW_BIRTH_AUTO    0x02    // 0.3.74: restore_height was not typed by the user
 
 // wallet_entry_t.pp_state
 #define MW_PP_UNKNOWN  0   // record from an older firmware: ask, cannot verify
@@ -83,6 +84,7 @@ typedef struct {
     uint32_t       ki_warned;         // container size (64 KiB steps) last warned about
     uint8_t        opts;              // MW_ACC_OPT_*
     uint8_t        fmt;               // 0.3.2: storage format reached (upgrade())
+    uint32_t       last_height;       // 0.3.74: newest block a PC or the user told of
 } wallet_store_t;
 
 // wallet_store_t.opts
@@ -343,6 +345,12 @@ uint8_t  mw_wallet_store_opts(void);
 mw_err_t mw_wallet_store_set_opts(uint8_t opts);
 // The 64 KiB steps of the key image container the user was last warned
 // about (ki growth warnings, flows.cpp).
+// 0.3.74: the newest block of the chain this account heard of (0 = none), and
+// a wallet's creation block (0 = not known).
+uint32_t mw_wallet_store_last_height(void);
+mw_err_t mw_wallet_store_set_last_height(uint32_t height);
+// typed: by the user; the device moves only a block nobody typed by itself.
+mw_err_t mw_wallet_set_restore_height(uint32_t id, uint32_t height, bool typed);
 uint32_t mw_wallet_store_ki_warned(void);
 mw_err_t mw_wallet_store_set_ki_warned(uint32_t steps);
 

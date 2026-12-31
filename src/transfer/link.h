@@ -59,6 +59,10 @@
 //                                               on the device; the answer
 //                                               appears in the WALLET_EXPORT
 //                                               outbox slot)
+//     CHAIN  0x08  tip u32 || scan from u32  -> ACK    0x83  (0.3.74, optional:
+//                  || first payment u32         what the wallet program knows of
+//                                               the chain; no answer is needed.
+//                                               Older firmware: ERROR 1)
 //     any error                              -> ERROR  0xFF  arg=code, text
 //
 // Version 2 (task 3):
@@ -124,6 +128,7 @@ enum {
     MW_LINK_CMD_STATUS  = 0x05,
     MW_LINK_CMD_CLEAR   = 0x06,
     MW_LINK_CMD_REQ     = 0x07,
+    MW_LINK_CMD_CHAIN   = 0x08,
 
     MW_LINK_RSP_PONG    = 0x81,
     MW_LINK_RSP_INFO    = 0x82,
@@ -384,6 +389,16 @@ void     mw_link_set_event_hook(mw_link_event_fn fn, void* ctx);
 // Pending host request (MW_LINK_REQ_*), 0 when none. take() clears it.
 uint8_t  mw_link_request_peek(void);
 uint8_t  mw_link_request_take(void);
+
+// 0.3.74, CHAIN: block numbers from the wallet program, claims of a PC. All
+// zero = not said (scan_from from the very start of the chain is 1). take() gives the last one once; false when there is none.
+typedef struct {
+    uint32_t tip;          // height of the chain
+    uint32_t scan_from;    // the block its scan of this wallet began from
+    uint32_t first;        // the block of the first payment it found (0 = none)
+} mw_link_chain_t;
+#define MW_LINK_CHAIN_LEN 12
+bool     mw_link_chain_take(mw_link_chain_t* out);
 
 // Bumps the STATUS event counter (the host polls it to notice new outputs).
 void     mw_link_bump_seq(void);

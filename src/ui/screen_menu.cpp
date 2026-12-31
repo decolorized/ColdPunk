@@ -8,7 +8,7 @@
 //      │  with passphrase · ready     │  subtitle (dim)
 //      │  ┌────────────────────────┐  │
 //      │  │ ⌂ Address              │  │
-//      │  │ ⌂ Address (QR)         │  │
+//      │  │ ⌂ Address              │  │
 //      │  │ ...                    │  │
 //      │  └────────────────────────┘  │
 //      │          [ Back ]            │

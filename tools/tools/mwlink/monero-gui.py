@@ -1637,7 +1637,9 @@ class App:
         self.log(f"=== {what}: {os.path.basename(path)} ===")
 
         def task():
-            return self.exchange.send(path, move_to_sent=False)
+            # Высота сети известна после проверки RPC; начало сканирования - нет.
+            tip = getattr(self, "_chain_tip", 0)
+            return self.exchange.send(path, move_to_sent=False, chain=(tip, 0, 0) if tip else None)
 
         def on_ok(msg):
             self.log(f"[esp] {msg}", "esp")
@@ -1788,6 +1790,8 @@ class App:
 
         def on_ok(res):
             r = res.get("result", {})
+            if not (r.get("stagenet") or r.get("testnet")):
+                self._chain_tip = int(r.get("height") or 0)
             self.log(f"RPC OK: height={r.get('height')}, "
                      f"version={r.get('version')}, status={r.get('status')}", "ok")
             messagebox.showinfo("RPC OK",

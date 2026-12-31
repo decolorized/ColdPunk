@@ -270,7 +270,7 @@ click).
 | :--- | :--- |
 | main | Кошельки · Настройки · Заблокировать |
 | wallets | one row per wallet (`*` = has a passphrase variant) · Создать · Импортировать · Назад |
-| wallet | Адрес · Адрес (QR) · Private view key · Private view key (QR) · Переименовать · Удалить · [Закрыть кошелёк] |
+| wallet (0.3.74) | Обмен по Bluetooth (first, builds with `ble`) · Адрес (code and text on one screen, button "Текст" for the text alone) · Баланс · Private view key (the same) · QR для Feather и web · … · Блок создания · Переименовать · Удалить · [Закрыть кошелёк] |
 
 The wallet menu is run with `wake`: a file or request from the PC bumps
 `mw_ui_wake()`, the menu returns `MW_MENU_WAKE`, the shell handles the event

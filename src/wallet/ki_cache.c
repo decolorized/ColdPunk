@@ -6,8 +6,9 @@
 //     plain     := header(32) || sections || zero padding
 //     header    := "MWKS" || version(1) || 0(3) || generation(u32) ||
 //                  payload length(u32) || section count(u32) || 0(12)
-//     section   := wallet id(u32) || variant(1) || kind(1) || 0(2) ||
+//     section   := wallet id(u32) || variant(1) || kind(1) || birth(u16) ||
 //                  account(32) || count(u32) || count * entry
+//     birth     := kind 0: the learned creation block / 1000 (0.3.74), 0 none
 //     account   := keccak256("mw.ki.account" || spend_pub || view_pub)
 //     kind 0    key images; entry := out_pub(32) || image(32) || major(u32) ||
 //               minor(u32) || flags(1) || amount(u64) || bal(1) ||
@@ -105,6 +106,7 @@ static struct {
     uint32_t       nblk, blk_cap;
     mw_ki_tx_t*    tx;           // MW_KI_TX_MAX when allocated
     uint32_t       ntx;
+    uint16_t       birth;        // 0.3.74: in MW_KI_BIRTH_UNIT blocks
     uint8_t        loaded_version; // container version the entries came from
     // 0.3.6, between sync_begin() and sync_end(): the transaction keys of
     // the pending (or "not sent") inputs and whether the export confirmed
@@ -669,6 +671,7 @@ static void discard_loaded(void)
     if (g.tx) mw_memzero(g.tx, sizeof(mw_ki_tx_t) * MW_KI_TX_MAX);
     g.ntx = 0;
     g.loaded_version = 0;
+    g.birth = 0;
 }
 
 static mw_err_t load_entries(ks_rd_t* r, uint8_t kind, uint32_t count, uint8_t version,
@@ -740,9 +743,11 @@ static mw_err_t scan_once(const char* name, bool legacy, ks_map_t* m, ks_load_t*
         const ks_sec_t s = { get_u32(sh), sh[4], kind, count };
         if (!map_add(m, &s)) { e = MW_ERR_MEMORY; break; }
         if (load && s.id == ld->id && s.variant == ld->variant &&
-            memcmp(sh + 8, ld->account, 32) == 0)
+            memcmp(sh + 8, ld->account, 32) == 0) {
+            if (kind == SEC_KI && version == KS_VERSION)
+                g.birth = (uint16_t)(sh[6] | (sh[7] << 8));
             e = load_entries(&r, kind, count, version, el);
-        else
+        } else
             e = rd_get(&r, NULL, (size_t)count * el);
         off += KS_SEC_HDR + (size_t)count * el;
     }
@@ -898,7 +903,9 @@ static void write_commit(const ks_map_t* old, skip_t skip, bool add, bool strip,
         b[4] = g.variant;
         put_u32(b + 5, g.count);
         put_u32(b + 9, g.ntx);
-        mw_sha256_update(&h, b, 13);
+        b[13] = (uint8_t)g.birth;
+        b[14] = (uint8_t)(g.birth >> 8);
+        mw_sha256_update(&h, b, 15);
         for (uint32_t i = 0; i < g.count; i++) {
             put_entry5(b, E(i));
             mw_sha256_update(&h, b, KI_ENTRY5);
@@ -1008,7 +1015,7 @@ static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t*
         if (!map_add(nm, &o)) { e = MW_ERR_MEMORY; break; }
         if (s->kind == SEC_KI && (old->version != KS_VERSION || strip)) {
             sh[5] = SEC_KI;
-            sh[6] = sh[7] = 0;
+            if (old->version != KS_VERSION) sh[6] = sh[7] = 0;
             e = wr_put(&w, sh, KS_SEC_HDR);
             for (uint32_t k = 0; e == MW_OK && k < s->count; k++) {
                 mw_ki_entry_t x;
@@ -1042,6 +1049,8 @@ static mw_err_t store_write_x(const char* name, const char* src, const ks_map_t*
     if (own_ki && e == MW_OK) {
         const ks_sec_t o = { g.wallet_id, g.variant, SEC_KI, g.count };
         sec_head(sh, g.wallet_id, g.variant, SEC_KI, g.account, g.count);
+        sh[6] = (uint8_t)g.birth;
+        sh[7] = (uint8_t)(g.birth >> 8);
         e = map_add(nm, &o) ? wr_put(&w, sh, KS_SEC_HDR) : MW_ERR_MEMORY;
         for (uint32_t i = 0; e == MW_OK && i < g.count; i++) {
             put_entry5(eb, E(i));
@@ -1348,6 +1357,34 @@ void mw_ki_cache_close(void)
 
 bool     mw_ki_cache_is_open(void) { return g.open; }
 uint32_t mw_ki_cache_count(void)   { return g.open ? g.count : 0; }
+bool mw_ki_cache_first_output(uint64_t* gidx, bool* pre_rct, bool* whole)
+{
+    bool any = false, old = false, all = false;
+    uint64_t low = UINT64_MAX;
+    for (uint32_t i = 0; g.open && i < g.count; i++) {
+        const mw_ki_entry_t* e = E(i);
+        // Change of a transaction signed here has no index until exported.
+        if (mw_ct_is_zero(e->tx_pub.b, 32)) continue;
+        any = true;
+        if (e->tidx1 == 1u) all = true;
+        if (e->flags & MW_KI_F_PRE_RCT) old = true;
+        else if (e->gidx < low) low = e->gidx;
+    }
+    if (gidx) *gidx = low;
+    if (pre_rct) *pre_rct = old;
+    if (whole) *whole = all;
+    return any;
+}
+
+uint16_t mw_ki_cache_birth(void) { return g.open ? g.birth : 0; }
+
+void mw_ki_cache_set_birth(uint16_t thousands)
+{
+    if (!g.open || g.birth == thousands) return;
+    g.birth = thousands;
+    g.dirty = true;
+}
+
 bool     mw_ki_cache_rolled_back(void) { return g.open && g.rolled_back; }
 
 const mw_ki_entry_t* mw_ki_cache_find_pub(const mw_pubkey_t* out_pub)

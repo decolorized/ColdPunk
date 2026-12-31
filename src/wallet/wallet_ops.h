@@ -181,6 +181,12 @@ mw_err_t mw_ops_wallet_export_ex(const mw_account_keys_t* keys, mw_network_t net
 // name, network, primary address, private view key, restore height and how
 // to restore a view-only wallet from it. MW_ERR_INVALID_ARG when the wallet
 // has no private view key.
+// 0.3.74: the same data as one line of JSON for a QR code, with the field
+// names Feather's "restore from keys" page scans.
+mw_err_t mw_ops_viewonly_qr(const mw_account_keys_t* keys, mw_network_t net,
+                            const char* wallet_name, uint32_t restore_height,
+                            char* out, size_t cap, size_t* len);
+
 mw_err_t mw_ops_viewonly_text(const mw_account_keys_t* keys, mw_network_t net,
                               const char* wallet_name, uint32_t restore_height,
                               char* out, size_t cap, size_t* len);

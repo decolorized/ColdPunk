@@ -374,6 +374,7 @@ static size_t dir_unit(const wallet_store_t* s, uint32_t next_id, uint8_t flags,
         put_u32(pt + 84, s->ki_warned);
         pt[88] = s->opts;
         pt[89] = s->fmt;
+        put_u32(pt + 92, s->last_height);
         return DIR_HDR;
     }
     const uint32_t i = u - 1;
@@ -438,6 +439,7 @@ static mw_err_t dir_deserialize(wallet_store_t* s, uint32_t* next_id, uint8_t* f
         s->ki_warned = get_u32(pt + 84);
         s->opts = pt[88];
         s->fmt = pt[89];
+        s->last_height = get_u32(pt + 92);     // zero before 0.3.74
     }
     for (i = 0; i < count; i++) {
         wallet_entry_t* w = &s->wallets[i];
@@ -2201,6 +2203,40 @@ mw_err_t mw_wallet_store_set_opts(uint8_t opts)
     g_store.opts = opts;
     e = persist();
     if (e != MW_OK) g_store.opts = old;
+    return e;
+}
+
+uint32_t mw_wallet_store_last_height(void)
+{
+    return ensure_loaded() == MW_OK ? g_store.last_height : 0;
+}
+
+mw_err_t mw_wallet_store_set_last_height(uint32_t height)
+{
+    mw_err_t e = ensure_loaded();
+    if (e != MW_OK || g_store.last_height == height) return e;
+    const uint32_t old = g_store.last_height;
+    g_store.last_height = height;
+    e = persist();
+    if (e != MW_OK) g_store.last_height = old;
+    return e;
+}
+
+mw_err_t mw_wallet_set_restore_height(uint32_t id, uint32_t height, bool typed)
+{
+    int idx;
+    mw_err_t e;
+    if ((e = ensure_loaded()) != MW_OK) return e;
+    if ((idx = find_index(id)) < 0) return MW_ERR_INVALID_ARG;
+    wallet_entry_t* w = &g_store.wallets[idx];
+    const uint32_t old = w->restore_height;
+    const uint8_t of = w->bal_flags;
+    if (typed) w->bal_flags &= (uint8_t)~MW_BIRTH_AUTO;
+    else       w->bal_flags |= MW_BIRTH_AUTO;
+    if (old == height && of == w->bal_flags) return MW_OK;
+    w->restore_height = height;
+    e = persist();
+    if (e != MW_OK) { w->restore_height = old; w->bal_flags = of; }
     return e;
 }
 

@@ -352,6 +352,8 @@ static struct {
     uint8_t         state;
     uint8_t         accept_mask;
     volatile uint8_t request;
+    mw_link_chain_t  chain;           // 0.3.74: the last CHAIN
+    bool             chain_set;
     uint32_t        seq;
     mw_link_classify_fn classify;
     mw_link_event_fn event_fn;
@@ -483,6 +485,16 @@ uint8_t mw_link_request_take(void) {
     g.request = 0;
     store_unlock();
     return r;
+}
+
+bool mw_link_chain_take(mw_link_chain_t* out) {
+    store_lock();
+    const bool set = g.chain_set;
+    if (out) *out = g.chain;
+    memset(&g.chain, 0, sizeof(g.chain));
+    g.chain_set = false;
+    store_unlock();
+    return set;
 }
 
 void mw_link_bump_seq(void) {
@@ -764,6 +776,31 @@ static size_t reply_req(const mw_link_msg_t* m, uint8_t* out, size_t cap) {
     return n;
 }
 
+static uint32_t chain_u32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static size_t reply_chain(const mw_link_msg_t* m, uint8_t* out, size_t cap) {
+    size_t n = 0;
+    if (m->len != MW_LINK_CHAIN_LEN)
+        return reply_error(MW_LINK_ERR_BAD_LEN, "bad chain record", out, cap);
+    store_lock();
+    const bool ok = g.state == MW_LINK_STATE_WALLET || g.state == MW_LINK_STATE_BUSY;
+    if (ok) {
+        g.chain.tip       = chain_u32(m->payload);
+        g.chain.scan_from = chain_u32(m->payload + 4);
+        g.chain.first     = chain_u32(m->payload + 8);
+        g.chain_set = true;
+    }
+    store_unlock();
+    if (!ok)
+        return reply_error(MW_LINK_ERR_LOCKED,
+                           "no wallet is open on the device: unlock it and open a wallet",
+                           out, cap);
+    if (mw_link_msg_build(MW_LINK_RSP_ACK, 0, NULL, 0, out, cap, &n) != MW_OK) return 0;
+    return n;
+}
+
 static size_t link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap,
                           bool from_ble);
 
@@ -794,7 +831,7 @@ static size_t link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size
     // 0.3.39 (ble_link.md §2.3): one owner of the boxes at a time.
     if (!from_ble && g.ble_session &&
         (m.cmd == MW_LINK_CMD_PUT || m.cmd == MW_LINK_CMD_GET || m.cmd == MW_LINK_CMD_CLEAR ||
-         m.cmd == MW_LINK_CMD_REQ))
+         m.cmd == MW_LINK_CMD_REQ || m.cmd == MW_LINK_CMD_CHAIN))
         return reply_error(MW_LINK_ERR_BUSY, "busy: Bluetooth session", out, cap);
 
     size_t n = 0;
@@ -819,6 +856,9 @@ static size_t link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size
 
     case MW_LINK_CMD_REQ:
         return reply_req(&m, out, cap);
+
+    case MW_LINK_CMD_CHAIN:
+        return reply_chain(&m, out, cap);
 
     case MW_LINK_CMD_GET: {
         if (!kind_ok(m.arg)) return reply_error(MW_LINK_ERR_BAD_KIND, "bad file kind", out, cap);
@@ -875,6 +915,7 @@ const char* mw_link_cmd_name(uint8_t cmd) {
         case MW_LINK_CMD_STATUS: return "STATUS";
         case MW_LINK_CMD_CLEAR:  return "CLEAR";
         case MW_LINK_CMD_REQ:    return "REQ";
+        case MW_LINK_CMD_CHAIN:  return "CHAIN";
         case MW_LINK_EVT_LOG:    return "LOG";
         case MW_LINK_RSP_PONG:   return "PONG";
         case MW_LINK_RSP_INFO:   return "INFO";

@@ -41,7 +41,7 @@ static void work(void){if(away)return;
   size_t len=0,pl=0,ol=0; mw_ops_error_t er; memset(&er,0,sizeof er);
   int k=mw_link_inbox_any(&len);
   if(k>=0&&mw_link_inbox_take((mw_file_kind_id_t)k,file,sizeof file,&len)==MW_OK){
-    if(k==MW_FILE_KIND_OUTPUTS){ mw_ki_export_info_t i; mw_ki_saved_info_t sv;
+    if(k==MW_FILE_KIND_OUTPUTS){ mw_link_chain_t ch; if(mw_link_chain_take(&ch))fprintf(stderr,"DEV chain tip=%u from=%u first=%u\n",(unsigned)ch.tip,(unsigned)ch.scan_from,(unsigned)ch.first); mw_ki_export_info_t i; mw_ki_saved_info_t sv;
       if(mw_ops_outputs_inspect(&K,file,len,&pl,&i,&er)||mw_ops_outputs_to_keyimages_x(&K,file,pl,false,out,sizeof out,&ol,&sv,NULL,&er)){logp(1,er.text);}
       else {fprintf(stderr,"DEV key images count=%u offset=%u\n",(unsigned)i.count,(unsigned)i.offset);mw_link_outbox_put(MW_FILE_KIND_KEYIMAGES,out,ol);}
     } else { static mw_sign_session_t s; static mw_tx_review_t rv; memset(&s,0,sizeof s);

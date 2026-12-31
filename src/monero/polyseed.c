@@ -11,6 +11,7 @@
 // (reduction table polyseed_mul2_table) and the coin id is XORed into
 // coeff[1] so that a phrase for one coin never validates for another.
 #include "mnemonic.h"
+#include "heights.h"
 
 #include <string.h>
 
@@ -418,51 +419,16 @@ uint64_t mw_polyseed_birthday_time(const mw_polyseed_t* seed)
     return birthday_decode(seed->birthday);
 }
 
-// Restore height (TZ 6.3) - APPROXIMATE BY CONSTRUCTION.
-//
-// Monero targets one block every 120 s, so a timestamp is converted with a
-// single linear anchor:
-//     height ~= anchor_height + (t - anchor_time) / 120
-// Mainnet anchor: height 2 500 000 was mined around the Polyseed epoch
-// (1635768000 = 2021-11-01 12:00 UTC). Real block times drift by minutes and
-// the chain is not scheduled, so the result can be off by thousands of blocks;
-// it is a scan hint, never an exact height.
-// Stagenet/testnet have no authoritative anchor here: their values are rough
-// estimates derived from the same 120 s target and are rounded DOWN on
-// purpose, because starting the scan too early only costs time while starting
-// too late silently hides funds.
-#define MW_BLOCK_TIME_SEC 120
-
+// Restore height (TZ 6.3): the block of the birthday from the table of the
+// chain (heights.c), and a week earlier. 0.3.74: the 120 s per block estimate
+// used before had run ~2900 blocks ahead of the real chain by the end of
+// 2026, which ate more than half of that week.
 uint32_t mw_polyseed_restore_height(const mw_polyseed_t* seed, mw_network_t net)
 {
     if (seed == NULL) {
         return 0;
     }
-
-    // wallet2::get_approximate_blockchain_height(): height of the v2 fork plus
-    // the seconds since it at 120 s per block (DIFFICULTY_TARGET_V2). The old
-    // fixed anchor (2 500 000 at the polyseed epoch) was ~15 000 blocks too
-    // high on mainnet, i.e. a restore could start AFTER the first payments.
-    uint64_t fork_time, fork_block;
-    switch (net) {
-    case MW_NET_TESTNET:  fork_time = 1448285909ULL; fork_block = 624634ULL;  break;
-    case MW_NET_STAGENET: fork_time = 1520937818ULL; fork_block = 32000ULL;   break;
-    case MW_NET_MAINNET:
-    default:              fork_time = 1458748658ULL; fork_block = 1009827ULL; break;
-    }
-
-    // The birthday is already rounded down to its time step; on top of that
-    // a week of margin covers the drift of the real chain from the estimate.
-    // Starting a little early only costs scanning time, starting late loses
-    // payments.
-    const uint64_t margin = 7ULL * 24 * 3600 / MW_BLOCK_TIME_SEC;
-
-    uint64_t t = birthday_decode(seed->birthday);
-    if (t < MW_POLYSEED_EPOCH) t = MW_POLYSEED_EPOCH;
-    uint64_t height = fork_block + (t > fork_time ? (t - fork_time) / MW_BLOCK_TIME_SEC : 0);
-    height = (height > margin) ? height - margin : 0;
-    if (height > 0xFFFFFFFFULL) {
-        height = 0xFFFFFFFFULL;
-    }
-    return (uint32_t)height;
+    const uint32_t margin = 7u * 720u;
+    const uint32_t h = mw_height_at(birthday_decode(seed->birthday), net);
+    return h > margin ? h - margin : 0;
 }

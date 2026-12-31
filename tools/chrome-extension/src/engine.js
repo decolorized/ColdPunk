@@ -185,7 +185,10 @@ export class Engine extends EventTarget {
       let file = await this.#outputs();
       if (file.length > maxPayload) file = fromHex(await this.w.exportOutputs(false));
       if (file.length > maxPayload) fail('tooBig');
-      const KI = 1, answer = await this.#ask(device, file, KI, opt);
+      // Block numbers for the device's creation block: how far the scan is, where it began, the first payment.
+      const paid = (await this.w.getTxs({ includeOutputs: false })).map(t => t.getHeight()).filter(Boolean);
+      const chain = { tip: await this.w.getHeight(), from: this.wallet.meta.restoreHeight || 1, first: paid.length ? Math.min(...paid) : 0 };
+      const KI = 1, answer = await this.#ask(device, file, KI, { ...opt, chain });
       return this.#importKeyImages(answer);
     });
   }

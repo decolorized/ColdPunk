@@ -69,6 +69,8 @@ extern "C" {
 #define MW_KI_F_EXPORTED  0x01   // produced by a key image export
 #define MW_KI_F_SPENT     0x02   // an input of a transaction this device signed
 #define MW_KI_F_CHANGE    0x04   // change of a transaction this device signed
+#define MW_KI_F_PRE_RCT   0x08   // 0.3.74: from before RingCT, its global index
+                                 // counts another list and says nothing here
 
 // v0.3, the balance estimate (off with MW_ACC_OPT_NO_BALANCE):
 #define MW_KI_B_AMOUNT    0x01   // `amount` is known
@@ -155,6 +157,22 @@ mw_err_t mw_ki_cache_open(uint32_t wallet_id, uint8_t variant,
 // Wipes the RAM copy (does not save).
 void     mw_ki_cache_close(void);
 bool     mw_ki_cache_is_open(void);
+
+// 0.3.74, the wallet's first payment: the lowest global index of the known
+// outputs (it grows with the blocks). *pre_rct: some are from before RingCT,
+// so the index means nothing. *whole: the first transfer of the online wallet
+// is among them, i.e. nothing it found earlier is missing here (Feather
+// leaves out outputs whose key images it has unless "Export all outputs" is
+// ticked). false when no output with an index is known.
+bool     mw_ki_cache_first_output(uint64_t* gidx, bool* pre_rct, bool* whole);
+// The creation block learned from it, in thousands of blocks, kept in this
+// container because it is per passphrase variant: the directory record of a
+// wallet must not tell that a passphrase wallet exists. 0 = none.
+#define MW_KI_BIRTH_UNIT 1000u
+#define MW_KI_BIRTH_KEEP 0xFFFFu  // the user refused the learned block: the record
+                                  // stays in force and is not asked about again
+uint16_t mw_ki_cache_birth(void);
+void     mw_ki_cache_set_birth(uint16_t thousands);
 uint32_t mw_ki_cache_count(void);
 // True when the file found on open was an older copy than the one last
 // saved (rollback); the cache was started empty instead.

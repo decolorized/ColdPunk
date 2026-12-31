@@ -59,6 +59,7 @@
 #include "../monero/file_formats.h"
 #include "../monero/key_image.h"
 #include "../monero/mnemonic.h"
+#include "../monero/heights.h"
 #include "../monero/foreign_seed.h"
 #include "../monero/slip39.h"
 #include "../monero/sign.h"
@@ -192,18 +193,18 @@ static bool ask_pp_hint(char* out, size_t cap) {
     }
 }
 
-// The device has no clock. A polyseed carries its birthday, which sets where
-// a restore starts scanning: ask for the current year and month once
-// ("2026-10" or "2026 10"); an empty answer keeps the epoch (scan from 2021).
-// Returns the unix time of the first day of that month, 0 when unknown.
-static uint64_t ask_birth_month(void) {
+static mw_network_t active_network(void);
+
+// Asks for a year and month ("2026-10" or "2026 10"). Returns the unix time
+// of the first day of that month, 0 when nothing was typed.
+static uint64_t ask_month(const char* title, const char* hint) {
     char in[16];
     for (;;) {
         memset(in, 0, sizeof(in));
-        if (ask_number(TX(XSTR_BIRTH_MONTH), TX(XSTR_DATE_YM_HINT), TX(XSTR_DATE_YM_FMT), in, sizeof(in)) != MW_OK || !in[0]) return 0;
+        if (ask_number(title, hint, TX(XSTR_DATE_YM_FMT), in, sizeof(in)) != MW_OK || !in[0]) return 0;
         unsigned y = 0, m = 0;
-        if (sscanf(in, "%u%*[-./ ]%u", &y, &m) == 2 && y >= 2021 && y <= 2200 &&
-            m >= 1 && m <= 12) {
+        if (sscanf(in, "%u%*[-./ ]%u", &y, &m) == 2 && (y > 2014 || (y == 2014 && m >= 4)) &&
+            y <= 2100 && m >= 1 && m <= 12) {
             // days_from_civil (H. Hinnant), month start.
             const int yy = (int)y - (m <= 2 ? 1 : 0);
             const int era = yy / 400;
@@ -214,7 +215,112 @@ static uint64_t ask_birth_month(void) {
             const long days = (long)era * 146097 + (long)doe - 719468;
             return (uint64_t)days * 86400ull;
         }
-        mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_BIRTH_MONTH_BAD));
+        mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_BIRTH_DATE_BAD));
+    }
+}
+
+// ---- 0.3.74: the creation block ------------------------------------------
+// The device has no clock and no network. The newest block it knows: the
+// firmware's own table, or later when a wallet program or the user said so.
+static uint32_t known_tip(void) {
+    const uint32_t top = mw_height_top(), told = mw_wallet_store_last_height();
+    return told > top && told - top <= MW_HEIGHT_AHEAD ? told : top;
+}
+
+// Remembers a later block; a directory write only once a week of blocks.
+static void note_tip(uint32_t height) {
+    const uint32_t known = known_tip();
+    if (height < known + 7u * 720u || height - mw_height_top() > MW_HEIGHT_AHEAD) return;
+    if (mw_wallet_store_set_last_height(height) == MW_OK)
+        MW_LOGI("wallet", "newest known block: %u", (unsigned)height);
+}
+
+// A block by number, checked by the user against its date. false = back.
+static bool ask_block(mw_network_t net, uint32_t* out) {
+    char txt[16];
+    for (;;) {
+        memset(txt, 0, sizeof(txt));
+        if (ask_number(T(STR_RESTORE_HEIGHT), TX(XSTR_RESTORE_HEIGHT_HINT), NULL, txt, sizeof(txt)) != MW_OK || !txt[0])
+            return false;
+        const unsigned long long v = strtoull(txt, NULL, 10);
+        if (v == 0) { *out = 0; return true; }
+        if (v > (unsigned long long)mw_height_top() + MW_HEIGHT_AHEAD) {
+            mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_BIRTH_BLOCK_BAD));
+            continue;
+        }
+        char when[8], msg[256];
+        mw_height_month((uint32_t)v, net, when);
+        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_CHECK), (unsigned)v, when,
+                 (unsigned)mw_height_export((uint32_t)v));
+        if (!mw_ui_confirm(TX(XSTR_BIRTH_ITEM), msg, TX(XSTR_YES), TX(XSTR_NO))) continue;
+        *out = (uint32_t)v;
+        return true;
+    }
+}
+
+// The creation block of a wallet made on this device now. Nothing can have
+// been paid to it before the newest block the device knows of.
+static bool s_birth_typed;      // the last ask_birth_*(): the user typed a block or date
+static uint32_t ask_birth_new(void) {
+    s_birth_typed = false;
+    const mw_network_t net = active_network();
+    const bool known = net == MW_NET_MAINNET;       // the tables are its
+    const uint32_t tip = known ? known_tip() : 0;
+    char first[64], when[8];
+    if (known) {
+        char msg[400];
+        mw_height_month(tip, net, when);
+        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_NEW_INFO), (unsigned)tip, when);
+        mw_ui_message(TX(XSTR_BIRTH_ITEM), msg);
+        snprintf(first, sizeof(first), TX(XSTR_BIRTH_FROM_KNOWN), (unsigned)tip, when);
+    } else {
+        snprintf(first, sizeof(first), "%s", TX(XSTR_BIRTH_DUNNO));
+    }
+    const char* items[] = { first, TX(XSTR_BIRTH_BY_DATE), TX(XSTR_BIRTH_BY_BLOCK) };
+    for (;;) {
+        const int c = mw_ui_choose(TX(XSTR_BIRTH_NEW_Q), items, 3, 0);
+        if (c <= 0) return tip;
+        uint32_t h = 0;
+        if (c == 1) {
+            const uint64_t t = ask_month(TX(XSTR_BIRTH_MONTH), TX(XSTR_DATE_YM_HINT));
+            if (!t) continue;
+            h = mw_height_at(t, net);
+            if (known && h > mw_height_top() + MW_HEIGHT_AHEAD) {
+                mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_BIRTH_DATE_BAD));
+                continue;
+            }
+        } else if (!ask_block(net, &h)) {
+            continue;
+        }
+        if (known) note_tip(h);
+        s_birth_typed = h > tip;
+        return h > tip ? h : tip;
+    }
+}
+
+// The creation block of a wallet that may have a past. 0 = not known.
+static uint32_t ask_birth_old(void) {
+    s_birth_typed = false;
+    const mw_network_t net = active_network();
+    mw_ui_message(TX(XSTR_BIRTH_ITEM), TX(XSTR_BIRTH_ASK_INFO));
+    const char* items[] = { TX(XSTR_BIRTH_BY_DATE), TX(XSTR_BIRTH_BY_BLOCK), TX(XSTR_BIRTH_DUNNO) };
+    for (;;) {
+        const int c = mw_ui_choose(TX(XSTR_BIRTH_NEW_Q), items, 3, 0);
+        uint32_t h = 0;
+        if (c == 0) {
+            const uint64_t t = ask_month(TX(XSTR_BIRTH_DATE), TX(XSTR_BIRTH_DATE_HINT));
+            if (!t) continue;
+            h = mw_height_at(t, net);
+            if (h > mw_height_top() + MW_HEIGHT_AHEAD) {
+                mw_ui_message(T(STR_ERR_GENERIC), TX(XSTR_BIRTH_DATE_BAD));
+                continue;
+            }
+        } else if (c == 1) {
+            if (!ask_block(net, &h)) continue;
+        }
+        s_birth_typed = h != 0;
+        if (h == 0) mw_ui_message(TX(XSTR_BIRTH_ITEM), TX(XSTR_BIRTH_UNKNOWN_OK));
+        return h;
     }
 }
 
@@ -242,19 +348,26 @@ static bool address_string(const mw_account_keys_t* keys, char* str, size_t cap)
     return mw_address_encode(&addr, str, cap) == MW_OK;
 }
 
-// task 3: the address as text, and separately as a single static QR code.
-static void show_address_text(const mw_account_keys_t* keys) {
-    char str[MW_ADDRESS_STR_MAX];
-    if (address_string(keys, str, sizeof(str))) mw_ui_text_view(TX(XSTR_ADDRESS), str);
+// 0.3.74 (owner): the code and the text of one string behind one menu item. A
+// tiny screen has no room for both and asks which.
+static void show_code_text(const char* title, const char* text) {
+    if (mw_metrics()->tier == MW_TIER_TINY) {
+        const char* items[] = { "QR", TX(XSTR_SHOW_TEXT) };
+        const int c = mw_ui_choose(title, items, 2, 0);
+        if (c == 0) mw_screen_qr_static_run(title, text);
+        if (c == 1) mw_ui_text_view(title, text);
+        return;
+    }
+    while (mw_screen_qr_text_run(title, text) && !lock_requested()) mw_ui_text_view(title, text);
 }
 
-static void show_address_qr(const mw_account_keys_t* keys) {
+static void show_address(const mw_account_keys_t* keys) {
     char str[MW_ADDRESS_STR_MAX];
-    if (address_string(keys, str, sizeof(str))) mw_screen_qr_static_run(TX(XSTR_ADDRESS), str);
+    if (address_string(keys, str, sizeof(str))) show_code_text(TX(XSTR_ADDRESS), str);
 }
 
 // The private view key: explicit request, warning first, own screen.
-static void show_view_key(const mw_account_keys_t* keys, bool qr) {
+static void show_view_key(const mw_account_keys_t* keys) {
     if (keys->view_only && mw_sc_is_zero(&keys->sec.view)) return;
     if (!mw_ui_confirm(TX(XSTR_VIEWKEY_TITLE), TX(XSTR_VIEWKEY_WARN),
                        TX(XSTR_YES), TX(XSTR_NO))) {
@@ -262,10 +375,22 @@ static void show_view_key(const mw_account_keys_t* keys, bool qr) {
     }
     char hex[65];
     hex32(keys->sec.view.b, hex);
-    MW_LOGI("wallet", "private view key shown on the screen (%s)", qr ? "QR" : "text");
-    if (qr) mw_screen_qr_static_run(TX(XSTR_VIEWKEY_TITLE), hex);
-    else    mw_ui_text_view(TX(XSTR_VIEWKEY_TITLE), hex);
+    MW_LOGI("wallet", "private view key shown on the screen");
+    show_code_text(TX(XSTR_VIEWKEY_TITLE), hex);
     mw_memzero(hex, sizeof(hex));
+}
+
+// 0.3.74: address, view key and creation block in one code: Feather's
+// "restore from keys" page and the ColdPunk web wallet read it.
+static void show_pc_qr(const mw_account_keys_t* keys, const char* name, uint32_t height) {
+    if (mw_sc_is_zero(&keys->sec.view)) return;
+    if (!mw_ui_confirm(TX(XSTR_WL_PC_QR), TX(XSTR_VIEWKEY_WARN), TX(XSTR_YES), TX(XSTR_NO))) return;
+    static char json[480];                // off the flow stack; wiped below
+    size_t len = 0;
+    const mw_err_t e = mw_ops_viewonly_qr(keys, active_network(), name, height, json, sizeof(json), &len);
+    if (e == MW_OK) mw_screen_qr_static_run(TX(XSTR_WL_PC_QR), json);
+    else            mw_ui_message(T(STR_ERR_GENERIC), mw_err_str(e));
+    mw_memzero(json, sizeof(json));
 }
 
 // ===========================================================================
@@ -739,6 +864,8 @@ static mw_err_t store_seed_wallet(const char* name, mw_seed_type_t type,
                                 with_pp ? pass : "", with_pp ? &pp : NULL, id);
     }
     slow_progress_end();
+    // 0.3.74: a block of the device or of the phrase, not of the user.
+    if (e == MW_OK && !s_birth_typed) (void)mw_wallet_set_restore_height(*id, restore_height, false);
     if (e == MW_OK && shown) *shown = pp;
     mw_memzero(&pp, sizeof(pp));
     return e;
@@ -868,12 +995,14 @@ static mw_err_t flow_create_wallet(void) {
         memcpy(material, sk.b, 32);
         mw_memzero(&sk, sizeof(sk));
         material_len = 32;
+        restore_height = ask_birth_new();
         e = mw_legacy_seed_encode(material, wl, indices);
     } else {
-        e = mw_polyseed_create(entropy, sizeof(entropy), ask_birth_month(), 0, &ps);
+        restore_height = ask_birth_new();
+        const uint64_t born = restore_height ? mw_height_time(restore_height, active_network()) : 0;
+        e = mw_polyseed_create(entropy, sizeof(entropy), born, 0, &ps);
         if (e == MW_OK) e = mw_polyseed_encode(&ps, wl, indices);
         if (e == MW_OK) e = mw_polyseed_pack(&ps, material, sizeof(material), &material_len);
-        if (e == MW_OK) restore_height = mw_polyseed_restore_height(&ps, active_network());
     }
     mw_memzero(entropy, sizeof(entropy));
     if (e != MW_OK) { ui_err(e); goto fail; }
@@ -905,7 +1034,7 @@ static mw_err_t flow_create_wallet(void) {
             type == MW_SEED_POLYSEED ? "polyseed" : "legacy 25 words");
 
     // The address of the wallet the user will use, to compare with Feather.
-    show_address_text(&keys);
+    show_address(&keys);
     mw_ui_message(T(STR_SUCCESS), TX(XSTR_WALLET_CREATED));
     e = MW_OK;
 
@@ -968,7 +1097,6 @@ static mw_err_t hex_result(int r, bool required, bool* filled) {
 
 static mw_err_t flow_import_keys(void) {
     char        name[WALLET_NAME_LEN];
-    char        height_txt[16];
     mw_seckey_t spend, view;
     mw_pubkey_t spend_pub;
     mw_account_keys_t keys;
@@ -979,7 +1107,6 @@ static mw_err_t flow_import_keys(void) {
     int         r;
 
     memset(name, 0, sizeof(name));
-    memset(height_txt, 0, sizeof(height_txt));
     memset(&spend, 0, sizeof(spend));
     memset(&view, 0, sizeof(view));
     memset(&spend_pub, 0, sizeof(spend_pub));
@@ -1025,9 +1152,7 @@ static mw_err_t flow_import_keys(void) {
         mw_ui_message(TX(XSTR_IMPORT_KEYS), TX(XSTR_KEY_VIEW_ONLY));
     }
 
-    if (ask_number(T(STR_RESTORE_HEIGHT), TX(XSTR_RESTORE_HEIGHT_HINT), NULL, height_txt, sizeof(height_txt)) == MW_OK) {
-        restore_height = (uint32_t)strtoul(height_txt, NULL, 10);
-    }
+    restore_height = ask_birth_old();
 
     e = mw_wallet_create_from_keys(name, have_spend ? &spend : NULL,
                                    have_view ? &view : NULL,
@@ -1036,7 +1161,7 @@ static mw_err_t flow_import_keys(void) {
     mw_wallet_set_active(id);
     MW_LOGI("wallet", "wallet imported from keys (%s)", have_spend ? "full" : "view-only");
 
-    if (mw_wallet_load_keys(id, "", &keys) == MW_OK) show_address_text(&keys);
+    if (mw_wallet_load_keys(id, "", &keys) == MW_OK) show_address(&keys);
     mw_ui_message(T(STR_SUCCESS), TX(XSTR_WALLET_CREATED));
     e = MW_OK;
 
@@ -1046,7 +1171,6 @@ fail:
     mw_memzero(&view, sizeof(view));
     mw_memzero(&spend_pub, sizeof(spend_pub));
     mw_memzero(name, sizeof(name));
-    mw_memzero(height_txt, sizeof(height_txt));
     mw_session_wipe_input();
     return e;
 }
@@ -1220,7 +1344,7 @@ static int foreign_address_check(const uint8_t legacy[32], bool offer_other) {
     mw_account_keys_t keys;
     memset(&keys, 0, sizeof(keys));
     if (mw_seed_to_keys(MW_SEED_MONERO_LEGACY, legacy, 32, "", &keys) != MW_OK) return -1;
-    show_address_text(&keys);
+    show_address(&keys);
     mw_memzero(&keys, sizeof(keys));
     const char* items[] = { TX(XSTR_IMP_ADDR_OK), T(STR_CANCEL), TX(XSTR_IMP_ADDR_OTHER) };
     const int c = mw_ui_choose(TX(XSTR_IMP_ADDR_Q), items, offer_other ? 3 : 2, 0);
@@ -1232,15 +1356,11 @@ static int foreign_address_check(const uint8_t legacy[32], bool offer_other) {
 // Restore height, then the usual storing as a legacy wallet.
 static mw_err_t store_foreign_wallet(const char* name, const uint8_t legacy[32],
                                      const char* how) {
-    char     height_txt[16];
     uint32_t restore_height = 0;
     uint32_t id = 0;
     mw_account_keys_t keys;
     memset(&keys, 0, sizeof(keys));
-    memset(height_txt, 0, sizeof(height_txt));
-    if (ask_number(T(STR_RESTORE_HEIGHT), TX(XSTR_RESTORE_HEIGHT_HINT), NULL, height_txt, sizeof(height_txt)) == MW_OK) {
-        restore_height = (uint32_t)strtoul(height_txt, NULL, 10);
-    }
+    restore_height = ask_birth_old();
     mw_err_t e = store_seed_wallet(name, MW_SEED_MONERO_LEGACY, legacy, 32,
                                    restore_height, "", &id, &keys);
     if (e != MW_OK) { ui_err(e); goto out; }
@@ -1479,7 +1599,6 @@ fail:
 static mw_err_t flow_import_wallet(void) {
     char     name[WALLET_NAME_LEN];
     char     pass[MW_PASSPHRASE_MAX];
-    char     height_txt[16];
     uint16_t indices[MW_MAX_SEED_WORDS];
     uint8_t  material[MW_POLYSEED_BLOB_MAX];
     size_t   material_len = 0;
@@ -1535,6 +1654,7 @@ static mw_err_t flow_import_wallet(void) {
                 e = mw_polyseed_pack(&ps, material, sizeof(material), &material_len);
                 if (e != MW_OK) { ui_err(e); goto fail; }
                 restore_height = mw_polyseed_restore_height(&ps, active_network());
+                s_birth_typed = false;
             }
         }
         if (e == MW_OK) {
@@ -1584,10 +1704,12 @@ static mw_err_t flow_import_wallet(void) {
     }
 
     if (type == MW_SEED_MONERO_LEGACY) {
-        memset(height_txt, 0, sizeof(height_txt));
-        if (ask_number(T(STR_RESTORE_HEIGHT), TX(XSTR_RESTORE_HEIGHT_HINT), NULL, height_txt, sizeof(height_txt)) == MW_OK) {
-            restore_height = (uint32_t)strtoul(height_txt, NULL, 10);
-        }
+        restore_height = ask_birth_old();
+    } else if (ps.birthday == 0) {
+        // 0.3.74: the phrase carries no date ("skipped" at its creation, or
+        // made in its first month): polyseed began in 2021-11 anyway.
+        const uint32_t h = ask_birth_old();
+        if (h > restore_height) restore_height = h;
     }
 
     {
@@ -1604,7 +1726,7 @@ static mw_err_t flow_import_wallet(void) {
     MW_LOGI("wallet", "wallet imported (%s)",
             type == MW_SEED_POLYSEED ? "polyseed" : "legacy 25 words");
 
-    show_address_text(&keys);
+    show_address(&keys);
     mw_ui_message(T(STR_SUCCESS), TX(XSTR_WALLET_CREATED));
     e = MW_OK;
 
@@ -1635,6 +1757,32 @@ static struct {
 static mw_network_t active_network(void) {
     if (s_open.open) return (mw_network_t)mw_wallet_network(s_open.id);
     return mw_ui_settings()->network;
+}
+
+// 0.3.74: the block of the wallet's first known payment, never later than the
+// real one; 0 when the device cannot tell.
+static uint32_t first_payment(uint32_t* upper, bool* whole) {
+    uint64_t gidx = 0;
+    bool old = false;
+    if (upper) *upper = 0;
+    if (whole) *whole = false;
+    if (active_network() != MW_NET_MAINNET || !mw_ki_cache_first_output(&gidx, &old, whole)) return 0;
+    if (old) {                              // RingCT began at 1220516
+        if (upper) *upper = 1600000u;
+        return 1;
+    }
+    return mw_height_of_output(gidx, upper);
+}
+
+// The creation block in force for the open wallet: what was learned from its
+// payments, or what is in its record; never above a payment it has. 0 = not
+// known.
+static uint32_t birth_block(void) {
+    const uint16_t k = mw_ki_cache_birth();
+    uint32_t h = (k && k != MW_KI_BIRTH_KEEP) ? (uint32_t)k * MW_KI_BIRTH_UNIT : s_open.restore_height;
+    const uint32_t first = first_payment(NULL, NULL);
+    if (h && first && first < h) h = first;
+    return h;
 }
 
 extern "C" void mw_shell_info(char* name, size_t cap, uint8_t* variant, uint8_t* network) {
@@ -1855,8 +2003,55 @@ static void cache_full_warning(void) {
 
 static int classify_file(const uint8_t* data, size_t len, char* why, size_t cap);
 
+// 0.3.74 (owner, 2026-12-30): an outputs export was just read. The creation
+// block lies well before the first payment: one nobody typed moves up to that
+// payment by itself, one typed by the user is asked about, once - "Keep" is
+// remembered. Nothing happens while the first output of the online wallet is
+// missing here, nor when the program said (CHAIN) that its scan began later
+// than the block this device gave it.
+static void learn_birth(const mw_link_chain_t* said, bool have) {
+    uint32_t upper = 0;
+    bool whole = false;
+    uint32_t first = first_payment(&upper, &whole);
+    const uint32_t cur = birth_block();
+    const uint16_t learned = mw_ki_cache_birth();
+    const bool scan_known = have && said->scan_from;
+    if (!first || !whole || learned == MW_KI_BIRTH_KEEP) return;
+    if (scan_known) {
+        if (said->scan_from > (cur ? cur : 1u)) return;
+        if (said->first > first && said->first <= upper)
+            first = said->first;                   // the program knows it exactly
+    }
+    first = first / MW_KI_BIRTH_UNIT * MW_KI_BIRTH_UNIT;
+    if (first < cur + 5000u) return;               // a week: no real difference
+    char when[8], msg[400];
+    mw_height_month(first, active_network(), when);
+    const wallet_entry_t* w = mw_wallet_get(s_open.id);
+    const bool typed = !learned && cur && !(w && (w->bal_flags & MW_BIRTH_AUTO));
+    if (typed) {
+        char set[8];
+        mw_height_month(cur, active_network(), set);
+        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_ASK_MOVE), (unsigned)cur, set, (unsigned)first, when,
+                 scan_known ? "" : TX(XSTR_BIRTH_ASK_SCAN));
+        const bool yes = mw_ui_confirm(TX(XSTR_BIRTH_ITEM), msg, TX(XSTR_BIRTH_CHANGE), TX(XSTR_BIRTH_KEEP));
+        if (lock_requested()) return;              // no answer: asked next time
+        if (!yes) {
+            mw_ki_cache_set_birth(MW_KI_BIRTH_KEEP);
+            (void)ki_save();
+            return;
+        }
+    }
+    mw_ki_cache_set_birth((uint16_t)(first / MW_KI_BIRTH_UNIT));
+    (void)ki_save();
+    MW_LOGI("wallet", "creation block moved to the first payment: %u", (unsigned)first);
+    snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_LEARNED), (unsigned)first, when);
+    mw_ui_message_timeout(TX(XSTR_BIRTH_ITEM), msg, MW_NOTE_MS);
+}
+
 static void handle_outputs(const mw_account_keys_t* keys, uint8_t* file, size_t len,
                            uint8_t* out, result_sink_t* sink) {
+    mw_link_chain_t chain;                         // said just before this file
+    const bool have_chain = mw_link_chain_take(&chain) && sink == &s_link_sink;
     mw_ops_error_t er;
     mw_ki_export_info_t info;
     size_t plain_len = 0;
@@ -1951,6 +2146,8 @@ static void handle_outputs(const mw_account_keys_t* keys, uint8_t* file, size_t 
     mw_ui_message_timeout(T(STR_SUCCESS), msg, notes ? MW_NOTE_MS : MW_SUCCESS_MS);
     mw_memzero(msg, sizeof(msg));
     cache_full_warning();
+    if (have_chain && active_network() == MW_NET_MAINNET) note_tip(chain.tip);
+    learn_birth(&chain, have_chain);
 }
 
 // The signed transactions go to the wallet's list (v0.3; nothing is kept
@@ -2173,7 +2370,7 @@ static void handle_request(const mw_account_keys_t* keys, uint8_t req) {
     }
     const unsigned what = vk ? MW_EXPORT_VIEW_KEY : pk ? MW_EXPORT_PUBKEYS : 0u;
     const mw_err_t e = mw_ops_wallet_export_ex(keys, active_network(), s_open.name,
-                                               s_open.restore_height, what, json,
+                                               mw_height_export(birth_block()), what, json,
                                                sizeof(json), &len);
     if (e == MW_OK) {
         const mw_err_t pe = mw_link_outbox_put(MW_FILE_KIND_WALLET_EXPORT,
@@ -3126,7 +3323,7 @@ static void sd_export_view_key(const mw_account_keys_t* keys) {
     size_t len = 0;
     if (e == MW_OK) {
         e = mw_ops_viewonly_text(keys, active_network(), s_open.name,
-                                 s_open.restore_height, text, sizeof(text), &len);
+                                 mw_height_export(birth_block()), text, sizeof(text), &len);
     }
     if (e == MW_OK) e = mw_sd_write_file(name, (const uint8_t*)text, len);
     mw_memzero(text, sizeof(text));
@@ -3189,6 +3386,66 @@ static const char* net_label(mw_network_t n) {
     case MW_NET_STAGENET: return TX(XSTR_NET_STAGE);
     default:              return TX(XSTR_NET_MAIN);
     }
+}
+
+// 0.3.74: shows the creation block and changes it.
+static void birth_menu(uint32_t id) {
+    const mw_network_t net = active_network();
+    char msg[400], when[8];
+    const uint32_t cur = birth_block(), first = first_payment(NULL, NULL);
+    int n;
+    if (cur) {
+        mw_height_month(cur, net, when);
+        n = snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_IS), (unsigned)cur, when,
+                     (unsigned)mw_height_export(cur));
+    } else {
+        n = snprintf(msg, sizeof(msg), "%s", TX(XSTR_BIRTH_IS_NONE));
+    }
+    if (first > 1u && n > 0 && (size_t)n < sizeof(msg)) {
+        mw_height_month(first, net, when);
+        snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_BIRTH_FIRST), (unsigned)first, when);
+    }
+    if (!mw_ui_confirm(TX(XSTR_BIRTH_ITEM), msg, TX(XSTR_BIRTH_CHANGE), T(STR_BACK))) return;
+    // The first payment, the block from before it was learned, or a new one.
+    const uint16_t learned = mw_ki_cache_birth();
+    const uint32_t take = first / MW_KI_BIRTH_UNIT * MW_KI_BIRTH_UNIT, prev = s_open.restore_height;
+    char a[64], b[64];
+    const char* items[3];
+    int act[3], cnt = 0;
+    if (take > cur) {
+        snprintf(a, sizeof(a), TX(XSTR_BIRTH_TAKE_FIRST), (unsigned)take);
+        items[cnt] = a; act[cnt++] = 0;
+    }
+    if (learned && learned != MW_KI_BIRTH_KEEP && prev < cur) {
+        if (prev) snprintf(b, sizeof(b), TX(XSTR_BIRTH_BACK), (unsigned)prev);
+        else      snprintf(b, sizeof(b), "%s", TX(XSTR_BIRTH_BACK_NONE));
+        items[cnt] = b; act[cnt++] = 1;
+    }
+    items[cnt] = TX(XSTR_BIRTH_OTHER); act[cnt++] = 2;
+    const int c = cnt > 1 ? mw_ui_choose(TX(XSTR_BIRTH_ITEM), items, cnt, 0) : 0;
+    if (c < 0 || c >= cnt) return;
+    uint32_t h = prev;
+    uint16_t mark = MW_KI_BIRTH_KEEP;
+    if (act[c] == 0) {
+        mw_height_month(take, net, when);
+        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_TAKE_Q), (unsigned)take, when);
+        if (!mw_ui_confirm(TX(XSTR_BIRTH_ITEM), msg, TX(XSTR_YES), TX(XSTR_NO))) return;
+        mark = (uint16_t)(take / MW_KI_BIRTH_UNIT);
+    } else if (act[c] == 2) {
+        h = ask_birth_old();
+        if (lock_requested()) return;
+        // The first payment may move it again, or ask about it.
+        mark = 0;
+    }
+    const mw_err_t e = act[c] == 2 ? mw_wallet_set_restore_height(id, h, h != 0) : MW_OK;
+    if (e != MW_OK) { ui_err(e); return; }
+    s_open.restore_height = h;
+    mw_ki_cache_set_birth(mark);
+    if (mw_ki_cache_dirty()) (void)ki_save();
+    MW_LOGI("wallet", "creation block set to %u", (unsigned)birth_block());
+    if (act[c] == 2 && !h) return;                 // ask_birth_old() explained it
+    snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_SAVED), (unsigned)mw_height_export(birth_block()));
+    mw_ui_message(T(STR_SUCCESS), msg);
 }
 
 static void change_network(uint32_t id) {
@@ -3663,12 +3920,14 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
     // Leftovers from before the wallet was open are not for this wallet.
     for (int k = 0; k < MW_FILE_KIND_COUNT; ++k) mw_link_inbox_clear((mw_file_kind_id_t)k);
     (void)mw_link_request_take();
+    (void)mw_link_chain_take(NULL);
     link_state(MW_LINK_STATE_WALLET);
     MW_LOGI("wallet", "wallet '%s' open, %u known key images: ready for files",
             s_open.name, (unsigned)mw_ki_cache_count());
 
-    enum { WA_ADDR = 0, WA_ADDR_QR, WA_BALANCE, WA_VK, WA_VK_QR, WA_QR, WA_AUDIO, WA_BLE, WA_SD, WA_SD_VK,
-           WA_OPEN_PP, WA_PP_CLOSE, WA_PIN, WA_RENAME, WA_PP_HINT, WA_NETWORK,
+    // Bluetooth first (owner, 0.3.74): it is switched on here every time.
+    enum { WA_BLE = 0, WA_ADDR, WA_BALANCE, WA_VK, WA_PC_QR, WA_QR, WA_AUDIO, WA_SD, WA_SD_VK,
+           WA_OPEN_PP, WA_PP_CLOSE, WA_PIN, WA_RENAME, WA_PP_HINT, WA_BIRTH, WA_NETWORK,
            WA_CHECK_SEED, WA_SPACE, WA_DELETE, WA_COUNT };
     // SD card files only on boards with a card slot.
     const bool with_sd = mw_hal_caps()->has_sd;
@@ -3682,18 +3941,22 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
 
         char net_item[48];
         snprintf(net_item, sizeof(net_item), TX(XSTR_WL_NETWORK), net_label(active_network()));
+        char birth_item[64];
+        const uint32_t born = birth_block();
+        if (born) snprintf(birth_item, sizeof(birth_item), TX(XSTR_BIRTH_ITEM_AT), (unsigned)born);
+        else      snprintf(birth_item, sizeof(birth_item), "%s", TX(XSTR_BIRTH_ITEM_NONE));
         const char* all_items[WA_COUNT] = {
-            TX(XSTR_WL_ADDR_TEXT), TX(XSTR_WL_ADDR_QR), TX(XSTR_WL_BALANCE), TX(XSTR_WL_VK_TEXT),
-            TX(XSTR_WL_VK_QR), TX(XSTR_WL_QR), TX(XSTR_AU_ITEM), TX(XSTR_BLE_ITEM), TX(XSTR_WL_SD), TX(XSTR_WL_SD_VK), TX(XSTR_WL_OPEN_PP),
+            TX(XSTR_BLE_ITEM), TX(XSTR_WL_ADDR_TEXT), TX(XSTR_WL_BALANCE), TX(XSTR_WL_VK_TEXT),
+            TX(XSTR_WL_PC_QR), TX(XSTR_WL_QR), TX(XSTR_AU_ITEM), TX(XSTR_WL_SD), TX(XSTR_WL_SD_VK), TX(XSTR_WL_OPEN_PP),
             TX(XSTR_WL_PP_CLOSE), TX(XSTR_WL_PIN), TX(XSTR_WL_RENAME),
-            TX(XSTR_PP_HINT), net_item, TX(XSTR_CHECK_SEED), TX(XSTR_FREE_SPACE),
+            TX(XSTR_PP_HINT), birth_item, net_item, TX(XSTR_CHECK_SEED), TX(XSTR_FREE_SPACE),
             T(STR_WALLET_DELETE)
         };
         const char* all_icons[WA_COUNT] = {
-            LV_SYMBOL_HOME, LV_SYMBOL_IMAGE, LV_SYMBOL_LIST, LV_SYMBOL_EYE_OPEN, LV_SYMBOL_IMAGE,
-            LV_SYMBOL_IMAGE, LV_SYMBOL_AUDIO, LV_SYMBOL_BLUETOOTH, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD,
+            LV_SYMBOL_BLUETOOTH, LV_SYMBOL_HOME, LV_SYMBOL_LIST, LV_SYMBOL_EYE_OPEN,
+            LV_SYMBOL_IMAGE, LV_SYMBOL_IMAGE, LV_SYMBOL_AUDIO, LV_SYMBOL_SD_CARD, LV_SYMBOL_SAVE, LV_SYMBOL_KEYBOARD,
             LV_SYMBOL_CLOSE, LV_SYMBOL_SETTINGS, LV_SYMBOL_EDIT,
-            LV_SYMBOL_KEYBOARD, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_DRIVE, LV_SYMBOL_TRASH
+            LV_SYMBOL_KEYBOARD, LV_SYMBOL_BELL, LV_SYMBOL_SHUFFLE, LV_SYMBOL_OK, LV_SYMBOL_DRIVE, LV_SYMBOL_TRASH
         };
         const wallet_entry_t* we = mw_wallet_get(id);
         const bool has_seed = we && (we->wallet_type == MW_SEED_MONERO_LEGACY ||
@@ -3714,6 +3977,8 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
             if (a == WA_AUDIO && !(mw_hal_caps()->has_audio && mw_audio_available())) continue;
             // 0.3.39: Bluetooth only in a build with LINKS=...,ble.
             if (a == WA_BLE && !mw_ble_available()) continue;
+            // Too dense for a tiny screen (57 modules and more).
+            if (a == WA_PC_QR && (mw_sc_is_zero(&keys->sec.view) || mw_metrics()->tier == MW_TIER_TINY)) continue;
             // A view-only record without the key has nothing to export.
             if (a == WA_SD_VK && mw_sc_is_zero(&keys->sec.view)) continue;
             // 0.3.5: "Open passphrase" in EVERY wallet (nothing shows whether
@@ -3770,10 +4035,10 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         }
         focus = r;
         switch ((r >= 0 && r < shown) ? action[r] : -1) {
-        case WA_ADDR:    show_address_text(keys); break;
-        case WA_ADDR_QR: show_address_qr(keys); break;
-        case WA_VK:      show_view_key(keys, false); break;
-        case WA_VK_QR:   show_view_key(keys, true); break;
+        case WA_ADDR:    show_address(keys); break;
+        case WA_VK:      show_view_key(keys); break;
+        case WA_PC_QR:   show_pc_qr(keys, s_open.name, mw_height_export(born)); break;
+        case WA_BIRTH:   birth_menu(id); break;
         case WA_SD:      sd_files_menu(keys); break;
         case WA_QR:      qr_exchange(keys); break;
         case WA_AUDIO:   audio_exchange(keys); break;

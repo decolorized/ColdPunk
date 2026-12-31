@@ -305,6 +305,7 @@ typedef struct {
     mw_page_t   page;
     const char* title;
     const char* text;
+    bool        with_text;      // a button that shows the text alone
     bool        done;
 } qrstatic_ctx_t;
 
@@ -317,6 +318,7 @@ static void qrstatic_finish(int32_t r) {
     mw_ui_modal_done(r);
 }
 static void qrstatic_close_cb(lv_event_t* e) { MW_UNUSED(e); qrstatic_finish(1); }
+static void qrstatic_text_cb(lv_event_t* e)  { MW_UNUSED(e); qrstatic_finish(2); }
 static void qrstatic_escape(void* user)     { MW_UNUSED(user); qrstatic_finish(1); }
 
 // Below this side a code with a full address gets hard to scan; the portrait
@@ -356,12 +358,16 @@ static void qrstatic_build(void* arg) {
     mw_ui_label(box, c->text, mw_style_mono());
 
     lv_obj_t* b;
+    lv_obj_t* bt = NULL;
     if (m->landscape) {
+        if (c->with_text) bt = qr_column_button(parent, TX(XSTR_SHOW_TEXT), qrstatic_text_cb);
         b = qr_column_button(parent, TX(XSTR_CLOSE), qrstatic_close_cb);
     } else {
         lv_obj_t* f = mw_ui_page_footer(&c->page);
+        if (c->with_text) bt = mw_ui_button(f, TX(XSTR_SHOW_TEXT), qrstatic_text_cb, NULL);
         b = mw_ui_button(f, TX(XSTR_CLOSE), qrstatic_close_cb, NULL);
     }
+    if (bt) mw_ui_focus_add(&c->page, bt);
     mw_ui_focus_add(&c->page, b);
     lv_group_focus_obj(b);
 
@@ -387,6 +393,15 @@ bool mw_screen_qr_static_run(const char* title, const char* text) {
     s_static.title = title ? title : TX(XSTR_SHOW_QR);
     s_static.text  = text;
     return mw_ui_modal_call(qrstatic_build, &s_static) == 1;
+}
+
+bool mw_screen_qr_text_run(const char* title, const char* text) {
+    if (!text || !text[0]) return false;
+    memset(&s_static, 0, sizeof(s_static));
+    s_static.title = title ? title : TX(XSTR_SHOW_QR);
+    s_static.text  = text;
+    s_static.with_text = true;
+    return mw_ui_modal_call(qrstatic_build, &s_static) == 2;
 }
 
 // ===========================================================================

@@ -9,6 +9,7 @@ import http from 'node:http'; import fs from 'node:fs'; import path from 'node:p
 import { build, cobsEncode, cobsDecode, parse as parseMsg } from '../src/link.js';
 import { makeNode } from './fakenode.mjs';
 import qrcode from 'qrcode-generator'; import decodeQR from 'qr/decode.js'; import { encode, Decoder } from '../src/ur.js';
+qrcode.stringToBytes = s => [...new TextEncoder().encode(s)];
 const { CHROME, DEVSIM, PAGE } = process.env, kind = process.argv[2] || 'hid', shots = process.argv[3], dist = path.resolve('dist');
 const le = b => Buffer.from(b, 'hex').reduceRight((n, x) => n * 256n + BigInt(x), 0n);
 const [sp, vw] = execFileSync(DEVSIM, ['--keys']).toString().trim().split('\n');
@@ -107,6 +108,9 @@ try {
     await click('Connect through a COM port'); await text('Protect the wallet'); const address = (await page.locator('.addr').innerText()).replace(/\s/g, ''); await click('Back'); await page.getByText('No USB?').click();
     await click('Scan QR'); await camera('https://example.org/'); await text('neither the address nor'); await camera(vw); await text('The view key is read'); await camera(address.slice(0, -1) + (address.endsWith('1') ? '2' : '1')); await text('neither the address nor'); await shot('1c-scan'); await camera(address);
     await text('Protect the wallet'); await camOff(); assert.equal((await page.locator('.addr').innerText()).replace(/\s/g, ''), address); step('address and view key by camera, camera switched off'); await click('Back');
+    // One code with everything (firmware 0.3.74, the one of Feather).
+    await page.getByText('No USB?').click(); await click('Scan QR'); await camera('{"primaryAddress":"' + address + '"}'); await text('neither the address nor'); await camera(JSON.stringify({ primaryAddress: address, privateViewKey: vw, restoreHeight: 3599000, walletName: 'Копилка' }));
+    await text('Protect the wallet'); await camOff(); assert.equal(await page.locator('input[type=number]').first().inputValue(), '3599000'); assert.equal(await page.locator('input[type=text]').first().inputValue(), 'Копилка'); step('one code: address, view key, creation block, name'); await click('Back');
   }
   await click({ hid: 'Connect by USB', serial: 'Connect through a COM port', ble: 'Connect by Bluetooth' }[kind]);
   const code = async () => { await page.locator('input.code').waitFor(); await page.waitForTimeout(100); return devLog.join('\n').match(/CODE \d{6}/g).at(-1).slice(5); };
@@ -125,7 +129,7 @@ try {
   await page.locator('input[type=number]').first().fill('0'); await page.locator('form select').selectOption(''); await page.getByRole('textbox', { name: 'Another node' }).fill(nodeUrl); await shot('2-setup');
   await click('Create'); await text('Check the balance with the device'); assert.match(await big(), /^≈ 2\.75/); await text('Up to date'); await shot('3-unsynced');
   assert(await page.getByRole('button', { name: 'Send', exact: true }).isDisabled()); step('scan, balance marked as unsure, sending off');
-  assert.equal(await page.locator('.mark').count(), 4 - 1); await click(check); await text('Key images received: 4'); await page.getByText('Check the balance with the device').waitFor({ state: 'detached' }); assert.match(await big(), /^2\.75/); assert.equal(await page.locator('.mark').count(), 0); await shot('4-home'); step('key images, the marks are gone');
+  assert.equal(await page.locator('.mark').count(), 4 - 1); await click(check); await text('Key images received: 4'); await page.getByText('Check the balance with the device').waitFor({ state: 'detached' }); assert.match(await big(), /^2\.75/); assert.equal(await page.locator('.mark').count(), 0); await shot('4-home'); { const c = devLog.map(l => /DEV chain tip=(\d+) from=(\d+) first=(\d+)/.exec(l)).find(Boolean); assert(c, 'the device was told of the chain'); assert.equal(+c[2], 1); assert(+c[3] > 1 && +c[1] >= +c[3], c[0]); console.log('  ', c[0]); } step('key images, the marks are gone');
   await click('Receive'); await text('Main address'); await shot('5-receive'); await click('New address'); await text('Address 1'); await click('← Back');
   const to = '888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H';
   const pay = async (addr, sum, note = '') => { await click('Send'); await page.getByLabel('Comment').fill(note); await page.locator('textarea').fill(addr); await page.locator('.amount input').fill(sum); await click('Continue'); };

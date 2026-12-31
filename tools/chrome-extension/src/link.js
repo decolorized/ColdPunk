@@ -10,7 +10,7 @@ const HDR = 20, MAX = 256 * 1024;
 export const VID = 0x303a, PIDS = [0x4024, 0x4025, 0x1001];
 export const KIND = { OUTPUTS: 0, KEYIMAGES: 1, UNSIGNED: 2, SIGNED: 3, EXPORT: 4, AUTO: 0xfe };
 export const STATE = { LOCKED: 0, MENU: 1, WALLET: 2, BUSY: 3 };
-const CMD = { INFO: 2, PUT: 3, GET: 4, STATUS: 5, CLEAR: 6, REQ: 7 };
+const CMD = { INFO: 2, PUT: 3, GET: 4, STATUS: 5, CLEAR: 6, REQ: 7, CHAIN: 8 };
 
 
 const CRC = new Uint32Array(256).map((_, i) => { for (let k = 0; k < 8; k++) i = i & 1 ? 0xedb88320 ^ (i >>> 1) : i >>> 1; return i; });
@@ -250,7 +250,17 @@ export class Device extends EventTarget {
     await this.clear(resultKind);
     return result;
   }
-  sendFile(file, resultKind, opt) { return this.exchange(() => this.#expect(0x83, CMD.PUT, KIND.AUTO, file, 60000), resultKind, opt, file); }
+  // What this wallet knows of the chain, said right before the outputs: the
+  // device keeps its creation block right by it. Firmware before 0.3.74 does
+  // not know the command and refuses it: nothing is lost then.
+  async chain({ tip, from, first }) {
+    const p = new Uint8Array(12), v = view(p);
+    v.setUint32(0, tip, true); v.setUint32(4, from, true); v.setUint32(8, first, true);
+    try { await this.#expect(0x83, CMD.CHAIN, 0, p); } catch (e) { if (!['refused', 'busy', 'notOpen'].includes(e.code)) throw e; }
+  }
+  sendFile(file, resultKind, opt) {
+    return this.exchange(async () => { if (opt?.chain) await this.chain(opt.chain); await this.#expect(0x83, CMD.PUT, KIND.AUTO, file, 60000); }, resultKind, opt, file);
+  }
   async requestViewOnly(opt) {
     const j = await this.exchange(() => this.#expect(0x83, CMD.REQ, 2), KIND.EXPORT, opt);
     return JSON.parse(text(j));

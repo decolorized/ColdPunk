@@ -309,10 +309,9 @@ MW_TEST(test_birthday)
                  MW_OK);
     CHECK_EQ_INT(seed.birthday, 0);
     CHECK_EQ_INT(mw_polyseed_birthday_time(&seed), MW_POLYSEED_EPOCH);
-    // wallet2::get_approximate_blockchain_height() at the epoch, minus the
-    // one-week margin: 1009827 + (1635768000 - 1458748658) / 120 - 5040.
-    CHECK_EQ_INT(mw_polyseed_restore_height(&seed, MW_NET_MAINNET),
-                 1009827 + (1635768000 - 1458748658) / 120 - 5040);
+    // 0.3.74: the block of the epoch from the table (about 2483700),
+    // at most a day early, and the one-week margin.
+    CHECK(mw_polyseed_restore_height(&seed, MW_NET_MAINNET) >= 2483700u - 5040u - 800u);
     CHECK(mw_polyseed_restore_height(&seed, MW_NET_MAINNET) < 2484988);
 
     // Exactly one time step later -> one 120-second block window per step.
@@ -320,8 +319,8 @@ MW_TEST(test_birthday)
                                     MW_POLYSEED_EPOCH + MW_POLYSEED_TIME_STEP,
                                     0, &seed), MW_OK);
     CHECK_EQ_INT(seed.birthday, 1);
-    CHECK_EQ_INT(mw_polyseed_restore_height(&seed, MW_NET_MAINNET),
-                 1009827 + (1635768000 - 1458748658 + MW_POLYSEED_TIME_STEP) / 120 - 5040);
+    CHECK(mw_polyseed_restore_height(&seed, MW_NET_MAINNET) > 2498000u);
+    CHECK(mw_polyseed_restore_height(&seed, MW_NET_MAINNET) < 2505700u);
     CHECK(mw_polyseed_restore_height(&seed, MW_NET_STAGENET) <
           mw_polyseed_restore_height(&seed, MW_NET_MAINNET));
 

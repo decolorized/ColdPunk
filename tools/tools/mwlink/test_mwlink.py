@@ -105,6 +105,13 @@ def test_protocol(sim, folder):
         st = w.status()
         check(st["accept"] == 0x05, "status accept mask")
 
+        check(w.chain(3839527, 1, 3600000), "CHAIN accepted")
+        try:
+            w.call(mwlink.CMD_CHAIN, 0, b"short")
+            check(False, "short CHAIN accepted")
+        except mwlink.LinkError as e:
+            check(e.code not in (None, mwlink.ERR_BAD_CMD), "short CHAIN refused")
+
         ex = mwlink.Exchange(w, folder)
         # Feather's file names, no extension.
         p1 = os.path.join(folder, "borya-view2_1789637203_outputs")

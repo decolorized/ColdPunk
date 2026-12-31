@@ -117,11 +117,11 @@ HID_DATA = 63
 HID_FIRST_DATA = HID_DATA - 3
 HID_CONT_DATA = HID_DATA - 1
 
-CMD_PING, CMD_INFO, CMD_PUT, CMD_GET, CMD_STATUS, CMD_CLEAR, CMD_REQ = 1, 2, 3, 4, 5, 6, 7
+CMD_PING, CMD_INFO, CMD_PUT, CMD_GET, CMD_STATUS, CMD_CLEAR, CMD_REQ, CMD_CHAIN = 1, 2, 3, 4, 5, 6, 7, 8
 RSP_PONG, RSP_INFO, RSP_ACK, RSP_FILE, RSP_STATUS, RSP_ERROR = 0x81, 0x82, 0x83, 0x84, 0x85, 0xFF
 EVT_LOG = 0x90
 
-ERR_NOT_READY, ERR_BAD_FORMAT, ERR_BUSY, ERR_LOCKED = 4, 9, 10, 11
+ERR_BAD_CMD, ERR_NOT_READY, ERR_BAD_FORMAT, ERR_BUSY, ERR_LOCKED = 1, 4, 9, 10, 11
 ERR_NAMES = {
     1: "bad command", 2: "bad file kind", 3: "too big", 4: "not ready",
     5: "no memory", 6: "crc", 7: "bad length", 8: "bad magic",
@@ -775,6 +775,20 @@ class Wallet:
         if cmd != RSP_ACK:
             raise LinkError("bad ACK")
 
+    def chain(self, tip=0, scan_from=0, first=0):
+        """CHAIN (firmware 0.3.74): block numbers for the creation block of
+        the open wallet; 0 = not known. Send it right before the outputs.
+        False when the firmware is older and does not know the command."""
+        try:
+            cmd, _, _ = self.call(CMD_CHAIN, 0, struct.pack("<3I", tip, scan_from, first))
+        except LinkError as e:
+            if e.code == ERR_BAD_CMD:
+                return False
+            raise
+        if cmd != RSP_ACK:
+            raise LinkError("bad ACK")
+        return True
+
 
 # ---------------------------------------------------------------------------
 # Exchange logic, shared by the CLI and the GUI
@@ -831,7 +845,7 @@ class Exchange:
         return out
 
     # ---- sending --------------------------------------------------------
-    def send(self, path, move_to_sent=False):
+    def send(self, path, move_to_sent=False, chain=None):
         """Sends a file. Raises LinkError (refusal: e.code set) or OSError
         (the file cannot be read). With move_to_sent the file is moved to
         <folder>/sent afterwards; a failed move is reported in the message."""
@@ -843,6 +857,8 @@ class Exchange:
             sig = _sig(path)
         except OSError:
             sig = None
+        if chain and detect_kind(data) == KIND_OUTPUTS:
+            self.w.chain(*chain)
         kind = self.w.put(KIND_AUTO, data)
         name = os.path.basename(path)
         out_kind = self.RESULT_FOR.get(kind)
@@ -1089,7 +1105,8 @@ def _wait_result(w, ex, what, timeout=600.0):
 def cmd_send(w, args):
     folder = args.out or os.path.dirname(os.path.abspath(args.file))
     ex = Exchange(w, folder)
-    print(ex.send(args.file))
+    print(ex.send(args.file, chain=(args.height, args.scan_from, 0)
+                  if args.height or args.scan_from else None))
     _wait_result(w, ex, "result")
 
 
@@ -1189,7 +1206,11 @@ def main(argv=None):
     p.set_defaults(fn=cmd_ping)
     sub.add_parser("info").set_defaults(fn=cmd_info)
     sub.add_parser("status").set_defaults(fn=cmd_status)
-    p = sub.add_parser("send"); p.add_argument("file"); p.add_argument("--out"); p.set_defaults(fn=cmd_send)
+    p = sub.add_parser("send"); p.add_argument("file"); p.add_argument("--out")
+    p.add_argument("--height", type=int, default=0, help="height of the chain now, told to the device with outputs")
+    p.add_argument("--scan-from", type=int, default=0,
+                   help="the block the online wallet was scanned from (1 = the start of the chain)")
+    p.set_defaults(fn=cmd_send)
     p = sub.add_parser("put"); p.add_argument("kind"); p.add_argument("file", nargs="?"); p.set_defaults(fn=cmd_put)
     p = sub.add_parser("get"); p.add_argument("kind"); p.add_argument("out"); p.add_argument("--keep", action="store_true")
     p.set_defaults(fn=cmd_get)

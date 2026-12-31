@@ -227,11 +227,19 @@ function scan(hint, take) {
 }
 const pickImage = () => new Promise(ok => { const i = h('input', { type: 'file', accept: 'image/*' }); i.onchange = () => ok(i.files[0]); i.click(); });
 const scanButton = f => button(t('scanQr'), f, '.scan-go');
-// The address and the view key from the screen of the device, in any order.
+// The address and the view key from the screen of the device: both in one code
+// (0.3.74, the one Feather reads too, with the creation block) or in any order.
 const scanKeys = () => {
   const got = {};
   return scan(t('scanAddress'), (text, say) => {
-    const s = text.trim(), a = parseUri(s)?.address;
+    const s = text.trim();
+    if (s[0] === '{') {
+      let j; try { j = JSON.parse(s); } catch { throw err('scanKeys'); }
+      const w = { address: j.primaryAddress, viewKey: String(j.privateViewKey).toLowerCase(), restoreHeight: Number.isSafeInteger(j.restoreHeight) && j.restoreHeight > 0 ? j.restoreHeight : 0, name: typeof j.walletName === 'string' ? j.walletName.slice(0, 64) : undefined };
+      if (decode(w.address)?.kind !== 'standard' || !/^[0-9a-f]{64}$/.test(w.viewKey)) throw err('scanKeys');
+      w.network = checkKeys(w); return w;
+    }
+    const a = parseUri(s)?.address;
     if (/^[0-9a-f]{64}$/i.test(s)) got.viewKey = s.toLowerCase(); else if (decode(a)?.kind === 'standard') got.address = a; else throw err('scanKeys');
     if (got.viewKey && got.address) { try { checkKeys(got); } catch (e) { delete got.viewKey; throw e; } return got; }
     say(t(got.address ? 'scanViewKey' : 'scanAddress2'));
@@ -293,7 +301,7 @@ function welcome() {
         if (!address || !viewKey) throw err('noData');
         await setup({ address, viewKey, restoreHeight: Number(s.match(/height\D{0,12}(\d+)/i)?.[1] || 0), name: s.match(/^Wallet:\s*(.+?)\s*$/m)?.[1] });
       }), button(t('manual'), async () => setup({ address: '', viewKey: '', restoreHeight: 0, manual: true }))),
-      h('p', {}, t('scanHint')), scanButton(async () => { const w = await scanKeys(); if (w) await setup({ ...w, restoreHeight: 0 }); }))),
+      h('p', {}, t('scanHint')), scanButton(async () => { const w = await scanKeys(); if (w) await setup({ restoreHeight: 0, ...w }); }))),
     // Whoever serves a page can change it: a copy of one's own depends on nobody.
     onSite && !vault && h('p.dim.site', {}, t('siteText') + ' ', h('a', { href: 'ColdPunk-Wallet.zip', download: '' }, t('siteGet')))));
 }
