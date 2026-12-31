@@ -205,10 +205,10 @@ explicit confirmation on the device screen. The PC program is only a courier.
   row erases the device (`MW_PW_*` in
   `app_config.h`). Typing the reset phrase into the password field erases
   the device too.
-- **Accounts with their own passwords** (16..24 per chip, 64 wallets each,
+- **Accounts with their own passwords** (10..16 per chip, 64 wallets each,
   each with a name you can change): each password opens only its own
   wallets, nothing on the device lists the accounts or their number (always
-  24 same-size slots), and an account can only be deleted with its own
+  16 same-size slots), and an account can only be deleted with its own
   password.
 - Per wallet: its own **network** (Mainnet / Stagenet / Testnet), **Check
   seed** (does a typed phrase match the wallet?), an estimated **balance**
@@ -782,7 +782,7 @@ On Linux, give your user access to the HID device with the udev rule from
   unlock.
 - **Users are unlinkable without their passwords**: one sealed directory file
   per account, named after that account's key, among decoys of the same size
-  (24 slots in all); no per-user data in NVS; one device-wide attempt
+  (16 slots in all by default); no per-user data in NVS; one device-wide attempt
   counter.
 
 Known limitations (details in [`tools/docs/security.md`](tools/docs/security.md)):

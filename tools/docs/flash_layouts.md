@@ -3,7 +3,7 @@
 Five builds of the firmware, one per flash layout. A/B (two firmware slots,
 needed for a safe update from the SD card) is the default for every size.
 
-| layout | flash | firmware slots            | storage (wallets)         | accounts (slots) | profile suffix |
+| layout | flash | firmware slots            | storage (wallets)         | most slots       | profile suffix |
 |--------|-------|---------------------------|---------------------------|------------------|----------------|
 | `16`   | 16 MB | app0 4 MB + app1 4 MB     | 0x410000, 8 MB (0x7F0000) | 24               | (none)         |
 | `8ab`  | 8 MB  | app0 2 MB + app1 2 MB     | 0x410000, 3.9 MB          | 24               | `-8mb-ab`      |
@@ -29,14 +29,16 @@ of 4 KB with the LittleFS overhead. Fixed: the key image reserve (192 KB =
 
 | layout            | storage blocks | slots | free blocks after the slots | key images in that room (234 B each) |
 |-------------------|----------------|-------|-----------------------------|--------------------------------------|
-| `16`              | 2032           | 24    | ~1470                       | ~24 000                              |
-| `16` from 0.3.x before the table update | 992 | 24 | ~430           | ~7 000                               |
-| `8ab`, `8`        | 992            | 24    | ~430                        | ~7 000                               |
+| `16`              | 2032           | 16 (default) | ~1640                | ~27 000                              |
+| `16`, USERS=24    | 2032           | 24    | ~1470                       | ~24 000                              |
+| `16` from 0.3.x before the table update | 992 | 16 | ~600           | ~10 000                              |
+| `8ab`, `8`        | 992            | 16 (default) | ~600                 | ~10 000                              |
+| `8ab`, `8`, USERS=24 | 992         | 24    | ~430                        | ~7 000                               |
 | `4`               | 496            | 12    | ~186                        | ~3 000                               |
 | `4ab` (reserve 128 KB) | 112       | 2     | ~28                         | ~480 (+ ~280 in each 64 KB container) |
 
 The number of accounts a device takes is MW_USERS_MIN..MW_USERS_SLOTS, fixed
-per chip (src/config/app_config.h): 16..24 on 16 and 8 MB, 8..12 for `4`,
+per chip (src/config/app_config.h): 10..16 on 16 and 8 MB, 8..12 for `4`,
 2 for `4ab` (two accounts, each with up to 64 seeds: the directory
 file has a fixed size whatever the number of wallets; the key images of all
 wallets of an account share its container). `8` and `8ab` have the same storage: as long as the firmware

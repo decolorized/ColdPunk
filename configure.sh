@@ -46,7 +46,7 @@
 #         code check on both screens (tools/docs/ble_link.md); default OFF.
 #         The old KIND=hid is release with the default links.
 # USERS   account slots (2026-11-28): 1 up to what the layout holds (16, 8,
-#         8-1slot: 24; 4-1slot: 12; 4: 2), the default that maximum. Every
+#         8-1slot: 24; 4-1slot: 12; 4: 2), default 16 (4 MB: the maximum). Every
 #         slot is an account or a decoy of the same size, so a flash dump
 #         does not show how many accounts there are; fewer slots leave more
 #         room for the key images of each (1: one account, no decoys).
@@ -139,7 +139,7 @@ show() {
     echo "Type:   ${CONF_TYPE:-plain (default)}"
     echo "Build:  ${CONF_KIND:-release (default)}"
     echo "Links:  ${CONF_LINKS:-$CP_LINKS_DEFAULT (default)}"
-    echo "Slots:  ${CONF_USERS:-the layout maximum (default)}"
+    echo "Slots:  ${CONF_USERS:-16, on 4 MB the layout maximum (default)}"
     echo
     echo "Boards in board_config.h:"
     boards | while IFS='|' read -r n f c; do
@@ -151,7 +151,7 @@ show() {
 write_conf() {  # write_conf BOARD LAYOUT TYPE KIND [USERS [LINKS]] (LAYOUT as configure shows it)
     L=$(layout_in "$2")
     case "$L" in \?*) die "unknown layout '$2' (16, 8, 4, 8-1slot, 4-1slot)" ;; esac
-    umax=$(cp_users_max "$L"); users=${5:-$umax}
+    umax=$(cp_users_max "$L"); users=${5:-$(cp_users_def "$L")}
     case "$users" in ''|*[!0-9]*) die "account slots '$users': a number 1..$umax" ;; esac
     [ "$users" -ge 1 ] && [ "$users" -le "$umax" ] || die "layout $2 holds 1 to $umax account slots, not $users"
     links=${6:-$CP_LINKS_DEFAULT}
@@ -430,7 +430,7 @@ umax=$(cp_users_max "$(layout_in "$layout")")
 echo "3. Account slots (1..$umax): every slot is an account or a decoy of the same size,"
 echo "   so a flash dump does not tell how many accounts there are. Fewer slots:"
 echo "   more room for each account's key images. 1: one account, no decoys."
-udef=$umax
+udef=$(cp_users_def "$(layout_in "$layout")")
 [ -n "${CONF_USERS:-}" ] && [ "$CONF_USERS" -le "$umax" ] && udef=$CONF_USERS
 if [ "${DET_USERS:-0}" -gt 0 ] && [ "$DET_USERS" -le "$umax" ]; then
     udef=$DET_USERS

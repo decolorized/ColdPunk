@@ -608,7 +608,9 @@ mw_err_t adopt_search(void) {
                 rs[i].layout, (unsigned)rs[i].off, slots, files, (unsigned)(bytes / 1024u));
         // Room: the files plus a 64 KiB margin a file plus LittleFS metadata.
         const uint64_t room = (uint64_t)part()->size * 3u / 4u;
-        if (overlaps_own(rs[i].off, rs[i].size) || slots > MW_USERS_SLOTS || bytes > room) {
+        // The slots may be more than this build's (24 before 0.3.79): all are
+        // moved, decoys_ensure() then drops the surely empty ones.
+        if (overlaps_own(rs[i].off, rs[i].size) || slots > MW_USERS_SLOTS_MOST || bytes > room) {
             MW_LOGE("fstore", "they cannot be moved into this layout: nothing formatted");
             src_unmount();
             g_foreign = rs[i].layout;

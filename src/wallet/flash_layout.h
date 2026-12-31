@@ -11,7 +11,8 @@
 //   4ab     4 MB   app0 1.75, app1 1.75   0x390000, 0x070000       2
 //   4       4 MB   app0 2 MB              0x210000, 0x1F0000      12
 // nvs (0x9000, 0x5000) and otadata (0xE000) are the same in all of them.
-// "accounts" is MW_USERS_SLOTS of the build (sketch.yaml): every slot (an
+// "accounts" is the most slots of the layout (MW_USERS_SLOTS_MOST); the
+// default of a build is MW_USERS_SLOTS (16 on 8 and 16 MB): every slot (an
 // account or a decoy) takes about 84 KB of storage (a 16 KB directory and a
 // key image container of at least 64 KB), see docs/flash_layouts.md.
 //

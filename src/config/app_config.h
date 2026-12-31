@@ -2,7 +2,7 @@
 #ifndef MW_APP_CONFIG_H
 #define MW_APP_CONFIG_H
 
-#define MW_FIRMWARE_VERSION      "0.3.78"
+#define MW_FIRMWARE_VERSION      "0.3.79"
 // 2026-12-01 (rollback_once.md): the format of what the firmware stores
 // (password record, directories, wallet and key image files, settings).
 // Raised whenever an older firmware could no longer read the files of a
@@ -33,10 +33,22 @@
 // slots, e.g. one account on a 4 MB board: more room for its key images, and
 // no decoys. The build scripts write src/config/users_config.h (not in git)
 // for the one layout they build; it defines nothing for any other layout.
+// 0.3.79 (owner): the default on 8 and 16 MB is 16 slots (was 24); configure
+// can still give up to MW_USERS_SLOTS_MOST, the most a layout ever holds. A
+// device with 24 slots loses surely empty ones only (decoys_ensure).
 #if !defined(MW_HOST_BUILD) && defined(__has_include)
 #  if __has_include("users_config.h")
 #    include "users_config.h"
 #  endif
+#endif
+#if defined(MW_FLASH_MB) && MW_FLASH_MB == 4
+#  if !defined(MW_FLASH_AB) || MW_FLASH_AB
+#    define MW_USERS_SLOTS_MOST  2
+#  else
+#    define MW_USERS_SLOTS_MOST  12
+#  endif
+#else
+#  define MW_USERS_SLOTS_MOST    24
 #endif
 #ifndef MW_USERS_SLOTS
 #  if defined(MW_FLASH_MB) && MW_FLASH_MB == 4 && (!defined(MW_FLASH_AB) || MW_FLASH_AB)
@@ -46,8 +58,8 @@
 #    define MW_USERS_MIN         8
 #    define MW_USERS_SLOTS       12
 #  else
-#    define MW_USERS_MIN         16
-#    define MW_USERS_SLOTS       24
+#    define MW_USERS_MIN         10
+#    define MW_USERS_SLOTS       16
 #  endif
 #endif
 #ifndef MW_USERS_MIN

@@ -143,7 +143,8 @@ digest to compare.
 ## Account slots (USERS)
 
 configure asks for the number of account slots (`USERS=` in
-`coldpunk.conf`, 1 up to what the layout holds: 24, 4-1slot 12, 4 two).
+`coldpunk.conf`, 1 up to what the layout holds: 24, 4-1slot 12, 4 two;
+default 16 since 0.3.79, on 4 MB what the layout holds).
 Every slot is an account or a decoy of the same size, so a dump does not
 show how many accounts there are; fewer slots leave more storage for the
 key images of each, 1 means one account and no decoys. The build writes

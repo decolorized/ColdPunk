@@ -36,8 +36,10 @@ function Layout-In([string]$v) {
         '8-1slot' { '8' } '8-1' { '8' } '4-1slot' { '4' } '4-1' { '4' } default { '' }
     }
 }
-# The account slots a layout holds (app_config.h), 2026-11-28.
+# The most account slots a layout holds and the default of a build
+# (app_config.h), 2026-11-28; 0.3.79: default 16 on 16 and 8 MB.
 function Users-Max([string]$l) { switch ($l) { '4ab' { 2 } '4' { 12 } default { 24 } } }
+function Users-Def([string]$l) { [Math]::Min(16, (Users-Max $l)) }
 function Layout-Out([string]$v) {
     switch ($v) { '8ab' { '8' } '4ab' { '4' } '8' { '8-1slot' } '4' { '4-1slot' } default { $v } }
 }
@@ -143,7 +145,7 @@ function Write-Conf([string]$b, [string]$l, [string]$t, [string]$k, [string]$u =
         if (-not $links) { Fail "unknown links '$ln' (a list of serial, hid, sd, camera, audio, ble; e.g. hid,sd,camera,audio)" }
     }
     $umax = Users-Max $l
-    if (-not $u) { $u = "$umax" }
+    if (-not $u) { $u = "$(Users-Def $l)" }
     $un = 0
     if (-not [int]::TryParse($u, [ref]$un) -or $un -lt 1 -or $un -gt $umax) { Fail "layout $shown holds 1 to $umax account slots, not '$u'" }
     Set-Board $b
@@ -228,7 +230,7 @@ if ($Show) {
     Write-Host ("Type:   " + $(if ($c.TYPE) { $c.TYPE } else { 'plain (default)' }))
     Write-Host ("Build:  " + $(if ($c.KIND) { $c.KIND } else { 'release (default)' }))
     Write-Host ("Links:  " + $(if ($c.LINKS) { $c.LINKS } else { "$LinksDefault (default)" }))
-    Write-Host ("Slots:  " + $(if ($c.USERS) { $c.USERS } else { 'the layout maximum (default)' }))
+    Write-Host ("Slots:  " + $(if ($c.USERS) { $c.USERS } else { '16, on 4 MB the layout maximum (default)' }))
     Write-Host ''
     Write-Host 'Boards in board_config.h:'
     foreach ($b in (Get-Boards)) {
@@ -411,7 +413,7 @@ $umax = Users-Max (Layout-In $layout)
 Write-Host "3. Account slots (1..$umax): every slot is an account or a decoy of the same size,"
 Write-Host '   so a flash dump does not tell how many accounts there are. Fewer slots:'
 Write-Host "   more room for each account's key images. 1: one account, no decoys."
-$udef = $umax
+$udef = Users-Def (Layout-In $layout)
 $cu = 0
 if ($c.USERS -and [int]::TryParse($c.USERS, [ref]$cu) -and $cu -ge 1 -and $cu -le $umax) { $udef = $cu }
 if ($det -and $det.users -gt 0 -and $det.users -le $umax) {

@@ -441,7 +441,7 @@ password costs one KDF run however many users exist.
 | Store | Contents | What it tells |
 | :--- | :--- | :--- |
 | NVS `devauth` | salt, rounds, the first user's verifier, the attempt counter | that the device has a password, how many wrong passwords are pending |
-| LittleFS `u…` files | always exactly 24 (`MW_USERS_SLOTS`) slot directories: one per account, the rest **decoys**; all 11 936 bytes, random-looking without the key | nothing about the number of accounts |
+| LittleFS `u…` files | always exactly 16 (`MW_USERS_SLOTS`, 24 before 0.3.79) slot directories: one per account, the rest **decoys**; all 11 936 bytes, random-looking without the key | nothing about the number of accounts |
 | LittleFS `c…` files | one key image container per slot, "c" + the same 24 hex digits; 64 KiB, random for a decoy, sealed for an account; an account's grows in 64 KiB steps when its caches need more | a container above 64 KiB is an account with many synced outputs (the device warns at every step, see *Key images*) |
 
 A decoy carries a mark only this chip can compute: its bytes 16..31 (where
@@ -458,7 +458,7 @@ of them. Without secure boot this cannot be avoided as long as an account can
 be added without the other accounts' passwords: anything the firmware can
 check, other code on the same chip can check too.
 
-**Capacity.** How many accounts fit is 16..24, computed from the eFuse key
+**Capacity.** How many accounts fit is 10..16 (16..24 before 0.3.79), computed from the eFuse key
 (`HMAC(eFuse key, "mw.capacity.v1")`) and stored nowhere. Filling the slots
 with *Add account* therefore shows "capacity minus accounts", with the
 capacity unknown, not the number of accounts.
@@ -467,8 +467,9 @@ capacity unknown, not the number of accounts.
 whole (one generation in the sealed directory against rollback). There is
 no limit on the number of key images: the container grows in 64 KiB steps
 as long as `MW_KI_STORE_RESERVE` (192 KiB) stays free on the partition, so
-that the other accounts' files can always be rewritten. The 24 slots take
-about 1.9 MB of the 3.9 MB partition; about 2 MB is left for growth -
+that the other accounts' files can always be rewritten. The 24 slots of
+before 0.3.79 take about 1.9 MB of the 3.9 MB partition (16 slots: about
+1.3 MB, 0.6 MB more for growth); about 2 MB is left for growth -
 roughly 24 000 more key images on the device, on top of about 790 per
 account in the base 64 KiB (82 bytes per key image since 0.3: the amount
 for the balance estimate is kept with it). When the partition is full the
@@ -543,8 +544,8 @@ or to another one may be told from a few milliseconds of timing (the second
 needs a file read). Settings, the touch calibration and the eFuse key are
 shared.
 
-**Limits.** 16..24 accounts (per chip, see *Capacity*), 64 wallets each
-(`MAX_WALLETS`). The 24 slots take about 1.9 MB of the 3.9 MB `storage`
+**Limits.** 10..16 accounts (per chip, see *Capacity*), 64 wallets each
+(`MAX_WALLETS`). The 16 slots take about 1.3 MB of the 3.9 MB `storage`
 partition; NVS holds nothing per account. Every password, the first one
 included, is 8..64 characters, and none may be the reset phrase.
 
@@ -588,7 +589,7 @@ it.
 
 **Storage update from older firmware (0.3.1).** A device updated from FAT
 storage converts it once at start, before the password: the slots beyond
-the current 24 go first (decoys only); every file is read into PSRAM, read
+the current number (`MW_USERS_SLOTS`) go first (decoys only); every file is read into PSRAM, read
 again from the FAT and compared by CRC; the screen shows how many files and
 kilobytes and asks for the confirmation code ("do not switch off, seeds on
 paper?"). Then (NVS mark `fsmig`) the partition is erased completely,
