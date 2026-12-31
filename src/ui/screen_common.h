@@ -471,6 +471,7 @@ typedef enum {
     XSTR_WL_PC_QR,
     // 0.3.75: groups of the wallet menu, the extension in the main menu
     XSTR_WG_CONNECT, XSTR_WG_EXCHANGE, XSTR_WG_PP, XSTR_WG_SETTINGS, XSTR_MAIN_EXT,
+    XSTR_LINKS_TITLE, XSTR_LINKS_SUB, XSTR_LINK_WALLET, XSTR_LINK_SITE,   // 0.3.85
     XSTR_COUNT
 } mw_xstr_id_t;
 

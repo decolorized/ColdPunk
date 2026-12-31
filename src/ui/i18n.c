@@ -1089,6 +1089,10 @@ static const char* const X_RU[XSTR_COUNT] = {
     [XSTR_WG_PP] = "Passphrase",
     [XSTR_WG_SETTINGS] = "Настройки кошелька",
     [XSTR_MAIN_EXT] = "Дополнение Chrome на SD",
+    [XSTR_LINKS_TITLE] = "Ссылки и программы",
+    [XSTR_LINKS_SUB] = "Наведите телефон на код или наберите адрес в браузере.",
+    [XSTR_LINK_WALLET] = "Веб-кошелёк",
+    [XSTR_LINK_SITE] = "Сайт",
 };
 
 static const char* const X_EN[XSTR_COUNT] = {
@@ -2011,6 +2015,10 @@ static const char* const X_EN[XSTR_COUNT] = {
     [XSTR_WG_PP] = "Passphrase",
     [XSTR_WG_SETTINGS] = "Wallet settings",
     [XSTR_MAIN_EXT] = "Chrome extension to SD",
+    [XSTR_LINKS_TITLE] = "Links & apps",
+    [XSTR_LINKS_SUB] = "Scan the code with a phone or type the address in a browser.",
+    [XSTR_LINK_WALLET] = "Web wallet",
+    [XSTR_LINK_SITE] = "Website",
 };
 
 /* ------------------------------------------------------------------ */

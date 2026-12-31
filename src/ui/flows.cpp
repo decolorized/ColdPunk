@@ -4543,23 +4543,53 @@ static void wallets_menu(void) {
 }
 
 // ===========================================================================
-//  Main menu (task 3 item 1): Wallets, Settings, Lock; 0.3.75: the browser
-//  extension to an SD card, on boards that can hold it
+//  Links & apps (0.3.85, owner): the web wallet, the site and GitHub as a code
+//  and as text; the browser extension to an SD card, on boards that can hold it
+// ===========================================================================
+#define MW_URL_WALLET "https://decolorized.github.io/ColdPunk/"   // index.html in the root opens the wallet
+#define MW_URL_SITE   "https://monerocoldwallet.diy"
+#define MW_URL_GITHUB "https://github.com/decolorized/ColdPunk"
+
+static void links_menu(void) {
+    int focus = 0;
+    while (!lock_requested()) {
+        const char* items[4] = { TX(XSTR_LINK_WALLET), TX(XSTR_LINK_SITE), "GitHub", TX(XSTR_MAIN_EXT) };
+        const char* const icons[4] = { LV_SYMBOL_EYE_OPEN, LV_SYMBOL_HOME, LV_SYMBOL_FILE, LV_SYMBOL_SD_CARD };
+        static const char* const urls[3] = { MW_URL_WALLET, MW_URL_SITE, MW_URL_GITHUB };
+        const bool ext = mw_hal_caps()->has_sd && mw_ext_known() && (mw_ext_embedded() || mw_ext_can_store());
+        mw_menu_t m;
+        memset(&m, 0, sizeof(m));
+        m.title = TX(XSTR_LINKS_TITLE);
+        m.subtitle = mw_metrics()->h < 240 ? NULL : TX(XSTR_LINKS_SUB);   // low screens: room for the rows
+        m.items = items;
+        m.icons = icons;
+        m.count = ext ? 4 : 3;
+        m.initial = focus;
+        m.back = true;
+        m.with_status = true;
+        const int r = mw_ui_menu_run(&m);
+        if (r < 0) return;
+        focus = r;
+        if (r < 3) show_code_text(items[r], urls[r]);
+        else       mw_settings_ext_write();
+    }
+}
+
+// ===========================================================================
+//  Main menu (task 3 item 1): Wallets, Settings, Links & apps, Lock
 // ===========================================================================
 static void main_menu(void) {
     int focus = 0;
     for (;;) {
         if (lock_requested()) return;
-        enum { M_WALLETS, M_SETTINGS, M_EXT, M_LOCK };
+        enum { M_WALLETS, M_SETTINGS, M_LINKS, M_LOCK };
         const char* items[4];
         const char* icons[4];
         int act[4];
         int n = 0;
         items[n] = T(STR_MAIN_WALLETS);  icons[n] = LV_SYMBOL_LIST;     act[n++] = M_WALLETS;
         items[n] = T(STR_MAIN_SETTINGS); icons[n] = LV_SYMBOL_SETTINGS; act[n++] = M_SETTINGS;
-        if (mw_hal_caps()->has_sd && mw_ext_known() && (mw_ext_embedded() || mw_ext_can_store())) {
-            items[n] = TX(XSTR_MAIN_EXT); icons[n] = LV_SYMBOL_SD_CARD; act[n++] = M_EXT;
-        }
+        items[n] = TX(XSTR_LINKS_TITLE); icons[n] = LV_SYMBOL_GPS;      act[n++] = M_LINKS;
         items[n] = TX(XSTR_MAIN_LOCK);   icons[n] = LV_SYMBOL_POWER;    act[n++] = M_LOCK;
         // The account's name under the title (only this account's own).
         static char account[MW_ACCOUNT_NAME_LEN];
@@ -4580,11 +4610,11 @@ static void main_menu(void) {
             continue;
         }
         focus = r;
-        static const char* const names[] = { "wallets", "settings", "extension", "lock" };
+        static const char* const names[] = { "wallets", "settings", "links", "lock" };
         MW_LOGI("menu", "main menu: %s", names[act[r]]);
         if (act[r] == M_WALLETS)       wallets_menu();
         else if (act[r] == M_SETTINGS) mw_screen_settings_run();
-        else if (act[r] == M_EXT)      mw_settings_ext_write();
+        else if (act[r] == M_LINKS)    links_menu();
         else                           return;
     }
 }
