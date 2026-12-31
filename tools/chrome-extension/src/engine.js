@@ -42,6 +42,9 @@ export async function checkNode(node, network) {
 
 // The last block before a moment (seconds), up to an hour early. Blocks come
 // every two minutes on average, so a few steps are enough.
+// About when a block of the main network was made, in ms: 120.15 s each since
+// March 2016, a few days off at most. Only to be shown.
+export const timeOf = h => (h > 1009827 ? 1458748658 + (h - 1009827) * 120.15 : 1397818193 + h * 60.34) * 1000;
 export async function heightAt(node, time, height) {
   let lo = 0, hi = height - 1, at = hi;
   for (let k = 0; hi - lo > 1; k++) {
@@ -190,6 +193,13 @@ export class Engine extends EventTarget {
       const chain = { tip: await this.w.getHeight(), from: this.wallet.meta.restoreHeight || 1, first: paid.length ? Math.min(...paid) : 0 };
       const KI = 1, answer = await this.#ask(device, file, KI, { ...opt, chain });
       return this.#importKeyImages(answer);
+    });
+  }
+  // How far the scan is and the first payment it has found, 0 for none.
+  scanned() {
+    return this.#lock(async () => {
+      const paid = (await this.w.getTxs({ includeOutputs: false })).map(t => t.getHeight()).filter(Boolean);
+      return { height: await this.w.getHeight(), first: paid.length ? Math.min(...paid) : 0 };
     });
   }
   importKeyImageFile(file) { return this.#lock(() => this.#importKeyImages(file)); }

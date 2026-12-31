@@ -38,7 +38,7 @@ try {
   await look(1000, 200); await shot('a1-setup'); await click('Create'); await text('must not exceed'); step('too many refused');
   await look(4, 6); await click('Create'); await text('Up to date'); let n = await names(); console.log('  ', n); await big('≈ 3.25');
   assert.deepEqual(n, ['Main account · ≈ 3.25 XMR', 'Account 1 · 0 XMR', 'Account 2 · ≈ 9 XMR', '+ New account']); step('4 x 6: near ones found, each account on its own');
-  await click('Settings'); await page.locator('summary', { hasText: 'Scan again' }).click(); assert.equal(await page.getByLabel('Accounts to scan').inputValue(), '4'); await look(12, 60); await shot('a2-rescan'); await page.locator('details[open] button').click();
+  await click('Settings'); await page.locator('summary', { hasText: 'Scan again' }).click(); assert.equal(await page.getByLabel('Accounts to scan').inputValue(), '4'); await look(12, 60); await shot('a2-rescan'); await page.locator('details[open] button').last().click();
   await page.locator('.big').waitFor(); await text('Up to date'); await page.waitForTimeout(600); n = await names(); console.log('  ', n); assert.equal(n.length, 11); assert.equal(n[2], 'Account 2 · ≈ 12 XMR'); assert.equal(n[9], 'Account 9 · ≈ 7 XMR'); step('12 x 60: the far ones too');
   await acc.selectOption('2'); await big('≈ 12'); assert.equal(await page.locator('.list > li').count(), 3);
   // Where a payment came to, before and after the check with the device.
@@ -66,6 +66,6 @@ try {
   await settle(() => / 0 XMR/.test(document.querySelector('.pick select:nth-child(2) option').innerText)); await acc.selectOption('10');
   await click('Lock'); await page.locator('input[type=password]').first().fill('correct horse'); await click('Unlock'); await page.locator('.big').waitFor(); assert.equal(await acc.inputValue(), '10'); await text('Up to date'); step('the same account after the lock');
   // What the user made stays after a scan that looks at little.
-  await click('Settings'); await page.locator('summary', { hasText: 'Scan again' }).click(); await look(1, 1); await page.locator('details[open] button').click(); await page.locator('.big').waitFor(); await text('Up to date'); await page.waitForTimeout(600); n = await names(); console.log('  ', n); assert.equal(n.length, 12); step('1 x 1: the made accounts are still here'); console.log('ALL OK');
+  await click('Settings'); await page.locator('summary', { hasText: 'Scan again' }).click(); await look(1, 1); await page.locator('details[open] button').last().click(); await page.locator('.big').waitFor(); await text('Up to date'); await page.waitForTimeout(600); n = await names(); console.log('  ', n); assert.equal(n.length, 12); step('1 x 1: the made accounts are still here'); console.log('ALL OK');
 } catch (e) { console.log('FAILED', e.stack.slice(0, 900), await page.locator('.error, .toast').allInnerTexts().catch(() => '')); process.exitCode = 1; await page.screenshot({ path: '/tmp/accfail.png', fullPage: true }).catch(() => {}); }
 finally { await ctx.close(); dev.kill(); node.srv.closeAllConnections(); node.srv.close(); fs.rmSync(prof, { recursive: true, force: true }); }

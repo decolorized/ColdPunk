@@ -54,7 +54,7 @@ static void work(void){if(away)return;
     }
   }
   uint8_t r=mw_link_request_take();
-  if(r){char j[640];size_t n=0;mw_ops_wallet_export(&K,NET,"sim",1,r==2,j,sizeof j,&n);mw_link_outbox_put(MW_FILE_KIND_WALLET_EXPORT,(uint8_t*)j,n);}
+  if(r){char j[640];size_t n=0;mw_ops_wallet_export(&K,NET,"sim",getenv("HEIGHT")?(uint32_t)atoi(getenv("HEIGHT")):1,r==2,j,sizeof j,&n);mw_link_outbox_put(MW_FILE_KIND_WALLET_EXPORT,(uint8_t*)j,n);}
 }
 static void info(mw_link_info_t*o,void*c){(void)c;snprintf(o->fw_version,sizeof o->fw_version,"sim");snprintf(o->board,sizeof o->board,"host");snprintf(o->wallet_name,sizeof o->wallet_name,"sim");o->unlocked=1;o->wallet_count=1;o->network=NET;}
 static bool ble_log(uint8_t*lv,char*t,size_t c){if(!log_n)return false;*lv=log_q[0].lv;snprintf(t,c,"%s",log_q[0].t);memmove(log_q,log_q+1,sizeof log_q[0]*(size_t)--log_n);return true;}

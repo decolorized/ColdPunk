@@ -5,7 +5,7 @@ import { newPairing } from './ble.js';
 import { VERSION, allowHost, dropRates, isExtension, isPhoneApple, onScreen, screenHeld, keepAwake, keepData, onSite, readConf, showOther, writeConf } from './platform.js';
 import cn from '../native/cn.wasm';
 import { Vault } from './vault.js';
-import { Engine, NODES, checkNode, heightAt, LOOK } from './engine.js';
+import { Engine, NODES, checkNode, heightAt, timeOf, LOOK } from './engine.js';
 import { initNative, toHex } from './monerofile.js';
 import { decode, parseUri } from './address.js';
 import { change, punk } from './punk.js';
@@ -192,10 +192,10 @@ async function onDevice(body, f) {
   const onState = s => { hint.hidden = s === 'confirm'; hint.textContent = hint.hidden ? '' : t(s === 'earlier' ? 'devEarlier' : 'devWaiting') + ' ' + t(device.kind === 'ble' ? 'devWaitBle' : 'devWaitUsb'); };
   try { return await f({ signal: ctl.signal, onState }); } finally { device.removeEventListener('log', log); view.end(); d.remove(); }
 }
-function ask(text, yes) {
+function ask(text, yes, no) {
   return new Promise(ok => {
     const end = v => { d.remove(); ok(v); };
-    const d = h('dialog', {}, h('p', {}, text), h('div.row', {}, h('button.danger', { type: 'button', onclick: () => end(true) }, yes), h('button.quiet', { type: 'button', onclick: () => end(false) }, t('cancel'))));
+    const d = h('dialog', {}, h('p', {}, text), h('div.row', {}, h('button.danger', { type: 'button', onclick: () => end(true) }, yes), h('button.quiet', { type: 'button', onclick: () => end(false) }, no ?? t('cancel'))));
     d.addEventListener('cancel', () => end(false));
     document.body.append(d); d.showModal();
   });
@@ -327,13 +327,17 @@ function nodePicker(network, current) {
   };
 }
 // Where a scan begins: a block, or the day the wallet was created.
-function startPicker(height) {
+const month = h => new Date(timeOf(h)).toLocaleDateString(locale(), { year: 'numeric', month: 'long' });
+const blockDay = (h, network) => h.toLocaleString(locale()) + (network ? '' : ' (' + month(h) + ')');
+function startPicker(height, network) {
   // The days of this computer, not of Greenwich. Monero began on 2014-04-18.
   const now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-');
-  const ht = h('input', { type: 'number', min: 0, value: height });
-  const day = h('input', { type: 'date', min: '2014-04-18', max: today, oninput: () => { ht.disabled = !!day.value; } });
+  const about = h('p.dim', { role: 'status' }), tell = () => { const n = Math.floor(+ht.value); about.textContent = !network && n > 0 && !day.value && timeOf(n) < Date.now() + 864e5 ? t('heightDay', month(n)) : ''; };
+  const ht = h('input', { type: 'number', min: 0, value: height, oninput: () => tell() });
+  const day = h('input', { type: 'date', min: '2014-04-18', max: today, oninput: () => { ht.disabled = !!day.value; tell(); } });
+  tell();
   return {
-    el: [field(t('height'), ht, t('heightHint')), field(t('day'), day, t('dayHint'))],
+    el: [field(t('height'), ht, t('heightHint')), about, field(t('day'), day, t('dayHint'))],
     // A day early: the date may come from another time zone.
     async take(node, network) {
       if (!day.value && !day.validity.badInput) return Math.max(0, Math.floor(+ht.value || 0));
@@ -363,11 +367,12 @@ function usdSwitch(onchange) {
 const pwInput = auto => h('input', { type: 'password', autocomplete: auto, required: true });
 function newPassword(a, b) { if (a.value.length < 8) throw err('short'); if (a.value !== b.value) throw err('mismatch'); return a.value; }
 
-function setup(w) {
+async function setup(w) {
   const a = h('textarea', { rows: 3, spellcheck: 'false' }), k = h('input', { type: 'password', autocomplete: 'off', spellcheck: 'false' });
   if (!w.manual) w.network = checkKeys(w);
-  if (vault?.find(w.address)) { toast(t('haveWallet')); return switchTo(vault.find(w.address)); }
-  const p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(w.restoreHeight), many = lookPicker();
+  const old = vault?.find(w.address);
+  if (old) { await switchTo(old); return newStart(w.restoreHeight, 'haveWallet'); }
+  const p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(w.restoreHeight, w.network), many = lookPicker();
   const node = nodePicker(w.network ?? 0, conf.node[w.network ?? 0]);
   const nm = h('input', { type: 'text', maxlength: 40, value: w.name ?? '' }), money = usdSwitch();
   show(vault ? nav() : brand(langSwitch()), h('main', {}, h('h1', {}, t(vault ? 'addWallet' : 'setupTitle')), h('form.card', { onsubmit: action(async () => {
@@ -457,6 +462,27 @@ async function openCurrent() {
   }
   await leaving;
   wallet = await vault.wallet(); await start();
+}
+async function rescan(change) {
+  const w = wallet; await closeWallet(); wallet = w; await wallet.setMeta(change); await wallet.dropCache(); await start();
+}
+// The device names another creation block for a wallet that is already here: it
+// has learned it since, or the person has changed it there.
+async function newStart(height, same = 'startSame') {
+  const mine = engine, was = wallet.meta.restoreHeight || 0, day = n => blockDay(n, wallet.meta.network);
+  if (!(height > 0) || height === was) return toast(t(height > 0 ? same : same === 'startSame' ? 'startNone' : same));
+  const { height: at, first } = await mine.scanned();
+  if (mine !== engine) return;
+  if (height > was && first && first < height) return toast(t('startEarlier', day(first), day(height)));
+  if (height > was && at >= height) { await wallet.setMeta({ restoreHeight: height }); if (page === 'settings') settings(); return toast(t('startSaved', day(height))); }
+  if (await ask(t(height > was ? 'startSkip' : 'startBack', day(height), day(was)), t('startGo'), t('startKeep')) && mine === engine) await rescan({ restoreHeight: height });
+}
+// The view-only data once more: the only way a device tells its creation block.
+async function startFromDevice() {
+  await connected();
+  const j = await onDevice(h('p', {}, t('confirmView')), o => device.requestViewOnly(o));
+  if (j.address !== wallet.meta.address) throw err('deviceWallet');
+  await newStart(j.restore_height);
 }
 async function switchTo(id) {
   if (id === wallet?.id) return go('home');
@@ -732,7 +758,7 @@ function settings() {
   const lang = h('select', { onchange: async () => { setLang(lang.value); await setConf({ language: lang.value }); render(); } }, h('option', { value: 'en' }, 'English'), h('option', { value: 'ru' }, 'Русский')); lang.value = locale();
   const idle = h('select', { onchange: () => setConf({ lockMin: +idle.value }) }, [5, 15, 30, 60].map(m => h('option', { value: m }, t('minutes', m)))); idle.value = conf.lockMin;
   const link = h('select', { onchange: async () => { await device.disconnect(); await setConf({ link: link.value }); settings(); } }, linkOptions()); link.value = conf.link;
-  const o = pwInput('current-password'), p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(wallet.meta.restoreHeight), many = lookPicker(wallet.meta.look);
+  const o = pwInput('current-password'), p1 = pwInput('new-password'), p2 = pwInput('new-password'), from = startPicker(wallet.meta.restoreHeight, wallet.meta.network), many = lookPicker(wallet.meta.look);
   const nm = h('input', { type: 'text', maxlength: 40, value: wallet.meta.name ?? '' });
   const money = usdSwitch(async () => {
     const on = money.box.checked; await setConf({ usd: on }); state.textContent = '';
@@ -749,8 +775,8 @@ function settings() {
     h('section.card', {}, field(t('language'), lang), field(t('autolock'), idle)),
     h('section.card', {}, money.el, state),
     h('details.card', {}, h('summary', {}, t('changePw')), h('form', { onsubmit: action(async () => { const p = newPassword(p1, p2); await timed('password', () => vault.changePassword(o.value, p)); toast(t('saved')); if (o.isConnected) settings(); }) }, field(t('oldPw'), o), field(t('newPw'), p1), field(t('password2'), p2), h('button', { type: 'submit' }, t('apply')))),
-    h('details.card', {}, h('summary', {}, t('rescan')), h('p', {}, t('rescanHint')), from.el, many.el, button(t('rescan'), async () => {
-      const w = wallet, look = many.take(), restoreHeight = await from.take(currentNode(), w.meta.network); await closeWallet(); wallet = w; await wallet.setMeta({ restoreHeight, look }); await wallet.dropCache(); await start(); })),
+    h('details.card', {}, h('summary', {}, t('rescan')), h('p', {}, t('rescanHint')), Object.values(HAS).some(Boolean) && h('div', {}, button(t('startDevice'), startFromDevice), h('p.dim', {}, t('startDeviceHint'))), from.el, many.el, button(t('rescan'), async () => {
+      const look = many.take(); await rescan({ look, restoreHeight: await from.take(currentNode(), wallet.meta.network) }); })),
     h('details.card', {}, h('summary', {}, t('remove')), h('p', {}, t('removeText')), button(t('removeGo'), async () => {
       if (!await ask(t('removeText'), t('removeGo'))) return;
       const { id } = wallet; await closeWallet(); await vault.remove(id);

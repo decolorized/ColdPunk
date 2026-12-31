@@ -1805,8 +1805,12 @@ static uint32_t birth_block(void) {
     uint32_t h = (k && k != MW_KI_BIRTH_KEEP) ? (uint32_t)(k & MW_KI_BIRTH_MASK) * MW_KI_BIRTH_UNIT
                                               : s_open.restore_height;
     bool whole = false;
-    const uint32_t first = first_payment(NULL, &whole);
-    if (h && first && first < h) h = first;
+    uint32_t upper = 0;
+    const uint32_t first = first_payment(&upper, &whole);
+    // 0.3.84: a learned block may be the exact one the PC said (learn_birth()
+    // took it from between the table's two blocks): not cut to the table's.
+    const bool exact = k && k != MW_KI_BIRTH_KEEP && !(k & MW_KI_BIRTH_TYPED);
+    if (h && first && h > (exact ? upper : first)) h = first;
     // 0.3.74-0.3.81 took the change of a payment signed here for the first
     // payment and could keep the first RingCT block as learned. With all
     // outputs known the real one is in force at once, without a new sync.
@@ -2050,8 +2054,31 @@ static int classify_file(const uint8_t* data, size_t len, char* why, size_t cap)
 // block lies well before the first payment: one nobody typed moves up to that
 // payment by itself, one typed by the user is asked about, once - "Keep" is
 // remembered. Nothing happens while the first output of the online wallet is
-// missing here, nor when the program said (CHAIN) that its scan began later
-// than the block this device gave it.
+// missing here. 0.3.84: when the program said (CHAIN) that its scan began
+// later than the block in force, the user is always asked and told so (it was
+// dropped without a word before).
+#define BIRTH_WEEK 5000u                     // a smaller move is not worth it ...
+#define BIRTH_STEP MW_KI_BIRTH_UNIT          // ... unless the PC knows the block exactly
+
+// The block the program said (CHAIN), when it fits the outputs known here.
+static uint32_t said_first(const mw_link_chain_t* said, bool have, uint32_t first, uint32_t upper) {
+    return have && said->first > first && said->first <= upper ? said->first : 0;
+}
+
+// Why learn_birth() will not take the block of the program: 0 = it may.
+static int birth_not_taken(const mw_link_chain_t* said, bool have) {
+    uint32_t upper = 0;
+    bool whole = false;
+    if (!have || !said->first || active_network() != MW_NET_MAINNET) return 0;
+    const uint32_t first = first_payment(&upper, &whole), cur = birth_block();
+    if (!first || !whole) return cur + BIRTH_WEEK <= said->first ? XSTR_BIRTH_NOT_WHOLE : 0;
+    const uint32_t x = said_first(said, have, first, upper);
+    const uint16_t k = mw_ki_cache_birth();
+    const bool refused = k == MW_KI_BIRTH_KEEP || ((k & MW_KI_BIRTH_TYPED) && (k & MW_KI_BIRTH_ASKED));
+    return refused && x && x / MW_KI_BIRTH_UNIT * MW_KI_BIRTH_UNIT >= cur + BIRTH_STEP
+               ? XSTR_BIRTH_NOT_TAKEN : 0;
+}
+
 static void learn_birth(const mw_link_chain_t* said, bool have) {
     uint32_t upper = 0;
     bool whole = false;
@@ -2062,27 +2089,29 @@ static void learn_birth(const mw_link_chain_t* said, bool have) {
     const bool set_here = (learned & MW_KI_BIRTH_TYPED) != 0;      // 0.3.75, in the wallet menu
     if (!first || !whole || learned == MW_KI_BIRTH_KEEP) return;
     if (set_here && (learned & MW_KI_BIRTH_ASKED)) return;
-    if (scan_known) {
-        if (said->scan_from > (cur ? cur : 1u)) return;
-        if (said->first > first && said->first <= upper)
-            first = said->first;                   // the program knows it exactly
-    }
+    const bool late = scan_known && said->scan_from > (cur ? cur : 1u);
+    const uint32_t x = said_first(said, have, first, upper);
+    if (x) first = x;                              // the program knows it exactly
     first = first / MW_KI_BIRTH_UNIT * MW_KI_BIRTH_UNIT;
-    if (first < cur + 5000u) return;               // a week: no real difference
-    char when[8], msg[400];
+    if (first < cur + (x ? BIRTH_STEP : BIRTH_WEEK)) return;
+    char when[8], msg[640], more[300];
     mw_height_month(first, active_network(), when);
     const wallet_entry_t* w = mw_wallet_get(s_open.id);
     const bool typed = set_here ? cur != 0 : !learned && cur && !(w && (w->bal_flags & MW_BIRTH_AUTO));
-    if (typed) {
+    if (typed || late) {
         char set[8];
         mw_height_month(cur, active_network(), set);
-        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_ASK_MOVE), (unsigned)birth_shown(cur), set,
-                 (unsigned)birth_shown(first), when,
-                 scan_known ? "" : TX(XSTR_BIRTH_ASK_SCAN));
+        if (late) snprintf(more, sizeof(more), TX(XSTR_BIRTH_ASK_LATE), (unsigned)said->scan_from);
+        else      snprintf(more, sizeof(more), "%s", scan_known ? "" : TX(XSTR_BIRTH_ASK_SCAN));
+        if (cur) snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_ASK_MOVE), (unsigned)birth_shown(cur), set,
+                          (unsigned)birth_shown(first), when, more);
+        else     snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_ASK_NONE), (unsigned)birth_shown(first), when, more);
         const bool yes = mw_ui_confirm(TX(XSTR_BIRTH_ITEM), msg, TX(XSTR_BIRTH_CHANGE), TX(XSTR_BIRTH_KEEP));
         if (lock_requested()) return;              // no answer: asked next time
         if (!yes) {
-            mw_ki_cache_set_birth(set_here ? (uint16_t)(learned | MW_KI_BIRTH_ASKED) : MW_KI_BIRTH_KEEP);
+            // A learned block stays as it is; so does one set in the menu.
+            mw_ki_cache_set_birth(learned ? (uint16_t)(learned | MW_KI_BIRTH_TYPED | MW_KI_BIRTH_ASKED)
+                                          : MW_KI_BIRTH_KEEP);
             (void)ki_save();
             return;
         }
@@ -2188,6 +2217,11 @@ static void handle_outputs(const mw_account_keys_t* keys, uint8_t* file, size_t 
         uint32_t unknown = 0;
         if (mw_ki_cache_balance(NULL, NULL, &unknown) == MW_OK && unknown)
             add_note("%s", TX(XSTR_TXL_HINT_FULL));
+    }
+    switch (birth_not_taken(&chain, have_chain)) {                 // 0.3.84
+    case XSTR_BIRTH_NOT_TAKEN: add_note(TX(XSTR_BIRTH_NOT_TAKEN), (unsigned)birth_shown(chain.first)); break;
+    case XSTR_BIRTH_NOT_WHOLE: add_note("%s", TX(XSTR_BIRTH_NOT_WHOLE)); break;
+    default: break;
     }
     mw_ui_message_timeout(T(STR_SUCCESS), msg, notes ? MW_NOTE_MS : MW_SUCCESS_MS);
     mw_memzero(msg, sizeof(msg));
