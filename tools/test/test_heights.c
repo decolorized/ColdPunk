@@ -88,6 +88,9 @@ MW_TEST(test_height_export)
     memset(k1, 1, 32);
     memset(k2, 2, 32);
     CHECK_EQ_INT(mw_height_export(0, k1), 0);
+    CHECK_EQ_INT(mw_height_shown(0, k1), 0);
+    CHECK_EQ_INT(mw_height_shown(1, k1), 1);
+    CHECK_EQ_INT(mw_height_shown(3000000, NULL), 3000000);
     CHECK_EQ_INT(mw_height_export(1000, k1), 1);
     int same = 0;
     uint32_t lo = UINT32_MAX, hi = 0;
@@ -95,6 +98,8 @@ MW_TEST(test_height_export)
         const uint32_t x = mw_height_export(b, k1), d = b - x;
         CHECK(d > MW_HEIGHT_LAG && d <= MW_HEIGHT_LAG + MW_HEIGHT_SHIFT);
         CHECK(x % 10u != 0);
+        const uint32_t sh = mw_height_shown(b, k1);
+        CHECK(sh < b && sh % 10u != 0 && x == sh - MW_HEIGHT_LAG);
         CHECK_EQ_INT(mw_height_export(b, k1), x);
         same += mw_height_export(b, k2) == x;
         if (d < lo) lo = d;

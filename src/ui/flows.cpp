@@ -1788,6 +1788,10 @@ static uint32_t birth_block(void) {
     return h;
 }
 
+// 0.3.77 (owner): a block on the screen is never round either. Only for the
+// eye: what is compared and kept is the block itself.
+static uint32_t birth_shown(uint32_t h) { return mw_height_shown(h, s_open.shift_key); }
+
 // ... and what a program on the PC gets for it.
 static uint32_t birth_for_pc(void) { return mw_height_export(birth_block(), s_open.shift_key); }
 
@@ -2039,7 +2043,8 @@ static void learn_birth(const mw_link_chain_t* said, bool have) {
     if (typed) {
         char set[8];
         mw_height_month(cur, active_network(), set);
-        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_ASK_MOVE), (unsigned)cur, set, (unsigned)first, when,
+        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_ASK_MOVE), (unsigned)birth_shown(cur), set,
+                 (unsigned)birth_shown(first), when,
                  scan_known ? "" : TX(XSTR_BIRTH_ASK_SCAN));
         const bool yes = mw_ui_confirm(TX(XSTR_BIRTH_ITEM), msg, TX(XSTR_BIRTH_CHANGE), TX(XSTR_BIRTH_KEEP));
         if (lock_requested()) return;              // no answer: asked next time
@@ -2052,7 +2057,7 @@ static void learn_birth(const mw_link_chain_t* said, bool have) {
     mw_ki_cache_set_birth((uint16_t)(first / MW_KI_BIRTH_UNIT));
     (void)ki_save();
     MW_LOGI("wallet", "creation block moved to the first payment: %u", (unsigned)first);
-    snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_LEARNED), (unsigned)first, when);
+    snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_LEARNED), (unsigned)birth_shown(first), when);
     mw_ui_message_timeout(TX(XSTR_BIRTH_ITEM), msg, MW_NOTE_MS);
 }
 
@@ -3409,14 +3414,15 @@ static void birth_menu(void) {
     int n;
     if (cur) {
         mw_height_month(cur, net, when);
-        n = snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_IS), (unsigned)cur, when,
+        n = snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_IS), (unsigned)birth_shown(cur), when,
                      (unsigned)birth_for_pc());
     } else {
         n = snprintf(msg, sizeof(msg), "%s", TX(XSTR_BIRTH_IS_NONE));
     }
     if (first > 1u && n > 0 && (size_t)n < sizeof(msg)) {
         mw_height_month(first, net, when);
-        snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_BIRTH_FIRST), (unsigned)first, when);
+        snprintf(msg + n, sizeof(msg) - (size_t)n, TX(XSTR_BIRTH_FIRST),
+                 (unsigned)birth_shown(first), when);
     }
     if (!mw_ui_confirm(TX(XSTR_BIRTH_ITEM), msg, TX(XSTR_BIRTH_CHANGE), T(STR_BACK))) return;
     // The first payment, the block from before it was learned, or a new one.
@@ -3426,11 +3432,11 @@ static void birth_menu(void) {
     const char* items[3];
     int act[3], cnt = 0;
     if (take > cur) {
-        snprintf(a, sizeof(a), TX(XSTR_BIRTH_TAKE_FIRST), (unsigned)take);
+        snprintf(a, sizeof(a), TX(XSTR_BIRTH_TAKE_FIRST), (unsigned)birth_shown(take));
         items[cnt] = a; act[cnt++] = 0;
     }
     if (learned && learned != MW_KI_BIRTH_KEEP && prev < cur) {
-        if (prev) snprintf(b, sizeof(b), TX(XSTR_BIRTH_BACK), (unsigned)prev);
+        if (prev) snprintf(b, sizeof(b), TX(XSTR_BIRTH_BACK), (unsigned)birth_shown(prev));
         else      snprintf(b, sizeof(b), "%s", TX(XSTR_BIRTH_BACK_NONE));
         items[cnt] = b; act[cnt++] = 1;
     }
@@ -3441,7 +3447,7 @@ static void birth_menu(void) {
     uint16_t mark = MW_KI_BIRTH_KEEP;
     if (act[c] == 0) {
         mw_height_month(take, net, when);
-        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_TAKE_Q), (unsigned)take, when);
+        snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_TAKE_Q), (unsigned)birth_shown(take), when);
         if (!mw_ui_confirm(TX(XSTR_BIRTH_ITEM), msg, TX(XSTR_YES), TX(XSTR_NO))) return;
         mark = (uint16_t)(take / MW_KI_BIRTH_UNIT);
     } else if (act[c] == 2) {
@@ -3455,7 +3461,8 @@ static void birth_menu(void) {
     if (mw_ki_cache_dirty() && ki_save() != MW_OK) return;               // it told why
     MW_LOGI("wallet", "creation block set to %u", (unsigned)birth_block());
     if (act[c] == 2 && !h) return;                 // ask_birth_old() explained it
-    snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_SAVED), (unsigned)birth_for_pc());
+    snprintf(msg, sizeof(msg), TX(XSTR_BIRTH_SAVED), (unsigned)birth_shown(birth_block()),
+             (unsigned)birth_for_pc());
     mw_ui_message(T(STR_SUCCESS), msg);
 }
 
@@ -3974,7 +3981,7 @@ static int wallet_home(uint32_t id, mw_account_keys_t* keys, uint8_t variant) {
         snprintf(net_item, sizeof(net_item), TX(XSTR_WL_NETWORK), net_label(active_network()));
         char birth_item[64];
         const uint32_t born = birth_block();
-        if (born) snprintf(birth_item, sizeof(birth_item), TX(XSTR_BIRTH_ITEM_AT), (unsigned)born);
+        if (born) snprintf(birth_item, sizeof(birth_item), TX(XSTR_BIRTH_ITEM_AT), (unsigned)birth_shown(born));
         else      snprintf(birth_item, sizeof(birth_item), "%s", TX(XSTR_BIRTH_ITEM_NONE));
         const char* all_items[WA_COUNT] = {
             TX(XSTR_BLE_ITEM), TX(XSTR_WL_ADDR_TEXT), TX(XSTR_WL_BALANCE),

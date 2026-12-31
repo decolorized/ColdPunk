@@ -36,10 +36,13 @@ uint64_t mw_height_time(uint32_t height, mw_network_t net);
 // above, UINT32_MAX when the index is past the table.
 uint32_t mw_height_of_output(uint64_t global_index, uint32_t* upper);
 
-// The height for a wallet program: `birth` less MW_HEIGHT_LAG and less a
-// shift of 1..MW_HEIGHT_SHIFT blocks (0.3.75, the owner: no round numbers),
-// which depends on `key` and `birth` only: the same answer every time, so
-// asking again tells nothing about the block itself. NULL: no shift. 0 stays 0
+// `birth` as the device shows it (0.3.77) and counts from (0.3.75): less a
+// shift of 1..MW_HEIGHT_SHIFT blocks (the owner: no round numbers), which
+// depends on `key` and `birth` only: the same answer every time, so asking
+// again tells nothing about the block itself. NULL: no shift. 0 stays 0.
+uint32_t mw_height_shown(uint32_t birth, const uint8_t key[32]);
+
+// The height for a wallet program: that less MW_HEIGHT_LAG; 0 stays 0
 // ("not known: scan everything").
 uint32_t mw_height_export(uint32_t birth, const uint8_t key[32]);
 
