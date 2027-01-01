@@ -618,7 +618,7 @@ mw_err_t mw_clsag_sign(const uint8_t message[32], const mw_ctkey_t* ring, uint8_
 | `MW_UNSIGNED_TX_VERSION` | 0x05 |
 | `MW_SIG_LEN` | 64 |
 | `MW_IV_LEN` | 8 |
-| `MW_MAX_EXPORTED_OUTPUTS` | 2700 (помещается в 256 КиБ линка) |
+| `MW_MAX_EXPORTED_OUTPUTS` | 5400 (помещается в 512 КиБ линка; до 0.3.89 — 2700) |
 | `MW_MAX_TXES_PER_SET` | 4 |
 
 | Тип / константа | Описание |
@@ -868,7 +868,7 @@ mw_err_t mw_clsag_sign(const uint8_t message[32], const mw_ctkey_t* ring, uint8_
 | `mw_channel_t` | `MW_CHANNEL_SD` 0, `MW_CHANNEL_QR`, `MW_CHANNEL_USB_LINK` (программа на ПК, `link.h`), `MW_CHANNEL_AUDIO` (резерв) |
 | `mw_file_kind_id_t` | `MW_FILE_KIND_OUTPUTS` 0, `MW_FILE_KIND_KEYIMAGES`, `MW_FILE_KIND_UNSIGNED_TX`, `MW_FILE_KIND_SIGNED_TX`, `MW_FILE_KIND_WALLET_EXPORT` (JSON по запросу ПК), `MW_FILE_KIND_COUNT` |
 | `MW_FILENAME[MW_FILE_KIND_COUNT]` | имена файлов на SD, индексируются `mw_file_kind_id_t` |
-| `MW_TRANSFER_MAX_FILE` | 256 КиБ |
+| `MW_TRANSFER_MAX_FILE` | 512 КиБ (постоянные буферы — `MW_TRANSFER_BASE_FILE`, 256 КиБ) |
 
 | Функция | Описание |
 | :--- | :--- |

@@ -49,9 +49,12 @@ typedef enum {
     MW_FILE_KIND_COUNT
 } mw_file_kind_id_t;
 
-// Largest exchange file (a key image export of ~2700 outputs, a sweep with
-// 32 inputs). The USB link payload has the same cap.
-#define MW_TRANSFER_MAX_FILE (256u * 1024u)
+// Largest exchange file: a key image export of 5400 outputs (0.3.89; was
+// 256 KB and 2700). The USB link payload has the same cap.
+#define MW_TRANSFER_MAX_FILE  (512u * 1024u)
+// What every program and every device takes. The link keeps buffers of this
+// size; larger ones are taken for one message and given back.
+#define MW_TRANSFER_BASE_FILE (256u * 1024u)
 
 // Canonical file names used on the SD volume and by the host program.
 extern const char* const MW_FILENAME[MW_FILE_KIND_COUNT];

@@ -49,7 +49,7 @@ const scalar = b => { const o = new Uint8Array(32); for (let i = 0; i < 32; i++,
 // ChaCha20 under generate_chacha_key(view key); its own inverse.
 function crypt(sec, iv, data) {
   const at = cn.buf(), mem = () => new Uint8Array(cn.memory.buffer, at);
-  if (data.length > 262144) fail('tooBig');
+  if (data.length > 4 << 20) fail('tooBig');
   mem().set(prepareKey(toHex(sec)));
   mem().set(iv, 32); mem().set(data, 40);
   cn.xor20(data.length);
@@ -86,19 +86,41 @@ export function openKeyImages(file, viewKeyHex, spendPubHex) {
   return { offset: new DataView(p.buffer).getUint32(0, true), images };
 }
 
-// Public keys of the wallet's outputs in wallet2's own order, from its full
-// outputs export (tools/docs/file_formats.md, section 4).
-export function outputKeys(file, viewKeyHex) {
+// An outputs export (tools/docs/file_formats.md, section 4): where each record
+// begins, and the public key in it, in wallet2's own order.
+function readOutputs(file, viewKeyHex) {
   const p = unseal('outputs', file, viewKeyHex); let i = 64;
   const vi = () => { let v = 0, s = 1; for (;;) { const x = p[i++]; if (x === undefined) fail('wrongFile'); v += (x & 127) * s; if (x < 128) return v; s *= 128; } };
-  if (vi() !== 3 || vi() !== 0) fail('version');          // tuple of 3; offset 0
-  vi(); const keys = [];
+  if (vi() !== 3) fail('version');                        // tuple of 3
+  const offset = vi(), total = vi(), keys = [], at = [];
   for (let n = vi(); n > 0; n--) {
-    vi(); keys.push(toHex(p.subarray(i, i += 32))); vi(); vi(); i += 33; vi();
+    at.push(i); vi(); keys.push(toHex(p.subarray(i, i += 32))); vi(); vi(); i += 33; vi();
     const more = vi(); i += 32 * more; vi(); vi();
   }
   if (i !== p.length) fail('version');
+  return { p, offset, total, keys, at: [...at, i] };
+}
+// Keys of all outputs, from the full export.
+export function outputKeys(file, viewKeyHex) {
+  const { offset, keys } = readOutputs(file, viewKeyHex);
+  if (offset) fail('version');
   return keys;
+}
+// The device takes only so many outputs and bytes in one file: 2700 and 256 KB,
+// from firmware 0.3.89 up to twice as much (info() in link.js). A longer export becomes several ordinary ones, each with
+// the number of its first output, as wallet2 itself writes a partial export.
+// begin: how many outputs at the start are left out.
+export function outputRange(file, viewKeyHex) { const { offset, keys } = readOutputs(file, viewKeyHex); return { offset, count: keys.length }; }
+export const DEVICE_OUTPUTS = 2700;
+export function splitOutputs(file, viewKeyHex, maxBytes, begin = 0, most = DEVICE_OUTPUTS) {
+  const { p, offset, total, keys, at } = readOutputs(file, viewKeyHex), n = keys.length, files = [];
+  if (!begin && n <= most && file.length <= maxBytes) return [file];
+  const room = maxBytes - MAGIC.outputs.length - 8 - 64 - 64 - 16;       // iv, signature, the two keys, the numbers
+  for (let from = begin, to; from < n; from = to) {
+    for (to = from + 1; to < n && to - from < most && at[to + 1] - at[from] <= room;) to++;
+    files.push(seal('outputs', cat(p.subarray(0, 64), varint(3), varint(offset + from), varint(total), varint(to - from), p.subarray(at[from], at[to])), viewKeyHex));
+  }
+  return files;
 }
 
 // The firmware leaves signed_tx_set.key_images empty, as Feather does. The

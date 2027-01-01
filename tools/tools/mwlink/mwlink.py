@@ -109,7 +109,9 @@ MAGIC = bytes([0x4D, 0x57, 0x50, 0x4B, 0xC7, 0x3A, 0x5E, 0x91])   # "MWPK" + 4 r
 HDR_CRC_OFF = 16
 HDR_LEN = 20
 CRC_LEN = 4
-MAX_PAYLOAD = 256 * 1024
+MAX_PAYLOAD = 512 * 1024        # firmware 0.3.89; what the device takes now: info()['max_file']
+BASE_PAYLOAD = 256 * 1024       # older firmware, and the sound link
+BASE_OUTPUTS = 2700
 MAX_MSG = HDR_LEN + MAX_PAYLOAD + CRC_LEN
 
 HID_REPORT_ID = 0x01
@@ -735,9 +737,12 @@ class Wallet:
             raise LinkError("device speaks link protocol %d; this program needs %d "
                             "(update the firmware or the program)" % (p[0], PROTO_VERSION))
         (max_payload,) = struct.unpack("<I", p[4:8])
+        # 0.3.89: what fits now (by the free memory); zeros: older firmware.
+        max_file, max_outputs = struct.unpack("<2I", p[98:106])
         return {
             "proto": p[0], "caps": p[1], "state": p[2],
             "network": NETWORKS.get(p[3], "?"), "max_payload": max_payload,
+            "max_file": max_file or max_payload, "max_outputs": max_outputs or BASE_OUTPUTS,
             "wallets": p[8], "unlocked": bool(p[9]), "passphrase": bool(p[10]),
             "kinds": p[11],
             "fw": _cstr(p[12:28]), "board": _cstr(p[28:60]), "wallet": _cstr(p[60:92]),
@@ -758,13 +763,20 @@ class Wallet:
     def put(self, kind, data):
         """PUT; kind KIND_AUTO lets the device classify the file. Returns the
         kind the device stored it as."""
-        cmd, arg, _ = self.call(CMD_PUT, kind, data, timeout=max(self.t.timeout, 60.0))
+        if len(data) > BASE_PAYLOAD:
+            most = self.info()["max_file"]
+            if len(data) > most:
+                raise LinkError("the file is %d KB, the device takes up to %d KB now%s"
+                                % ((len(data) + 1023) // 1024, most // 1024,
+                                   "" if most > BASE_PAYLOAD else
+                                   " (firmware 0.3.89 takes more, when it has the memory)"))
+        cmd, arg, _ = self.call(CMD_PUT, kind, data, timeout=max(self.t.timeout, 120.0))
         if cmd != RSP_ACK or (kind != KIND_AUTO and arg != kind):
             raise LinkError("bad ACK")
         return arg
 
     def get(self, kind):
-        cmd, arg, p = self.call(CMD_GET, kind, timeout=max(self.t.timeout, 60.0))
+        cmd, arg, p = self.call(CMD_GET, kind, timeout=max(self.t.timeout, 120.0))
         if cmd != RSP_FILE or arg != kind:
             raise LinkError("bad FILE")
         return p
@@ -1076,7 +1088,7 @@ def cmd_info(w, args):
     print("board       %s" % i["board"])
     print("protocol    %d" % i["proto"])
     print("caps        %s" % ", ".join(caps))
-    print("max payload %d bytes" % i["max_payload"])
+    print("max file    %d KB, %d outputs" % (i["max_file"] // 1024, i["max_outputs"]))
     print("state       %s" % describe_state(i, i["wallet"]))
     print("%-11s %s" % ("last reset", describe_reset(i)[len("last reset: "):]))
     if i["unlocked"]:

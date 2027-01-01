@@ -105,7 +105,8 @@
 
 #define MW_FLOW_WORD_CAP   24
 // A received file plus room for the sealed answer around it.
-#define MW_FLOW_FILE_CAP   (MW_TRANSFER_MAX_FILE + 512u)
+#define MW_FLOW_FILE_CAP   (MW_TRANSFER_BASE_FILE + 512u)
+#define MW_FLOW_FILE_MOST  (MW_TRANSFER_MAX_FILE + 512u)
 
 // ---------------------------------------------------------------------------
 // Large allocations
@@ -2123,8 +2124,22 @@ static void learn_birth(const mw_link_chain_t* said, bool have) {
     mw_ui_message_timeout(TX(XSTR_BIRTH_ITEM), msg, MW_NOTE_MS);
 }
 
+// 0.3.89: room for the file and for the answer. Up to 256 KB as ever; above
+// it, and for a file with more outputs than a 256 KB answer holds, more.
+static size_t file_cap(size_t len) { return len + 512u > MW_FLOW_FILE_CAP ? MW_FLOW_FILE_MOST : MW_FLOW_FILE_CAP; }
+static size_t out_cap(size_t len) {
+    return len > (size_t)MW_LINK_BASE_OUTPUTS * 72u ? MW_FLOW_FILE_MOST : MW_FLOW_FILE_CAP;
+}
+// The answer buffer. Short of memory: the usual one, which most files fit.
+static uint8_t* out_alloc(size_t* cap) {
+    uint8_t* p = (uint8_t*)big_alloc(*cap);
+    if (p || *cap <= MW_FLOW_FILE_CAP) return p;
+    *cap = MW_FLOW_FILE_CAP;
+    return (uint8_t*)big_alloc(*cap);
+}
+
 static void handle_outputs(const mw_account_keys_t* keys, uint8_t* file, size_t len,
-                           uint8_t* out, result_sink_t* sink) {
+                           uint8_t* out, size_t ocap, result_sink_t* sink) {
     mw_link_chain_t chain;                         // said just before this file
     const bool have_chain = mw_link_chain_take(&chain) && sink == &s_link_sink;
     mw_ops_error_t er;
@@ -2153,13 +2168,18 @@ static void handle_outputs(const mw_account_keys_t* keys, uint8_t* file, size_t 
         return;
     }
 
+    // Above 256 KB only for the outputs of the file itself: what "all saved"
+    // adds stays within what an older program on the PC reads.
+    const size_t need = 1024u + (size_t)info.count * 96u;
+    if (ocap > MW_FLOW_FILE_CAP && need < ocap)
+        ocap = need > MW_FLOW_FILE_CAP ? need : MW_FLOW_FILE_CAP;
     op_progress_t p = { T(STR_KI_SYNC), -1, MW_CRUMB_OP_KEYIMAGES, "" };
     mw_ops_cb_t cb = { ops_progress, &p };
     size_t out_len = 0;
     mw_ui_progress(T(STR_KI_SYNC), 0, NULL);
     mw_ki_saved_info_t saved;
     e = mw_ops_outputs_to_keyimages_x(keys, file, plain_len, all_saved, out,
-                                      MW_FLOW_FILE_CAP, &out_len, &saved, &cb, &er);
+                                      ocap, &out_len, &saved, &cb, &er);
     mw_ui_progress_close();
     if (e != MW_OK) { show_refusal(TX(XSTR_KI_REFUSED), &er); return; }
 
@@ -2270,7 +2290,7 @@ static void undo_signed(uint32_t first_seq, uint32_t n) {
 }
 
 static void handle_unsigned(const mw_account_keys_t* keys, uint8_t* file, size_t len,
-                            uint8_t* out, result_sink_t* sink) {
+                            uint8_t* out, size_t ocap, result_sink_t* sink) {
     mw_ops_error_t er;
     mw_tx_review_t* rv = (mw_tx_review_t*)big_alloc(sizeof(mw_tx_review_t));
     mw_sign_session_t* s = (mw_sign_session_t*)big_alloc(sizeof(mw_sign_session_t));
@@ -2344,7 +2364,7 @@ static void handle_unsigned(const mw_account_keys_t* keys, uint8_t* file, size_t
         const bool track = !(mw_wallet_store_opts() & MW_ACC_OPT_NO_BALANCE);
         s->first_seq = track ? mw_ki_cache_tx_next_seq() : 0u;
         const uint32_t first_seq = s->first_seq, n_txes = rv->n_txes;
-        e = mw_ops_unsigned_sign(keys, s, out, MW_FLOW_FILE_CAP, &out_len, &cb, &er);
+        e = mw_ops_unsigned_sign(keys, s, out, ocap, &out_len, &cb, &er);
         mw_ui_progress_close();
         if (e != MW_OK) {
             undo_signed(first_seq, n_txes);
@@ -2389,11 +2409,14 @@ done:
 
 static void handle_file(const mw_account_keys_t* keys, int kind) {
     size_t len = 0;
-    uint8_t* file = (uint8_t*)big_alloc(MW_FLOW_FILE_CAP);
-    uint8_t* out  = (uint8_t*)big_alloc(MW_FLOW_FILE_CAP);
+    const size_t in_len = mw_link_inbox_len((mw_file_kind_id_t)kind);
+    const size_t fcap = file_cap(in_len);
+    size_t ocap = out_cap(in_len);
+    uint8_t* file = (uint8_t*)big_alloc(fcap);
+    uint8_t* out  = out_alloc(&ocap);
     if (!file || !out) {
-        big_free(file, MW_FLOW_FILE_CAP);
-        big_free(out, MW_FLOW_FILE_CAP);
+        big_free(file, fcap);
+        big_free(out, ocap);
         mw_link_inbox_clear((mw_file_kind_id_t)kind);
         ui_err(MW_ERR_MEMORY);
         return;
@@ -2401,17 +2424,17 @@ static void handle_file(const mw_account_keys_t* keys, int kind) {
     link_state(MW_LINK_STATE_BUSY);
     mw_hal_crumb_set(kind == MW_FILE_KIND_UNSIGNED_TX ? MW_CRUMB_OP_SIGN : MW_CRUMB_OP_KEYIMAGES,
                      MW_CRUMB_STAGE_LOAD);
-    mw_err_t e = mw_link_inbox_take((mw_file_kind_id_t)kind, file, MW_FLOW_FILE_CAP, &len);
+    mw_err_t e = mw_link_inbox_take((mw_file_kind_id_t)kind, file, fcap, &len);
     if (e != MW_OK) {
         mw_link_inbox_clear((mw_file_kind_id_t)kind);
         ui_err(e);
     } else if (kind == MW_FILE_KIND_OUTPUTS) {
-        handle_outputs(keys, file, len, out, &s_link_sink);
+        handle_outputs(keys, file, len, out, ocap, &s_link_sink);
     } else if (kind == MW_FILE_KIND_UNSIGNED_TX) {
-        handle_unsigned(keys, file, len, out, &s_link_sink);
+        handle_unsigned(keys, file, len, out, ocap, &s_link_sink);
     }
-    big_free(file, MW_FLOW_FILE_CAP);
-    big_free(out, MW_FLOW_FILE_CAP);
+    big_free(file, fcap);
+    big_free(out, ocap);
     mw_hal_crumb_clear();
     mw_link_bump_seq();
     link_state(MW_LINK_STATE_WALLET);
@@ -2492,11 +2515,12 @@ static mw_err_t qr_sink_put(result_sink_t* s, int kind, const uint8_t* data, siz
 }
 
 static void qr_exchange(const mw_account_keys_t* keys) {
+    const size_t ocap = MW_FLOW_FILE_CAP;      // codes carry up to 256 KB each way
     uint8_t* file = (uint8_t*)big_alloc(MW_FLOW_FILE_CAP);
-    uint8_t* out  = (uint8_t*)big_alloc(MW_FLOW_FILE_CAP);
+    uint8_t* out  = (uint8_t*)big_alloc(ocap);
     if (!file || !out) {
         big_free(file, MW_FLOW_FILE_CAP);
-        big_free(out, MW_FLOW_FILE_CAP);
+        big_free(out, ocap);
         ui_err(MW_ERR_MEMORY);
         return;
     }
@@ -2511,11 +2535,11 @@ static void qr_exchange(const mw_account_keys_t* keys) {
         result_sink_t sink = { qr_sink_put, NULL, NULL, true };
         if (kind == MW_FILE_KIND_OUTPUTS) {
             mw_hal_crumb_set(MW_CRUMB_OP_KEYIMAGES, MW_CRUMB_STAGE_LOAD);
-            handle_outputs(keys, file, len, out, &sink);
+            handle_outputs(keys, file, len, out, ocap, &sink);
             mw_hal_crumb_clear();
         } else if (kind == MW_FILE_KIND_UNSIGNED_TX) {
             mw_hal_crumb_set(MW_CRUMB_OP_SIGN, MW_CRUMB_STAGE_LOAD);
-            handle_unsigned(keys, file, len, out, &sink);
+            handle_unsigned(keys, file, len, out, ocap, &sink);
             mw_hal_crumb_clear();
         } else {
             char msg[160];
@@ -2525,7 +2549,7 @@ static void qr_exchange(const mw_account_keys_t* keys) {
     }
     mw_memzero(file, MW_FLOW_FILE_CAP);
     big_free(file, MW_FLOW_FILE_CAP);
-    big_free(out, MW_FLOW_FILE_CAP);
+    big_free(out, ocap);
     mw_link_bump_seq();
     link_state(MW_LINK_STATE_WALLET);
 }
@@ -3232,18 +3256,20 @@ static void sd_process(const mw_account_keys_t* keys, const mw_sd_entry_t* in,
     mw_err_t e = mw_sdf_result_name(kind, in->name, job.name, sizeof(job.name));
     if (e != MW_OK) { ui_err(e); return; }
 
-    uint8_t* file = (uint8_t*)big_alloc(MW_FLOW_FILE_CAP);
-    uint8_t* out  = (uint8_t*)big_alloc(MW_FLOW_FILE_CAP);
+    const size_t fcap = file_cap(in->size);
+    size_t ocap = out_cap(in->size);
+    uint8_t* file = (uint8_t*)big_alloc(fcap);
+    uint8_t* out  = out_alloc(&ocap);
     if (!file || !out) {
-        big_free(file, MW_FLOW_FILE_CAP);
-        big_free(out, MW_FLOW_FILE_CAP);
+        big_free(file, fcap);
+        big_free(out, ocap);
         ui_err(MW_ERR_MEMORY);
         return;
     }
     size_t len = 0;
     link_state(MW_LINK_STATE_BUSY);        // the PC must not push files meanwhile
     mw_ui_progress(TX(XSTR_PROCESSING), 0, NULL);
-    e = mw_sd_read_file(in->name, file, MW_FLOW_FILE_CAP, &len);
+    e = mw_sd_read_file(in->name, file, fcap, &len);
     mw_ui_progress_close();
     if (e != MW_OK) {
         ui_err(e);
@@ -3254,13 +3280,13 @@ static void sd_process(const mw_account_keys_t* keys, const mw_sd_entry_t* in,
                 (unsigned)len);
         mw_hal_crumb_set(kind == MW_SDF_UNSIGNED ? MW_CRUMB_OP_SIGN : MW_CRUMB_OP_KEYIMAGES,
                          MW_CRUMB_STAGE_LOAD);
-        if (kind == MW_SDF_OUTPUTS) handle_outputs(keys, file, len, out, &sink);
-        else                        handle_unsigned(keys, file, len, out, &sink);
+        if (kind == MW_SDF_OUTPUTS) handle_outputs(keys, file, len, out, ocap, &sink);
+        else                        handle_unsigned(keys, file, len, out, ocap, &sink);
         mw_hal_crumb_clear();
     }
     mw_memzero(file, len);
-    big_free(file, MW_FLOW_FILE_CAP);
-    big_free(out, MW_FLOW_FILE_CAP);
+    big_free(file, fcap);
+    big_free(out, ocap);
     mw_link_bump_seq();
     link_state(MW_LINK_STATE_WALLET);
 }

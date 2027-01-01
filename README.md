@@ -685,7 +685,7 @@ current folder: copy it to the card, and the device's `signed_monero_tx` back
 into that folder before `submit_transfer`.
 
 On the first use the device writes `ColdPunk_readme.txt` with these steps to
-the card. Files up to 256 KB. Every write is flushed and the card unmounted
+the card. Files up to 512 KB. Every write is flushed and the card unmounted
 right after it, and the card is mounted afresh each time the list opens, so it
 can be pulled out and swapped at any time except during the write itself. The
 open list notices a card pulled out or put in and updates itself.
@@ -747,7 +747,7 @@ CDC serial (COBS):
 | 9 | 1 | command |
 | 10 | 1 | argument |
 | 11 | 1 | reserved |
-| 12 | 4 | payload length (≤ 256 KiB) |
+| 12 | 4 | payload length (≤ 512 KiB) |
 | 16 | 4 | CRC32 of bytes 0..15 |
 | 20 | n | payload |
 | 20+n | 4 | CRC32 of bytes 0..20+n |

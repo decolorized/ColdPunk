@@ -106,6 +106,11 @@ extern const uint8_t mw_link_magic[MW_LINK_MAGIC_LEN];
 // The link carries exactly one exchange file (MW_TRANSFER_MAX_FILE).
 #define MW_LINK_MAX_PAYLOAD     MW_TRANSFER_MAX_FILE
 #define MW_LINK_MAX_MSG         (MW_LINK_OVERHEAD + MW_LINK_MAX_PAYLOAD)
+// 0.3.89: what programs before the larger files take (INFO byte 4), and the
+// size of the buffers that stay allocated.
+#define MW_LINK_BASE_PAYLOAD    MW_TRANSFER_BASE_FILE
+#define MW_LINK_BASE_MSG        (MW_LINK_OVERHEAD + MW_LINK_BASE_PAYLOAD)
+#define MW_LINK_BASE_OUTPUTS    2700u
 
 // HID: 64 bytes on the wire = 1 report-ID byte + MW_LINK_HID_DATA data bytes.
 // The ESP32-S3 is a full-speed device with a 64-byte HID endpoint buffer, so
@@ -190,7 +195,7 @@ enum {
 //     1   u8   caps
 //     2   u8   state (MW_LINK_STATE_*)
 //     3   u8   network (0 mainnet, 1 testnet, 2 stagenet)
-//     4   u32  max payload
+//     4   u32  max payload: always 262144 (older programs rely on it)
 //     8   u8   wallet_count
 //     9   u8   unlocked
 //     10  u8   passphrase variant of the open wallet (0 none, 1 with)
@@ -202,7 +207,10 @@ enum {
 //     93  u8   last crash: operation (MW_CRUMB_OP_*)      //     94  u8   last crash: stage (MW_CRUMB_STAGE_*)        | only while
 //     95  u8   last crash flags (MW_LINK_CRASH_*)          | unlocked,
 //     96  u16  last crash: crypto stack min free, bytes   /  else 0
-//     98  30   reserved (0)
+//     98  u32  0.3.89: most bytes of one file now (262144..524288, by the
+//              free memory); 0: older firmware or the sound link (262144)
+//     102 u32  0.3.89: most outputs in one file now (2700..5400); 0: 2700
+//     106 22   reserved (0)
 #define MW_LINK_INFO_WIRE_LEN   128
 
 // INFO byte 95
@@ -292,6 +300,9 @@ typedef struct {
     size_t    cap;
     size_t    len;           // bytes accumulated; once ready: decoded message length
     size_t    expect;        // HID: total message bytes announced by the header
+    // 0.3.89, optional: makes `buf` hold `need` bytes (keeping the `len` ones
+    // in it) and raises `cap`; false: no memory, the frame is dropped.
+    bool    (*grow)(void* rx, size_t need);
     bool      in_frame;      // HID: a valid start report has been seen
     bool      overflow;      // serial: frame too long, discarding until 0x00
     bool      ready;         // buf[0..len) holds one complete raw message
@@ -366,6 +377,15 @@ uint8_t  mw_link_caps(void);
 // anything it could not parse or serve. Returns the response length, or 0
 // only when `cap` cannot even hold an ERROR frame.
 size_t   mw_link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap);
+// 0.3.89: the same for USB, whose driver takes files above 256 KB: INFO says
+// how much (as mw_link_handle_ble() does).
+size_t   mw_link_handle_usb(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap);
+// 0.3.89: `cap` the answer to this message needs (a file of the outbox).
+size_t   mw_link_reply_room(const uint8_t* msg, size_t msg_len);
+// 0.3.89: bytes the device can take in one file now (by the free memory);
+// not set: INFO announces nothing above 256 KB.
+typedef uint32_t (*mw_link_room_fn)(void);
+void     mw_link_set_room(mw_link_room_fn fn);
 
 // ---- firmware side --------------------------------------------------------
 // Device state and the file kinds PUT currently accepts (bit per kind).
@@ -408,6 +428,7 @@ int      mw_link_inbox_any(size_t* len);
 
 bool     mw_link_inbox_pending(mw_file_kind_id_t kind, size_t* len);
 // Copies the file out and empties the slot.
+size_t   mw_link_inbox_len(mw_file_kind_id_t kind);   // 0: empty
 mw_err_t mw_link_inbox_take(mw_file_kind_id_t kind, uint8_t* buf, size_t cap, size_t* len);
 void     mw_link_inbox_clear(mw_file_kind_id_t kind);
 

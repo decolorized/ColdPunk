@@ -26,7 +26,15 @@
 #include "hal/hal.h"
 #include "hal/log.h"
 void mw_host_store_set_dir(const char*); void mw_host_store_reset(void);
-#define CAP (256*1024)
+#define CAP MW_TRANSFER_MAX_FILE
+#if MW_MAX_EXPORTED_OUTPUTS > 2700      // firmware 0.3.89: says how much it takes now; ROOM=bytes, none: as before
+#define HANDLE mw_link_handle_usb
+static uint32_t room(void){return (uint32_t)atoi(getenv("ROOM"));}
+#define SET_ROOM() do{if(getenv("ROOM"))mw_link_set_room(room);}while(0)
+#else
+#define HANDLE mw_link_handle
+#define SET_ROOM() do{}while(0)
+#endif
 static uint8_t rxb[MW_LINK_MAX_MSG+MW_LINK_MAX_MSG/254+16], rsp[MW_LINK_MAX_MSG], fr[MW_LINK_MAX_MSG+MW_LINK_MAX_MSG/254+16], file[CAP], out[CAP];
 static mw_account_keys_t K; static int decline; static mw_network_t NET=MW_NET_MAINNET;
 static const uint8_t UK[32]={7,7,7,7,1,2,3,4,5,6};
@@ -42,8 +50,12 @@ static void work(void){if(away)return;
   int k=mw_link_inbox_any(&len);
   if(k>=0&&mw_link_inbox_take((mw_file_kind_id_t)k,file,sizeof file,&len)==MW_OK){
     if(k==MW_FILE_KIND_OUTPUTS){ mw_link_chain_t ch; if(mw_link_chain_take(&ch))fprintf(stderr,"DEV chain tip=%u from=%u first=%u\n",(unsigned)ch.tip,(unsigned)ch.scan_from,(unsigned)ch.first); mw_ki_export_info_t i; mw_ki_saved_info_t sv;
-      if(mw_ops_outputs_inspect(&K,file,len,&pl,&i,&er)||mw_ops_outputs_to_keyimages_x(&K,file,pl,false,out,sizeof out,&ol,&sv,NULL,&er)){logp(1,er.text);}
-      else {fprintf(stderr,"DEV key images count=%u offset=%u\n",(unsigned)i.count,(unsigned)i.offset);mw_link_outbox_put(MW_FILE_KIND_KEYIMAGES,out,ol);}
+      static int asked; const char*no=getenv("KI_DECLINE");    // KI_DECLINE=n: answers no to the n-th export
+      if(no&&++asked==atoi(no)) logp(0,"key image export declined on the device");
+      else if(mw_ops_outputs_inspect(&K,file,len,&pl,&i,&er)||mw_ops_outputs_to_keyimages_x(&K,file,pl,false,out,sizeof out,&ol,&sv,NULL,&er)){logp(1,er.text);}
+      else {fprintf(stderr,"DEV key images count=%u offset=%u\n",(unsigned)i.count,(unsigned)i.offset);mw_link_outbox_put(MW_FILE_KIND_KEYIMAGES,out,ol);
+        uint64_t sum=0,gi=0;uint32_t n=0,un=0;bool old=false,whole=false;mw_ki_cache_balance(&sum,&n,&un);mw_ki_cache_first_output(&gi,&old,&whole);
+        fprintf(stderr,"DEV cache count=%u balance=%llu outputs=%u unknown=%u first=%llu whole=%d\n",(unsigned)mw_ki_cache_count(),(unsigned long long)sum,(unsigned)n,(unsigned)un,(unsigned long long)gi,whole);}
     } else { static mw_sign_session_t s; static mw_tx_review_t rv; memset(&s,0,sizeof s);
       if(mw_ops_unsigned_inspect(&K,NET,file,len,&s,true,&rv,&er)) logp(1,er.text);
       else { for(uint32_t t=0;t<rv.n_txes;t++)for(int j=0;j<rv.sum[t].n_recipients;j++)fprintf(stderr,"DEV REVIEW to=%s amount=%llu fee=%llu change=%llu\n",rv.sum[t].recipients[j],(unsigned long long)rv.sum[t].amounts[j],(unsigned long long)rv.sum[t].fee,(unsigned long long)rv.sum[t].change);
@@ -92,9 +104,9 @@ int main(int c,char**v){int pair=0;
   if(c>1&&!strcmp(v[1],"--keys")){for(int i=0;i<32;i++)printf("%02x",K.sec.spend.b[i]);puts("");for(int i=0;i<32;i++)printf("%02x",K.sec.view.b[i]);puts("");return 0;}
   mw_host_store_set_dir(getenv("STORE")?getenv("STORE"):"/tmp/devsim_store"); mw_host_store_reset(); uint32_t id=0;
   if(mw_secure_key_provision()||mw_secure_user_key_set(UK)||mw_wallet_store_init()||mw_fstore_init()||mw_wallet_create_pp("sim",MW_SEED_MONERO_LEGACY,seed,32,1,"",NULL,&id)||mw_ki_cache_open(id,0,&K)){fprintf(stderr,"store\n");return 1;}
-  mw_link_init();mw_link_set_up(true,MW_LINK_CAP_SERIAL|MW_LINK_CAP_HID);mw_link_set_classifier(classify);mw_link_set_info_provider(info,NULL);mw_link_set_state(MW_LINK_STATE_WALLET,MASK);
+  mw_link_init();SET_ROOM();mw_link_set_up(true,MW_LINK_CAP_SERIAL|MW_LINK_CAP_HID);mw_link_set_classifier(classify);mw_link_set_info_provider(info,NULL);mw_link_set_state(MW_LINK_STATE_WALLET,MASK);
   signal(SIGUSR2,on_usr2);
   if(ble)return ble_main(pair);
   mw_link_rx_t rx;mw_link_rx_init(&rx,hid?MW_LINK_TRANSPORT_HID:MW_LINK_TRANSPORT_SERIAL,rxb,sizeof rxb);
-  uint8_t b[MW_LINK_HID_DATA]; const size_t st=hid?sizeof b:1; while(fread(b,1,st,stdin)==st){size_t u=0; if(mw_link_rx_feed(&rx,b,st,&u)){size_t n=mw_link_handle(rx.buf,rx.len,rsp,sizeof rsp);mw_link_rx_reset(&rx);if(n)sendf(rsp,n);work();}}
+  uint8_t b[MW_LINK_HID_DATA]; const size_t st=hid?sizeof b:1; while(fread(b,1,st,stdin)==st){size_t u=0; if(mw_link_rx_feed(&rx,b,st,&u)){size_t n=HANDLE(rx.buf,rx.len,rsp,sizeof rsp);mw_link_rx_reset(&rx);if(n)sendf(rsp,n);work();}}
   return 0;}

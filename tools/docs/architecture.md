@@ -147,7 +147,7 @@ SRAM.
 | Scratchpad `cn_slow_hash` | 2 МиБ непрерывно | PSRAM, обязательно | `chacha.h`: «needs a 2 MiB scratchpad… MUST come from PSRAM (TZ 1.4)» |
 | Генераторы и рабочие векторы Bulletproofs+ | зависит от `MW_BPP_MAX_MN` = 16·64 = 1024 элементов на сторону | PSRAM | `bulletproof_plus.h`: «generator tables and the working vectors are allocated from PSRAM» |
 | Буфер отрисовки LVGL | зависит от ширины экрана и числа строк в буфере | внутренний SRAM предпочтительно (DMA) | ТЗ 4.1 |
-| Буферы файлов обмена | до 1000 записей выходов | PSRAM | `MW_MAX_EXPORTED_OUTPUTS` = 1000, ТЗ 11.3 |
+| Буферы файлов обмена | до 5400 записей выходов | PSRAM | `MW_MAX_EXPORTED_OUTPUTS` = 5400, ТЗ 11.3 |
 | Модель транзакции `mw_transaction_t` | фиксированная, см. ниже | PSRAM или стек криптозадачи | `tx.h` |
 
 ### Почему scratchpad выделяется один раз при старте
@@ -182,7 +182,7 @@ malformed file can never blow the heap»).
 | `MW_MAX_TX_EXTRA` | 1024 | `monero/tx.h` |
 | `MW_BPP_MAX_OUTPUTS` / `MW_BPP_MAX_M` | 16 / 16 | `monero/bulletproof_plus.h` |
 | `MW_BPP_N` / `MW_BPP_MAX_MN` / `MW_BPP_MAX_LOG_MN` | 64 / 1024 / 10 | `monero/bulletproof_plus.h` |
-| `MW_MAX_EXPORTED_OUTPUTS` | 1000 | `monero/file_formats.h` |
+| `MW_MAX_EXPORTED_OUTPUTS` | 5400 | `monero/file_formats.h` |
 | `MW_MAX_KEYIMAGE_RECORDS` | 1000 | `config/app_config.h` |
 | `MW_UR_MAX_PARTS` | 512 | `transfer/ur.h` |
 | `MAX_WALLETS` | 64 (на пользователя) | `config/app_config.h` |

@@ -520,6 +520,25 @@ def test_locked(sim, folder):
         w.close()
 
 
+def test_large(sim, folder):
+    """Firmware 0.3.89: files above 256 KB, as INFO allows."""
+    head = b"Monero output export\x04"
+    for room, size, ok in ((524288, 524288, True), (262144, 262145, False), (400000, 300000, True)):
+        w = mwlink.Wallet(open_sim(sim, "--room", str(room)))
+        try:
+            i = w.info()
+            check(i["max_payload"] == 262144 and i["max_file"] == room, "INFO room %d" % room)
+            check(i["max_outputs"] == min(5400, (room - 1024) // 96), "INFO outputs")
+            try:
+                w.put(mwlink.KIND_AUTO, head + os.urandom(size - len(head)))
+                check(ok, "a file of %d bytes sent" % size)
+                check(w.get(mwlink.K_KEYIMAGES)[:10] == b"Monero key", "its answer")
+            except mwlink.LinkError as e:
+                check(not ok and "takes up to 256 KB" in str(e), "too large: %s" % e)
+        finally:
+            w.close()
+
+
 def main():
     sim = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "link_sim")
     if os.name == "nt" and not sim.endswith(".exe") and os.path.exists(sim + ".exe"):
@@ -530,6 +549,7 @@ def main():
     try:
         test_protocol(sim, tmp)
         test_locked(sim, tmp)
+        test_large(sim, tmp)
         test_info_reset(sim)
         for name, fn in (("busy", test_busy_and_decline), ("files", test_exchange_files)):
             d = os.path.join(tmp, name)

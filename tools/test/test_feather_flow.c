@@ -1247,6 +1247,117 @@ static uint64_t bal_now(void)
     return t;
 }
 
+// 0.3.89: one export cut in parts. `tidx` is the place in the online wallet.
+static mw_ki_entry_t part_out(uint8_t tag, uint64_t gidx, uint32_t tidx, uint8_t bal)
+{
+    mw_ki_entry_t e = pc_out(tag, 100, gidx, tag, bal);
+    e.tidx1 = tidx + 1u;
+    return e;
+}
+
+static mw_ki_sync_t part(uint64_t off, uint64_t total, const mw_ki_entry_t* e, int n)
+{
+    mw_ki_sync_t st;
+    mw_ki_cache_sync_begin_part(off, (uint64_t)n, total);
+    for (int i = 0; i < n; i++) CHECK_EQ_INT(mw_ki_cache_put(&e[i]), MW_OK);
+    mw_ki_cache_sync_end(&st);
+    return st;
+}
+
+MW_TEST(test_pending_in_parts)
+{
+    const uint8_t K = MW_KI_B_AMOUNT | MW_KI_B_IN_KNOWN;
+    const uint64_t far = 2000 + MW_KI_FRESH_OUTPUTS;
+    mw_ki_tx_t t;
+    memset(&t, 0, sizeof t);
+    // 0: the parts in order; 1: interrupted, then another PC's part; 2: a
+    // stale PC's first part, then a full new export; 3: the payment went out;
+    // 4: signed between the parts; 5: overlap, 6: overlap numbered otherwise;
+    // 7: the whole file at once; 8: an error in the middle; 9: closed between.
+    for (int c = 0; c < 10; c++) {
+        mw_ki_cache_close();
+        CHECK_EQ_INT(mw_ki_cache_erase_wallet(g_id), MW_OK);
+        CHECK_EQ_INT(mw_ki_cache_open(g_id, 0, &g_base), MW_OK);
+        mw_ki_entry_t s = spend_of(0xA1, 0xF1, 2000, 1);
+        mw_ki_entry_t a[2] = { part_out(0xA1, 1000, 0, K), part_out(0xA2, 1100, 1, K) };
+        mw_ki_entry_t b[2] = { part_out(0xA3, 1200, 2, K), part_out(0xA4, 1300, 3, K) };
+        mw_ki_entry_t z[2] = { part_out(0xA5, far, 4, K), part_out(0xA6, far + 1, 5, K) };
+        part(0, 2, a, 2);
+        CHECK_EQ_INT(mw_ki_cache_put(&s), MW_OK);
+        CHECK_EQ_INT(mw_ki_cache_tx_add(&t), MW_OK);
+        mw_ki_sync_t st;
+        int want = MW_KI_TXS_PENDING;
+        if (c != 7) { st = part(0, 6, a, 2); CHECK_EQ_INT(st.pending, 1); CHECK_EQ_INT(st.unsent, 0); }
+        switch (c) {
+        case 0:
+            st = part(2, 6, b, 2); CHECK_EQ_INT(st.pending, 1);
+            st = part(4, 6, z, 2); CHECK_EQ_INT(st.unsent, 1);
+            want = MW_KI_TXS_UNSENT;
+            break;
+        case 1:                                   // not the same snapshot, then a gap
+            z[0].tidx1 = 3; z[1].tidx1 = 4;
+            st = part(2, 7, z, 2); CHECK_EQ_INT(st.pending, 1);
+            z[0].tidx1 = 7; z[1].tidx1 = 8;
+            part(0, 8, a, 1);
+            st = part(6, 8, z, 2);
+            break;
+        case 2:                                   // the fresh PC has seen it spent
+            a[0].bal |= MW_KI_B_SPENT;
+            part(0, 7, a, 2);
+            want = MW_KI_TXS_CONFIRMED;
+            break;
+        case 3: {
+            z[0] = part_out(0xC1, far, 4, K);
+            z[0].tx_pub = s.spend_tx;             // the change of the payment
+            st = part(2, 6, b, 2);
+            st = part(4, 6, z, 2); CHECK_EQ_INT(st.confirmed, 1);
+            want = MW_KI_TXS_CONFIRMED;
+            break;
+        }
+        case 4:
+            s.spend_tx.b[0] = 0xF7;
+            CHECK_EQ_INT(mw_ki_cache_put(&s), MW_OK);
+            part(2, 6, b, 2); part(4, 6, z, 2);
+            break;
+        case 5: {
+            mw_ki_entry_t o[3] = { a[1], b[0], b[1] };
+            part(1, 6, o, 3);
+            part(4, 6, z, 2);
+            want = MW_KI_TXS_UNSENT;
+            break;
+        }
+        case 6: {
+            mw_ki_entry_t o[3] = { b[0], b[1], z[0] };
+            for (uint32_t i = 0; i < 3; i++) o[i].tidx1 = 2 + i;      // A2's place
+            part(1, 6, o, 3);
+            z[1].tidx1 = 5; z[0] = part_out(0xA7, far + 2, 5, K);
+            mw_ki_entry_t y[2] = { z[1], z[0] };
+            part(4, 6, y, 2);
+            break;
+        }
+        case 7: {
+            mw_ki_entry_t all[6] = { a[0], a[1], b[0], b[1], z[0], z[1] };
+            st = part(0, 6, all, 6); CHECK_EQ_INT(st.unsent, 1);
+            want = MW_KI_TXS_UNSENT;
+            break;
+        }
+        case 8:
+            mw_ki_cache_sync_begin_part(2, 2, 6);
+            mw_ki_cache_sync_abort();
+            part(2, 6, b, 2); part(4, 6, z, 2);
+            break;
+        case 9:
+            CHECK_EQ_INT(mw_ki_cache_save(), MW_OK);
+            mw_ki_cache_close();
+            CHECK_EQ_INT(mw_ki_cache_open(g_id, 0, &g_base), MW_OK);
+            part(2, 6, b, 2); part(4, 6, z, 2);
+            break;
+        }
+        if ((int)mw_ki_cache_tx_state(1) != want) printf("    case %d\n", c);
+        CHECK_EQ_INT((int)mw_ki_cache_tx_state(1), want);
+    }
+}
+
 MW_TEST(test_two_pcs_pending)
 {
     const uint8_t K = MW_KI_B_AMOUNT | MW_KI_B_IN_KNOWN;
@@ -1713,6 +1824,7 @@ int main(void)
     RUN_TEST(test_tx_keys_and_snapshot);
     RUN_TEST(test_ki_all_saved);
     RUN_TEST(test_two_pcs_pending);
+    RUN_TEST(test_pending_in_parts);
     RUN_TEST(test_ki_container_v1_read);
     RUN_TEST(test_delete_wipes_cache);
     RUN_TEST(test_pp_record_migration);

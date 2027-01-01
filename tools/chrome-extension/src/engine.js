@@ -1,7 +1,7 @@
 // The watching side: monero-project's wallet2 (monero-ts, WebAssembly, in a
 // worker) with the view key only. It never gets a spend key or a seed.
 import { createWalletFull, openWalletFull, LibraryUtils, MoneroKeyImage, MoneroWalletListener } from 'monero-ts';
-import { fromHex, toHex, isKind, forgetKey, openKeyImages, outputKeys, prepareKey, ready, signedPayment, withKeyImages } from './monerofile.js';
+import { fromHex, toHex, isKind, forgetKey, openKeyImages, outputKeys, outputRange, splitOutputs, DEVICE_OUTPUTS, prepareKey, ready, signedPayment, withKeyImages } from './monerofile.js';
 import { decode, encode } from './address.js';
 import { drawn, failed, step } from './progress.js';
 import { isExtension, loadMonero } from './platform.js';
@@ -158,7 +158,7 @@ export class Engine extends EventTarget {
         at: inc.map(i => ({ index: i.getSubaddressIndex(), address: i.getAddress(), amount: i.getAmount() })).sort((a, b) => a.index - b.index),
         to: out?.getDestinations()?.map(d => d.getAddress()) ?? [],
         time: (t.getBlock()?.getTimestamp() ?? t.getReceivedTimestamp() ?? 0) * 1000,
-        height: t.getHeight(), confirmations: t.getNumConfirmations() ?? 0, locked: !!t.getIsLocked(), failed: !!t.getIsFailed(),
+        height: t.getHeight(), confirmations: t.getNumConfirmations() ?? 0, locked: !!t.getIsLocked(), pool: !!t.getInTxPool(), need: t.getIsMinerTx() ? 60 : 10, failed: !!t.getIsFailed(),
       };
     };
     this.outputs = outs.length;
@@ -182,17 +182,39 @@ export class Engine extends EventTarget {
   addresses(account) { return this.#lock(async () => { step('list'); return (await this.w.getSubaddresses(account)).map(s => ({ index: s.getIndex(), address: s.getAddress(), label: s.getLabel() || '', balance: s.getBalance() ?? 0n })); }); }
   newAddress(account, label) { return this.#lock(async () => { step('address'); const s = await this.w.createSubaddress(account, label); step('saving'); await this.save(); return s.getIndex(); }); }
 
-  // Outputs -> device -> key images: after it the balance is exact.
-  syncKeyImages(device, maxPayload, opt) {
+  // All outputs, if the device can take them at once. Otherwise only those it
+  // has not checked yet, in as many files as it takes; all in the same way
+  // when it has checked every one. A few that it knows go along: the change of
+  // a payment tells it that the payment is in the chain.
+  async #parts(maxBytes = 1 << 18, most = DEVICE_OUTPUTS) {
+    const { viewKey } = this.wallet.meta, file = await this.#outputs();
+    if (file.length < 190000) return [file];                // certainly fewer than it takes
+    await this.#key();
+    const all = splitOutputs(file, viewKey, maxBytes, 0, most);
+    if (all.length === 1) return all;
+    const { offset, count } = outputRange(fromHex(await this.w.exportOutputs(false)), viewKey);
+    return count && offset > 200 ? splitOutputs(file, viewKey, maxBytes, offset - 200, most) : all;
+  }
+  // For the card and the QR codes: what every firmware takes.
+  exportParts() { return this.#lock(() => this.#parts()); }
+
+  // Outputs -> device -> key images: after it the balance is exact. A large
+  // wallet needs several rounds, and the device asks about each. What a round
+  // brought is kept: after a refusal the next try goes on from there.
+  syncKeyImages(device, { onPart, ...opt }) {
     return this.#lock(async () => {
-      let file = await this.#outputs();
-      if (file.length > maxPayload) file = fromHex(await this.w.exportOutputs(false));
-      if (file.length > maxPayload) fail('tooBig');
+      const { maxFile, maxOutputs } = await device.info(), files = await this.#parts(maxFile, maxOutputs), all = files.length;
       // Block numbers for the device's creation block: how far the scan is, where it began, the first payment.
       const paid = (await this.w.getTxs({ includeOutputs: false })).map(t => t.getHeight()).filter(Boolean);
       const chain = { tip: await this.w.getHeight(), from: this.wallet.meta.restoreHeight || 1, first: paid.length ? Math.min(...paid) : 0 };
-      const KI = 1, answer = await this.#ask(device, file, KI, { ...opt, chain });
-      return this.#importKeyImages(answer);
+      const KI = 1; let done = 0, n = 0;
+      try {
+        for (; done < all; done++) {
+          onPart?.(done + 1, all);
+          n += await this.#importKeyImages(await this.#ask(device, files[done], KI, { ...opt, chain: done ? undefined : chain }));
+        }
+      } catch (e) { if (done) e.rounds = [done, all]; throw e; }
+      return n;
     });
   }
   // How far the scan is and the first payment it has found, 0 for none.
@@ -213,7 +235,6 @@ export class Engine extends EventTarget {
     this.dispatchEvent(new Event('changed'));
     return images.length;
   }
-  exportOutputs() { return this.#lock(() => this.#outputs()); }
   async #outputs(name = 'outputs') { step(name, this.outputs ?? 0, 1 + (this.outputs ?? 0) / 100); return fromHex(await this.w.exportOutputs(true)); }
   // The key of the exchange files, once. It is computed on this very page.
   async #key() { const { viewKey } = this.wallet.meta; if (ready(viewKey)) return; step('key'); await drawn(); prepareKey(viewKey); }

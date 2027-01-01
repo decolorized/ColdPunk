@@ -119,6 +119,11 @@ static struct {
     uint32_t       sync_ntx;
     uint32_t       sync_cap;
     uint64_t       sync_gidx;
+    // 0.3.89: a large wallet is exported in several parts of ONE snapshot
+    // (same number of transfers, each part goes on where the last ended).
+    // What the parts said so far holds together: see sync_begin_part().
+    bool           run_cont;     // this part continues the run
+    uint64_t       run_total, run_from, run_to, run_gidx;
 } g;
 
 static bool balance_on(void)
@@ -1492,19 +1497,44 @@ uint32_t mw_ki_cache_snapshot_end(void)
 // A transfer index belongs to one output: an output now listed at `tidx1`
 // takes it from any other entry (the online wallet was rescanned, or it is
 // another wallet that numbers its transfers differently).
-static void tidx_release(uint32_t tidx1, uint32_t keep)
+static bool tidx_release(uint32_t tidx1, uint32_t keep)
 {
+    bool any = false;
     for (uint32_t i = 0; i < g.count; i++) {
         if (i != keep && (*E(i)).tidx1 == tidx1) {
             (*E(i)).tidx1 = 0;
             mw_memzero((*E(i)).sig, 64);
+            any = true;
         }
     }
+    return any;
 }
 
 // RAM only, during a sync: an export that knows the key image of this
 // pending input says it is not spent.
 #define KI_B_SAID_UNSPENT 0x20
+
+static void said_unspent_clear(void)
+{
+    for (uint32_t i = 0; i < g.count; i++) (*E(i)).bal &= (uint8_t)~KI_B_SAID_UNSPENT;
+}
+
+static void run_reset(void)
+{
+    said_unspent_clear();
+    g.run_cont = false;
+    g.run_total = g.run_from = g.run_to = g.run_gidx = 0;
+}
+
+// A part that numbers the outputs differently than the cache: it may come
+// from another PC than the parts before it. What those said is dropped.
+static void run_conflict(uint64_t gidx)
+{
+    if (!g.sync || !g.run_cont) return;
+    said_unspent_clear();
+    g.run_cont = false;
+    g.sync_gidx = gidx;
+}
 
 static void sync_confirm_tx(const mw_pubkey_t* r)
 {
@@ -1549,7 +1579,8 @@ mw_err_t mw_ki_cache_put(const mw_ki_entry_t* in)
                 g.dirty = true;
             }
             if (e.tidx1 && (x->tidx1 != e.tidx1 || memcmp(x->sig, e.sig, 64) != 0)) {
-                if (x->tidx1 != e.tidx1) tidx_release(e.tidx1, i);   // only on a change
+                if (x->tidx1 && x->tidx1 != e.tidx1) run_conflict(e.gidx);
+                if (x->tidx1 != e.tidx1 && tidx_release(e.tidx1, i)) run_conflict(e.gidx);
                 x->tidx1 = e.tidx1;
                 memcpy(x->sig, e.sig, 64);
                 g.dirty = true;
@@ -1583,7 +1614,8 @@ mw_err_t mw_ki_cache_put(const mw_ki_entry_t* in)
                 nb = (uint8_t)((nb | MW_KI_B_SPENT) & ~(MW_KI_B_PENDING | MW_KI_B_UNSENT));
             } else if ((e.bal & MW_KI_B_PENDING) && !(nb & MW_KI_B_SPENT)) {
                 // An input of a transaction signed here.
-                nb = (uint8_t)((nb | MW_KI_B_PENDING) & ~MW_KI_B_UNSENT);
+                // What an export said before this signing is not about it.
+                nb = (uint8_t)((nb | MW_KI_B_PENDING) & ~(MW_KI_B_UNSENT | KI_B_SAID_UNSPENT));
                 if (memcmp(x->spend_tx.b, e.spend_tx.b, 32) != 0 ||
                     x->spend_gidx != e.spend_gidx || x->spend_seq != e.spend_seq) {
                     x->spend_tx = e.spend_tx;
@@ -1601,7 +1633,7 @@ mw_err_t mw_ki_cache_put(const mw_ki_entry_t* in)
         }
     }
     if (g.count == 0xFFFFFFFFu || !grow(g.count + 1)) return MW_ERR_MEMORY;
-    if (e.tidx1) tidx_release(e.tidx1, g.count);
+    if (e.tidx1 && tidx_release(e.tidx1, g.count)) run_conflict(e.gidx);
     if (e.bal & MW_KI_B_SPENT) e.bal &= (uint8_t)~(MW_KI_B_PENDING | MW_KI_B_UNSENT);
     *E(g.count) = e;
     g.count++;
@@ -1609,10 +1641,26 @@ mw_err_t mw_ki_cache_put(const mw_ki_entry_t* in)
     return MW_OK;
 }
 
-void mw_ki_cache_sync_begin(void)
+// 0.3.89: `offset`, `count`, `total`: the place of this file among the
+// transfers of the online wallet. All parts of one export are cut from one
+// snapshot, so "not spent" in one part and a newer output in another are
+// said about the same moment: the PC that listed `total` transfers had
+// scanned as far as the newest of them when it said "not spent".
+// Parts belong together only when the number of transfers is the same and
+// the part starts inside or right after what the run already covers; any
+// other file starts a new run. Nothing is kept over a restart or a close.
+static void sync_begin(uint64_t offset, uint64_t count, uint64_t total)
 {
     sync_free();
     if (!g.open) return;
+    g.run_cont = total != 0 && total == g.run_total && offset > g.run_from &&
+                 offset <= g.run_to;
+    if (!g.run_cont) {
+        run_reset();
+        g.run_total = total;
+        g.run_from = offset;
+    }
+    if (offset + count > g.run_to || !total) g.run_to = offset + count;
     uint32_t n = 0;
     for (uint32_t i = 0; i < g.count; i++)
         if (((*E(i)).bal & (MW_KI_B_PENDING | MW_KI_B_UNSENT)) &&
@@ -1639,7 +1687,15 @@ void mw_ki_cache_sync_begin(void)
         }
     }
     g.sync = true;
-    g.sync_gidx = 0;
+    g.sync_gidx = g.run_cont ? g.run_gidx : 0;
+}
+
+void mw_ki_cache_sync_begin(void) { sync_begin(0, 0, 0); }
+
+void mw_ki_cache_sync_begin_part(uint64_t offset, uint64_t count, uint64_t total)
+{
+    if (count > total || offset > total - count) { sync_begin(0, 0, 0); return; }
+    sync_begin(offset, count, total);
 }
 
 void mw_ki_cache_sync_end(mw_ki_sync_t* out)
@@ -1667,7 +1723,7 @@ void mw_ki_cache_sync_end(mw_ki_sync_t* out)
                     r.pending++;
                 }
             }
-            x->bal &= (uint8_t)~KI_B_SAID_UNSPENT;
+            if (!(x->bal & MW_KI_B_PENDING)) x->bal &= (uint8_t)~KI_B_SAID_UNSPENT;
             if ((x->bal & MW_KI_B_STORED) != (was & MW_KI_B_STORED)) g.dirty = true;
         }
         if (r.confirmed || r.unsent)
@@ -1675,6 +1731,8 @@ void mw_ki_cache_sync_end(mw_ki_sync_t* out)
                                "pending (newest output in the export: %llu)",
                     (unsigned)r.confirmed, (unsigned)r.unsent, (unsigned)r.pending,
                     (unsigned long long)g.sync_gidx);
+        g.run_gidx = g.sync_gidx;
+        if (g.run_to >= g.run_total) run_reset();     // the last part (or the only one)
     }
     sync_free();
     if (out) *out = r;
@@ -1682,8 +1740,7 @@ void mw_ki_cache_sync_end(mw_ki_sync_t* out)
 
 void mw_ki_cache_sync_abort(void)
 {
-    if (g.open)
-        for (uint32_t i = 0; i < g.count; i++) (*E(i)).bal &= (uint8_t)~KI_B_SAID_UNSPENT;
+    if (g.open) run_reset();
     sync_free();
 }
 

@@ -37,8 +37,9 @@ const uint8_t cpb1_uuid_info[16] = { 0xdb, 0xed, 0x50, 0x25, 0x66, 0x81, 0xda, 0
 #define CONFIRM_LEN  16
 #define SID_LEN      20                             // link_id | nonce_pc
 #define ABORT_MAX    65
-#define RX_CAP       CPB1_MAX_BODY
-#define TX_CAP       (REC_HDR + CPB1_MAX_BODY + 8192)
+// 0.3.89: the buffers that stay; a longer record takes a larger one for its time.
+#define RX_BASE      CPB1_BASE_BODY
+#define TX_BASE      (REC_HDR + CPB1_BASE_BODY + 8192)
 #define NBOUND       128                            // record ends kept for a clean cut
 #define CTR_LIMIT    0xFFFFFFFFull                  // §8.5: the session ends before 2^32
 
@@ -182,9 +183,10 @@ struct cpb1_dev {
     uint8_t      hlen;
     uint8_t      rtype;
     uint32_t     rlen, rgot;
-    uint8_t*     rbuf;               // RX_CAP
+    uint8_t*     rbuf;               // rcap bytes
     // ---- send queue (TX): stream bytes [tsent, tlen) not yet in a frame
-    uint8_t*     tbuf;               // TX_CAP
+    uint8_t*     tbuf;               // tcap bytes
+    size_t       rcap, tcap;         // 0.3.89
     size_t       tsent, tlen;
     uint32_t     tq_base;            // stream position of tbuf[0]
     uint32_t     bound[NBOUND];      // stream positions where queued records end
@@ -219,17 +221,42 @@ struct cpb1_dev {
 static void* dalloc(cpb1_dev_t* d, size_t n) { return d->port.alloc ? d->port.alloc(n) : malloc(n); }
 static void dfree(cpb1_dev_t* d, void* p) { if (!p) return; if (d->port.free) d->port.free(p); else free(p); }
 
+// `need` bytes, the first `keep` ones kept; false: no memory, nothing changed.
+static bool buf_grow(cpb1_dev_t* d, uint8_t** buf, size_t* cap, size_t need, size_t keep) {
+    if (need <= *cap) return true;
+    uint8_t* p = (uint8_t*)dalloc(d, need);
+    if (!p) return false;
+    if (keep) memcpy(p, *buf, keep);
+    mw_memzero(*buf, *cap);
+    dfree(d, *buf);
+    *buf = p;
+    *cap = need;
+    return true;
+}
+
+// Back to the usual size, the content is gone (no memory: it stays as it is).
+static void buf_shrink(cpb1_dev_t* d, uint8_t** buf, size_t* cap, size_t base) {
+    if (!*buf || *cap <= base) return;
+    uint8_t* p = (uint8_t*)dalloc(d, base);
+    if (!p) return;
+    mw_memzero(*buf, *cap);
+    dfree(d, *buf);
+    *buf = p;
+    *cap = base;
+}
+
 static void wipe_session(cpb1_dev_t* d) {
     if (d->s) mw_memzero(d->s, sizeof *d->s);
 }
 
 static void reset_conn(cpb1_dev_t* d) {
     wipe_session(d);
-    if (d->rbuf) mw_memzero(d->rbuf, RX_CAP);
+    if (d->rbuf) mw_memzero(d->rbuf, d->rcap);
     if (d->tbuf && d->tlen) mw_memzero(d->tbuf, d->tlen);
     const cpb1_port_t port = d->port;
     uint8_t* rb = d->rbuf;
     uint8_t* tb = d->tbuf;
+    const size_t rcap = d->rcap, tcap = d->tcap;
     const uint32_t win = d->rx_window;
     mw_pair_table_t* pairs = d->pairs;
     cpb1_sec_t* sec = d->s;
@@ -241,6 +268,10 @@ static void reset_conn(cpb1_dev_t* d) {
     d->port = port;
     d->rbuf = rb;
     d->tbuf = tb;
+    d->rcap = rcap;
+    d->tcap = tcap;
+    buf_shrink(d, &d->rbuf, &d->rcap, RX_BASE);
+    buf_shrink(d, &d->tbuf, &d->tcap, TX_BASE);
     d->rx_window = win;
     d->pairs = pairs;
     d->s = sec;
@@ -259,8 +290,10 @@ cpb1_dev_t* cpb1_dev_create(const cpb1_port_t* port, uint32_t rx_window) {
     memset(d, 0, sizeof *d);
     d->port = tmp.port;
     d->rx_window = rx_window < CPB1_W0 ? CPB1_W0 : rx_window;
-    d->rbuf = (uint8_t*)dalloc(d, RX_CAP);
-    d->tbuf = (uint8_t*)dalloc(d, TX_CAP);
+    d->rbuf = (uint8_t*)dalloc(d, RX_BASE);
+    d->rcap = RX_BASE;
+    d->tbuf = (uint8_t*)dalloc(d, TX_BASE);
+    d->tcap = TX_BASE;
     // 0.3.44: the pairing table (device key) and the session secrets in
     // internal RAM only (secure_mem.h), not from port.alloc (PSRAM).
     d->pairs = (mw_pair_table_t*)mw_secure_alloc(sizeof *d->pairs);
@@ -272,8 +305,8 @@ cpb1_dev_t* cpb1_dev_create(const cpb1_port_t* port, uint32_t rx_window) {
 
 void cpb1_dev_destroy(cpb1_dev_t* d) {
     if (!d) return;
-    if (d->rbuf) { mw_memzero(d->rbuf, RX_CAP); dfree(d, d->rbuf); }
-    if (d->tbuf) { mw_memzero(d->tbuf, TX_CAP); dfree(d, d->tbuf); }
+    if (d->rbuf) { mw_memzero(d->rbuf, d->rcap); dfree(d, d->rbuf); }
+    if (d->tbuf) { mw_memzero(d->tbuf, d->tcap); dfree(d, d->tbuf); }
     mw_secure_free(d->pairs, sizeof *d->pairs);
     d->rbuf = d->tbuf = NULL;
     d->pairs = NULL;
@@ -307,8 +340,8 @@ static void tq_compact(cpb1_dev_t* d) {
 // Room for a record of `n` bytes at the end of the queue (NULL: no room).
 static uint8_t* tq_reserve(cpb1_dev_t* d, size_t n) {
     if (d->nbound >= NBOUND) return NULL;
-    if (d->tlen + n > TX_CAP) tq_compact(d);
-    if (d->tlen + n > TX_CAP) return NULL;
+    if (d->tlen + n > d->tcap) tq_compact(d);
+    if (d->tlen + n > d->tcap) return NULL;
     return d->tbuf + d->tlen;
 }
 
@@ -317,7 +350,7 @@ static void tq_commit(cpb1_dev_t* d, size_t n) {
     d->bound[d->nbound++] = d->tq_base + (uint32_t)d->tlen;
 }
 
-static size_t tq_free(const cpb1_dev_t* d) { return TX_CAP - (d->tlen - d->tsent); }
+static size_t tq_free(const cpb1_dev_t* d) { return d->tcap - (d->tlen - d->tsent); }
 
 // Throws away the queued records that have not started to go out; a record
 // already partly sent stays whole (the stream must not be cut in the middle).
@@ -605,7 +638,11 @@ static void on_link_msg(cpb1_dev_t* d, const uint8_t* msg, size_t n) {
     // The reply goes straight into the send queue, sealed in place.
     tq_compact(d);
     if (d->nbound >= NBOUND) { fail_transport(d, CPB1_E_FORMAT); return; }
-    const size_t room = TX_CAP - d->tlen;
+    // 0.3.89: an answer above 256 KB. Without memory the handler says so.
+    const size_t over = REC_HDR + 8 + 1 + MW_AEAD_TAG_LEN;
+    if (d->tlen == 0) buf_shrink(d, &d->tbuf, &d->tcap, TX_BASE);
+    (void)buf_grow(d, &d->tbuf, &d->tcap, d->tlen + over + mw_link_reply_room(msg, n), d->tlen);
+    const size_t room = d->tcap - d->tlen;
     if (room < REC_HDR + 8 + 1 + MW_LINK_OVERHEAD + 64 + MW_AEAD_TAG_LEN) {
         fail_transport(d, CPB1_E_FORMAT);
         return;
@@ -696,6 +733,7 @@ static void rec_done(cpb1_dev_t* d) {
     default:            fail_abort(d, CPB1_E_FORMAT); break;
     }
     if (d->rbuf && n) mw_memzero(d->rbuf, n);
+    buf_shrink(d, &d->rbuf, &d->rcap, RX_BASE);
     pump_logs(d);
 }
 
@@ -711,7 +749,7 @@ static void feed_stream(cpb1_dev_t* d, const uint8_t* p, size_t n) {
             d->rtype = d->hdr[0];
             d->rlen = get32(d->hdr + 1);
             d->rgot = 0;
-            if (!rec_header_ok(d)) {
+            if (!rec_header_ok(d) || !buf_grow(d, &d->rbuf, &d->rcap, d->rlen, 0)) {
                 // A second HELLO, SEALED before CONFIRMED, plain records after
                 // it, unknown types, oversize: all "bad record" (§7.1, §8.4).
                 if (d->st == CPB1_S_READY) fail_transport(d, CPB1_E_FORMAT);

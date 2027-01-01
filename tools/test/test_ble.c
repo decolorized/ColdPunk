@@ -31,7 +31,9 @@ static void fixed_random(void* out, size_t n) {
 
 static size_t s_big_get = 0;      // size of the FILE reply to GET
 static size_t s_last_put = 0;
+static bool s_real;              // the real protocol 3 dispatcher
 static size_t stub_handle(const uint8_t* msg, size_t len, uint8_t* out, size_t cap) {
+    if (s_real) return mw_link_handle_ble(msg, len, out, cap);
     mw_link_msg_t m;
     size_t n = 0;
     if (mw_link_msg_parse(msg, len, &m) != MW_OK) {
@@ -87,7 +89,7 @@ typedef struct {
     uint16_t tx_seq, rx_seq;
     uint32_t sent, peer_limit;           // device's credit to us
     uint32_t got, consumed;              // our window to the device: huge
-    uint8_t  stream[400000];             // device -> PC stream
+    uint8_t  stream[CPB1_MAX_BODY * 2u];             // device -> PC stream
     size_t   slen, spos;                 // parsed up to spos
     bool     closed_frame; uint8_t close_reason;
     bool     transport_err;
@@ -484,7 +486,7 @@ static void big_exchange(uint16_t mtu, size_t put_len) {
     CHECK(pc_send_sealed(&p, inner, 1 + mn));          // hangs (returns false) without per-frame credit
     CHECK_EQ_INT(s_last_put, put_len);
     uint8_t t;
-    static uint8_t b[300100], in[300100];
+    static uint8_t b[CPB1_MAX_BODY], in[CPB1_MAX_BODY];
     size_t bn, il;
     CHECK(pc_record(&p, &t, b, sizeof b, &bn));
     CHECK(pc_open(&p, b, bn, in, &il));
@@ -539,6 +541,45 @@ static void big_exchange(uint16_t mtu, size_t put_len) {
 
 MW_TEST(test_ble_big_mtu23)  { big_exchange(23, 100000); }
 MW_TEST(test_ble_big_mtu247) { big_exchange(247, 262144); }
+
+// 0.3.89: 512 KB each way; the record buffers grow for it and shrink back.
+MW_TEST(test_ble_big_512k)   { big_exchange(247, 524288); }
+
+MW_TEST(test_ble_get_512k) {
+    cpb1_dev_t* d = new_dev();
+    static pc_t p;
+    static uint8_t b[CPB1_MAX_BODY], in[CPB1_MAX_BODY], file[524288];
+    for (size_t i = 0; i < sizeof file; ++i) file[i] = (uint8_t)(i * 7 + (i >> 9));
+    CHECK_EQ_INT(mw_link_init(), MW_OK);
+    mw_link_set_state(MW_LINK_STATE_WALLET, 0x1F);
+    CHECK_EQ_INT(mw_link_outbox_put(MW_FILE_KIND_KEYIMAGES, file, sizeof file), MW_OK);
+    s_real = true;
+    pc_init(&p, d, 247);
+    pc_credit(&p);
+    CHECK(pc_handshake(&p, "Signer 0.9"));
+    CHECK(pc_confirm(&p));
+    for (int k = 0; k < 2; ++k) {
+        uint8_t get[1 + 64], f[9], t;
+        size_t mn = 0, bn = 0, il = 0;
+        mw_link_msg_t m;
+        get[0] = 0x02;
+        CHECK(mw_link_msg_build(MW_LINK_CMD_GET, 1, NULL, 0, get + 1, 64, &mn) == MW_OK);
+        f[0] = CPB1_F_CREDIT;
+        put32(f + 1, p.got);
+        put32(f + 5, CPB1_MAX_BODY + 64);
+        cpb1_dev_on_frame(d, f, 9, p.now);
+        CHECK(pc_send_sealed(&p, get, 1 + mn));
+        CHECK(pc_record(&p, &t, b, sizeof b, &bn));
+        CHECK(pc_open(&p, b, bn, in, &il));
+        CHECK(mw_link_msg_parse(in + 1, il - 1, &m) == MW_OK);
+        CHECK_EQ_INT(m.cmd, MW_LINK_RSP_FILE);
+        CHECK_EQ_INT(m.len, sizeof file);
+        CHECK_EQ_MEM(m.payload, file, sizeof file);
+    }
+    s_real = false;
+    mw_link_deinit();
+    cpb1_dev_destroy(d);
+}
 
 MW_TEST(test_ble_logs) {
     cpb1_dev_t* d = new_dev();
@@ -1167,6 +1208,8 @@ int main(void) {
     RUN_TEST(test_ble_code_per_connection);
     RUN_TEST(test_ble_big_mtu23);
     RUN_TEST(test_ble_big_mtu247);
+    RUN_TEST(test_ble_big_512k);
+    RUN_TEST(test_ble_get_512k);
     RUN_TEST(test_ble_logs);
     RUN_TEST(test_ble_refusals);
     RUN_TEST(test_ble_wrong_code_counts);

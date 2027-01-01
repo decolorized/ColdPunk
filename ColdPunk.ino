@@ -98,6 +98,19 @@ static void link_info_provider(mw_link_info_t* out, void* ctx) {
     }
 }
 
+// 0.3.89: how large a file the link takes now. Processing one file of S bytes
+// holds up to three copies (received, its plaintext, the answer); 1 MB stays
+// for the key images it adds and for everything else.
+static uint32_t link_room(void) {
+    const size_t total = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    const size_t block = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    const size_t keep  = 1024u * 1024u, pad = 64u * 1024u;
+    size_t most = total > keep ? (total - keep) / 3u : 0;
+    if (block < pad) most = 0;
+    else if (most > block - pad) most = block - pad;
+    return (uint32_t)(most & ~(size_t)1023u);     // link.c keeps it in 256..512 KB
+}
+
 // ---------------------------------------------------------------------------
 // Boot diagnostics: why the previous run ended, and the internal heap. The
 // crash breadcrumb holds only an operation and a stage (no wallet data); its
@@ -254,6 +267,7 @@ void setup() {
     // ---- 5. exchange channels -------------------------------------------
     mw_transfer_init();
     mw_link_set_info_provider(link_info_provider, nullptr);
+    mw_link_set_room(link_room);
     // The USB link (CDC + HID) is NOT started here: the shell starts it after
     // the first correct device password (flows.cpp, ensure_usb_link). Until
     // then the device answers nothing on USB. With Tools > "USB CDC On Boot:

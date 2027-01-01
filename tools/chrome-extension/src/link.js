@@ -6,7 +6,7 @@ import { Ble } from './ble.js';
 import { LinkError } from './linkerror.js';
 export { LinkError };
 const MAGIC = [0x4d, 0x57, 0x50, 0x4b, 0xc7, 0x3a, 0x5e, 0x91];
-const HDR = 20, MAX = 256 * 1024;
+const HDR = 20, MAX = 512 * 1024;     // what the device takes now it says itself: info()
 export const VID = 0x303a, PIDS = [0x4024, 0x4025, 0x1001];
 export const KIND = { OUTPUTS: 0, KEYIMAGES: 1, UNSIGNED: 2, SIGNED: 3, EXPORT: 4, AUTO: 0xfe };
 export const STATE = { LOCKED: 0, MENU: 1, WALLET: 2, BUSY: 3 };
@@ -195,7 +195,10 @@ export class Device extends EventTarget {
   async info() {
     const p = (await this.#expect(0x82, CMD.INFO)).payload;
     if (p.length < 128 || p[0] !== 3) throw new LinkError('protocol');
-    return { state: p[2], network: p[3], maxPayload: view(p).getUint32(4, true), unlocked: !!p[9], passphrase: !!p[10],
+    return { state: p[2], network: p[3], maxPayload: view(p).getUint32(4, true),
+      // For an outputs file, from firmware 0.3.89; zero before it and by sound.
+      maxFile: Math.min(MAX, view(p).getUint32(98, true) || 1 << 18), maxOutputs: view(p).getUint32(102, true) || 2700,
+      unlocked: !!p[9], passphrase: !!p[10],
       fw: cstr(p.subarray(12, 28)), board: cstr(p.subarray(28, 60)), wallet: cstr(p.subarray(60, 92)) };
   }
   async status() {
@@ -203,7 +206,7 @@ export class Device extends EventTarget {
     if (p.length < 48) throw new LinkError('protocol');
     return { waiting: [0, 1, 2, 3, 4].some(k => v.getUint32(4 * k, true)), outbox: [0, 1, 2, 3, 4].map(k => v.getUint32(20 + 4 * k, true)), state: p[40], request: p[41] };
   }
-  get(kind) { return this.#expect(0x84, CMD.GET, kind, undefined, 60000).finally(() => part('receive', 1)).then(m => { if (m.arg !== kind) throw new LinkError('protocol'); return m.payload; }); }
+  get(kind) { return this.#expect(0x84, CMD.GET, kind, undefined, 120000).finally(() => part('receive', 1)).then(m => { if (m.arg !== kind) throw new LinkError('protocol'); return m.payload; }); }
   clear(kind) { return this.#expect(0x83, CMD.CLEAR, kind); }
 
   // Sends a file or a request and waits until the user has confirmed it on the
@@ -259,7 +262,7 @@ export class Device extends EventTarget {
     try { await this.#expect(0x83, CMD.CHAIN, 0, p); } catch (e) { if (!['refused', 'busy', 'notOpen'].includes(e.code)) throw e; }
   }
   sendFile(file, resultKind, opt) {
-    return this.exchange(async () => { if (opt?.chain) await this.chain(opt.chain); await this.#expect(0x83, CMD.PUT, KIND.AUTO, file, 60000); }, resultKind, opt, file);
+    return this.exchange(async () => { if (opt?.chain) await this.chain(opt.chain); await this.#expect(0x83, CMD.PUT, KIND.AUTO, file, 120000); }, resultKind, opt, file);
   }
   async requestViewOnly(opt) {
     const j = await this.exchange(() => this.#expect(0x83, CMD.REQ, 2), KIND.EXPORT, opt);

@@ -38,7 +38,8 @@ extern "C" {
 
 // ---------------------------------------------------------------- constants
 #define CPB1_W0              4096u        // credit before the first CREDIT
-#define CPB1_MAX_BODY        300000u
+#define CPB1_MAX_BODY        600000u      // 0.3.89: files up to 512 KB (was 300000)
+#define CPB1_BASE_BODY       300000u      // the record buffers that stay allocated
 #define CPB1_MTU_PREF        247u
 #define CPB1_RX_WINDOW       32768u       // what the device grants the PC (PSRAM)
 #define CPB1_HS_VERSION      2            // handshake version (INFO, HELLO, HELLO_R)

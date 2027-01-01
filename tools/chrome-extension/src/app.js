@@ -50,7 +50,7 @@ const explain = e => {
   const code = e?.code === 'declined' && /different wallet/i.test(e.message) ? 'deviceWallet' : e?.code && has('e_' + e.code) ? e.code : 'unknown';
   // What the device or the node said itself, for the cases that need it.
   const more = { declined: e.message !== code && e.message, refused: e.device && e.message, submit: e.detail, prepare: e.detail, unknown: e?.message }[code];
-  return t('e_' + code) + (more ? ' ' + more : '');
+  return t('e_' + code) + (more ? ' ' + more : '') + (e?.rounds ? ' ' + t('kiKept', ...e.rounds) : '');
 };
 // Shows the steps of a long work while they run: those that are done, the one
 // that is going on, its time and, where it is known, its part. idle(yes) tells
@@ -506,7 +506,7 @@ function reload() {
   if (reloading) return reloading;
   const mine = engine, p = reloading = (async () => {
     await new Promise(r => setTimeout(r, 150));
-    try { const d = mine === engine && await mine.overview(); if (d && mine === engine) { data = d; if (page === 'home') redraw(); } } catch (e) { console.warn(e); } finally { if (reloading === p) reloading = null; }
+    try { const d = mine === engine && await mine.overview(); if (d && mine === engine) { data = d; if (page === 'home') redraw(); drawWay(); } } catch (e) { console.warn(e); } finally { if (reloading === p) reloading = null; }
   })();
   return p;
 }
@@ -535,7 +535,9 @@ function redraw() {
   scrollTo(0, y);
 }
 // In a background tab only a scan that broke off is tried again.
-setInterval(() => { if (engine && (!document.hidden || sync.state === 'bad')) refresh(); }, 90000);
+// More often while a payment is on its way: its stages are on the screen.
+let looks = 0;
+setInterval(() => { const way = data?.accounts.some(a => a.history.some(onWay)); if (engine && (!document.hidden || sync.state === 'bad') && (++looks % 3 === 0 || (way && !document.hidden))) refresh(); }, 30000);
 // A phone may drop a hidden page at any moment, without a word.
 document.addEventListener('visibilitychange', () => { const e = engine ?? kept?.engine; if (document.hidden && e?.syncing && Date.now() - (e.savedAt ?? 0) > 10000) e.checkpoint().catch(() => {}); });
 addEventListener('online', () => { if (sync.state === 'bad') refresh(); });
@@ -568,8 +570,11 @@ const route = () => engine ? render() : Vault.exists().then(x => x ? unlock() : 
 function render() { ({ home, receive, send: () => send(), settings, add: welcome })[page](); }
 
 async function verify() {
-  const info = await connected();
-  const n = await onDevice(h('p', {}, t('confirmKi')), o => engine.syncKeyImages(device, info.maxPayload, o));
+  await connected();
+  const many = h('p', { role: 'status' }, h('b')), onPart = (i, n) => { many.hidden = n < 2; many.firstChild.textContent = t('kiPart', i, n); };
+  many.hidden = true;
+  const n = await onDevice(h('div', {}, many, h('p', {}, t('confirmKi'))), o => engine.syncKeyImages(device, { ...o, onPart })).catch(e => { if (!e.rounds) throw e; toast(explain(e), true); });      // the page is drawn anew: a line on it would go
+  if (n === undefined) return;
   toast(t('kiDone', n));
 }
 const shortAddr = a => a.slice(0, 6) + '…' + a.slice(-4);
@@ -611,16 +616,27 @@ function editNote(x) {
   d.addEventListener('cancel', () => d.remove());
   document.body.append(d); d.showModal(); i.focus();
 }
+// The way of a payment through the network: its stages, and the one it is at
+// (stages.length = all behind it). Mined coins wait for 60 blocks, others for 10.
+function stagesOf(x) {
+  const n = Math.min(x.confirmations, x.need), ready = n >= x.need && (x.out || !x.locked);
+  const list = [x.out ? t('stSent') : t('stSeen'), x.out && t('stPool'), x.height ? t('stBlock', x.height.toLocaleString(locale())) : t('stNoBlock'), t('stConfs', x.height ? n : 0, x.need), t(x.out ? 'stDone' : 'stSpend')].filter(Boolean);
+  const pool = x.out ? 1 : 0;                                          // the stage at which it waits for a block
+  return { list, at: ready && !x.failed ? list.length : x.failed ? pool : x.height ? pool + (n < x.need ? 2 : 3) : x.out && !x.pool ? 0 : pool + 1 };
+}
+const stages = x => { const { list, at } = stagesOf(x); return h('ol.stages', {}, list.slice(0, x.failed ? at : undefined).map((s, i) => h('li' + (i < at ? '.done' : i === at ? '.now' : ''), i === at ? { 'aria-current': 'step' } : {}, s)), x.failed && h('li.bad', {}, t('failed'))); };
+const onWay = x => !x.failed && (!x.height || x.confirmations < x.need);
 function payment(x) {
   const note = wallet.meta.notes?.[x.hash];
   const at = x.out ? '' : x.at.map(a => addrName(a.index, account().index)).join(', ');
   const worth = x.time ? usd(x.amount, rates.at(x.time)) : usd(x.amount);
-  const wait = x.failed ? t('failed') : !x.height ? t('pending') : x.confirmations < 10 ? t('confs', x.confirmations) : '';
+  const wait = x.failed ? t('failed') : !x.height ? t('pending') : onWay(x) ? t('confs', x.confirmations, x.need) : '', { list: way, at: now } = stagesOf(x);
   return h('li', {}, h('details', { id: 'tx' + x.hash }, h('summary', {},
     h('span', {}, x.out ? t('out') : t('in'), x.unsynced && h('span.mark', {}, t('unsynced')),
-      h('small', {}, [x.time && new Date(x.time).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }), at, wait].filter(Boolean).join(' · ')), note && h('small.note', {}, note)),
+      h('small', {}, [x.time && new Date(x.time).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' }), at, wait].filter(Boolean).join(' · ')), onWay(x) && h('span.way', { 'aria-hidden': 'true' }, way.map((_, i) => h('i' + (i < now ? '.done' : i === now ? '.now' : '')))), note && h('small.note', {}, note)),
     h('b' + (x.out ? '' : '.plus'), {}, (x.out ? '−' : '+') + format(x.amount), worth && h('small', {}, worth))),
     x.unsynced && h('p.dim', {}, t('unsyncedText')),
+    h('p.dim.head', {}, t('stTitle')), stages(x),
     h('dl', {}, ...(x.at.length ? [h('dt', {}, t('at')), h('dd', {}, x.at.map(a => h('div.at', {}, addrName(a.index, account().index) + (x.at.length > 1 ? ' · ' + format(a.amount) + ' XMR' : ''), addr(a.address), copy(a.address))))] : []), ...(x.to.length ? [h('dt', {}, t('to')), h('dd', {}, x.to.map(addr))] : []), ...(x.out ? [h('dt', {}, t('fee')), h('dd', {}, format(x.fee))] : []), h('dt', {}, t('txid')), h('dd', {}, h('span.addr', {}, x.hash), copy(x.hash), h('button.quiet', { type: 'button', onclick: () => editNote(x) }, t(note ? 'editNote' : 'addNote'))))));
 }
 function home() {
@@ -635,9 +651,9 @@ function home() {
         d?.outputs > 0 && button(t('kiGo'), verify, d.unsynced ? '.main' : '')),
       h('div', { id: 'status' })),
     d?.unsynced > 0 && h('section.card.warn', {}, h('h2', {}, t('kiTitle')), h('p', {}, t('kiText', d.unsynced)), linkChoice(),
-      h('details', { id: 'files' }, h('summary', {}, t('kiFiles')), h('p', {}, t('kiF1')), button(t('save'), async () => saveFile(`coldpunk_${stamp()}_outputs`, await engine.exportOutputs())),
+      h('details', { id: 'files' }, h('summary', {}, t('kiFiles')), h('p', {}, t('kiF1')), button(t('save'), async () => { const f = await engine.exportParts(), at = stamp(); f.forEach((x, i) => saveFile(`coldpunk_${at}_${f.length > 1 ? `${i + 1}of${f.length}_` : ''}outputs`, x)); if (f.length > 1) toast(t('kiFilesMany', f.length)); }),
         h('p', {}, t('kiF2')), h('p', {}, t('kiF3')), button(t('pickFile'), async () => toast(t('kiDone', await engine.importKeyImageFile(await pickFile()))))),
-      h('details', { id: 'codes' }, h('summary', {}, t('kiCodes')), h('p', {}, t('qrNeeds')), button(t('qrStart'), async () => { const f = await byQr('output', await engine.exportOutputs(), 'keyimage'); if (f) toast(t('kiDone', await engine.importKeyImageFile(f))); }))),
+      h('details', { id: 'codes' }, h('summary', {}, t('kiCodes')), h('p', {}, t('qrNeeds')), button(t('qrStart'), async () => { let n = 0; for (const x of await engine.exportParts()) { const f = await byQr('output', x, 'keyimage'); if (!f) return; n += await engine.importKeyImageFile(f); } toast(t('kiDone', n)); }))),
     h('h2', {}, t('history')),
     // The newest ones, and every one that still needs the device.
     list.length ? h('ul.list', {}, list.filter((x, i) => i < 200 || x.unsynced).map(payment)) : h('p.dim', {}, t('empty')), foot()));
@@ -660,7 +676,7 @@ async function receive(pick) {
   const a = list[pick ?? 0] ?? list[0];
   if (page !== 'receive') return;
   const name = x => addrName(x.index, acc.index), sum = x => (acc.unsure?.has(x.index) ? '≈ ' : '') + format(x.balance);
-  const line = x => h('li', {}, h('button.line', { type: 'button', onclick: () => receive(list.indexOf(x)) }, h('span', {}, name(x), h('small', {}, x.address.slice(0, 12) + '…' + x.address.slice(-8))), x.balance ? h('b', {}, sum(x)) : ''));
+  const line = x => h('li', {}, h('button.line', { type: 'button', onclick: () => receive(list.indexOf(x)) }, h('span', {}, name(x), addr(x.address)), x.balance ? h('b', {}, sum(x)) : ''));
   const full = list.filter(x => x.balance), rest = list.filter(x => !x.balance);
   sub(t('receive'), accLine(acc), h('section.card.recv', {}, qr('monero:' + a.address), h('div', {}, h('h2', {}, name(a)), h('p.dim', {}, a.balance ? t('coinsHere', sum(a)) : t('noCoins')), addr(a.address), h('div.row', {}, copy(a.address),
     button(t('newAddr'), async () => receive(await engine.newAddress(acc.index, '')))))), h('p.dim', {}, t('recvHint')),
@@ -757,7 +773,14 @@ async function broadcast(signed, tx) {
   }
   view.end(); unsent = false;
   if (tx.note) await setNote(ids, tx.note).catch(e => toast(explain(e), true));
-  sub(t('sent'), h('section.card', {}, h('p', {}, t('sentText')), details(tx), ids.map(x => h('p', {}, h('small', {}, t('txid')), h('span.addr', {}, x), copy(x)))));
+  sub(t('sent'), h('section.card', {}, h('p', {}, t('sentText')), h('div', { id: 'way', 'data-ids': ids.join(' ') }), details(tx), ids.map(x => h('p', {}, h('small', {}, t('txid')), h('span.addr', {}, x), copy(x)))));
+  drawWay();
+}
+// The stages on the page after sending go on with every look at the node.
+function drawWay() {
+  const box = document.getElementById('way'); if (!box) return;
+  const ids = box.dataset.ids.split(' '), found = data?.accounts.flatMap(a => a.history.filter(x => x.out && ids.includes(x.hash))) ?? [];
+  box.replaceChildren(...found.map(stages));
 }
 
 // How long the last opening took: a slow phone can be told by these numbers.

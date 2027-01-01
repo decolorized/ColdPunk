@@ -16,7 +16,7 @@ const DATA = 1, CREDIT = 2, CLOSE = 3;
 const HELLO = 1, HELLO_R = 2, CONFIRM = 3, ABORT = 4, SEALED = 0x10;
 const IN = { CONFIRMED: 1, LINK: 2, CLOSE: 3, OFFER: 4, PAIRED: 5 };
 const R = { USER: 2, VERSION: 3, TIMEOUT: 5, CRYPTO: 6, FORMAT: 7, NAME: 8, CODE: 9, PAIR: 10 };
-const W0 = 4096, MAX_BODY = 300000, WINDOW = MAX_BODY + 64;
+const W0 = 4096, MAX_BODY = 600000, WINDOW = MAX_BODY + 64;
 const T_CONNECT = 30000, T_ANSWER = 10000, T_CODE = 115000, TRIES = 3;
 // Chrome does not tell the MTU. 20 bytes always fit; after that a frame is
 // never longer than the longest one the device has sent, as it fills its MTU.

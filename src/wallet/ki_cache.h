@@ -277,6 +277,10 @@ typedef struct {
     uint32_t pending;            // still pending
 } mw_ki_sync_t;
 void     mw_ki_cache_sync_begin(void);
+// 0.3.89: the same for a file that is one part of a larger export (its
+// offset, count and total): a payment whose input and a later output come in
+// different parts is settled too.
+void     mw_ki_cache_sync_begin_part(uint64_t offset, uint64_t count, uint64_t total);
 void     mw_ki_cache_sync_end(mw_ki_sync_t* out);
 // The export turned out bad: nothing is settled.
 void     mw_ki_cache_sync_abort(void);

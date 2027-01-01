@@ -4,7 +4,7 @@
 // ESP32-S3-Touch-LCD-3.5B uses SD_MMC in 1-bit mode (MW_SD_SDMMC_1BIT) with
 // DAT3/CS on the TCA9554 expander, held high so the card stays in SD mode.
 //
-// FAT32 with long file names, files up to MW_SD_FILE_MAX (256 KB, the same
+// FAT32 with long file names, files up to MW_SD_FILE_MAX (512 KB, the same
 // ceiling as the USB link).  A file is always read whole into the caller's
 // buffer: mw_sd_read_file() refuses anything that would not fit before it
 // opens the file, so no streaming parser is ever needed.

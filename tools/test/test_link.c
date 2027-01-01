@@ -522,7 +522,9 @@ MW_TEST(test_dispatch_ping_info_status) {
                                MW_LINK_CAP_REQ_PUBKEYS);
     CHECK_EQ_INT(m.payload[2], MW_LINK_STATE_WALLET);
     CHECK_EQ_INT(m.payload[3], 2);                       // stagenet
-    CHECK_EQ_INT(rd32(m.payload + 4), MW_LINK_MAX_PAYLOAD);
+    CHECK_EQ_INT(rd32(m.payload + 4), 262144);       // older programs rely on it
+    CHECK_EQ_INT(rd32(m.payload + 98), 0);
+    CHECK_EQ_INT(rd32(m.payload + 102), 0);
     CHECK_EQ_INT(m.payload[8], 3);
     CHECK_EQ_INT(m.payload[9], 1);
     CHECK_EQ_INT(m.payload[10], 1);
@@ -897,6 +899,104 @@ MW_TEST(test_end_to_end_both_transports) {
 // ---------------------------------------------------------------------------
 // transfer.c channel
 // ---------------------------------------------------------------------------
+// 0.3.89: files above 256 KB. The buffers start at the usual size and grow.
+static size_t s_grow_max;
+static int    s_grows;
+static bool test_grow(void* v, size_t need) {
+    mw_link_rx_t* rx = (mw_link_rx_t*)v;
+    s_grows++;
+    if (need > s_grow_max) return false;
+    uint8_t* p = (uint8_t*)malloc(need);
+    memcpy(p, rx->buf, rx->len < rx->cap ? rx->len : rx->cap);
+    free(rx->buf);
+    rx->buf = p;
+    rx->cap = need;
+    return true;
+}
+static uint32_t s_room;
+static uint32_t test_room(void) { return s_room; }
+
+MW_TEST(test_large_files) {
+    static uint8_t wire[MW_LINK_MAX_MSG + MW_LINK_MAX_MSG / 254 + 4];
+    static uint8_t req[MW_LINK_MAX_MSG], rsp[MW_LINK_MAX_MSG], file[MW_LINK_MAX_PAYLOAD];
+    size_t n = 0, r = 0;
+    mw_link_msg_t m;
+    CHECK_EQ_INT(mw_link_init(), MW_OK);
+    mw_link_set_state(MW_LINK_STATE_WALLET, 0x1F);
+    for (int hid = 0; hid < 2; ++hid) {
+        for (int zeros = 0; zeros < 2; ++zeros) {
+            mw_link_rx_t rx;
+            const size_t base = hid ? MW_LINK_BASE_MSG : mw_cobs_max_encoded(MW_LINK_BASE_MSG);
+            mw_link_rx_init(&rx, hid ? MW_LINK_TRANSPORT_HID : MW_LINK_TRANSPORT_SERIAL,
+                            (uint8_t*)malloc(base), base);
+            rx.grow = test_grow;
+            s_grow_max = (size_t)-1; s_grows = 0;
+            if (zeros) memset(file, 0, sizeof file); else fill_pattern(file, sizeof file, 77);
+            // The old size needs no growth, the largest grows once.
+            const size_t sz[2] = { MW_LINK_BASE_PAYLOAD, MW_LINK_MAX_PAYLOAD };
+            for (int k = 0; k < 2; ++k) {
+                CHECK_EQ_INT(mw_link_msg_build(MW_LINK_CMD_PUT, 0, file, (uint32_t)sz[k], req, sizeof req, &n), MW_OK);
+                CHECK(hid ? hid_deliver(&rx, req, n) : serial_deliver(&rx, req, n, wire, sizeof wire, 4096));
+                CHECK_EQ_INT(s_grows, k);
+                CHECK_EQ_INT(rx.len, n);
+                CHECK_EQ_MEM(rx.buf, req, n);
+                r = mw_link_handle_usb(rx.buf, rx.len, rsp, sizeof rsp);
+                CHECK_EQ_INT(mw_link_msg_parse(rsp, r, &m), MW_OK);
+                CHECK_EQ_INT(m.cmd, MW_LINK_RSP_ACK);
+                CHECK_EQ_INT(mw_link_inbox_len(MW_FILE_KIND_OUTPUTS), sz[k]);
+                mw_link_inbox_clear(MW_FILE_KIND_OUTPUTS);
+                mw_link_rx_reset(&rx);
+            }
+            // No memory: the frame is dropped, the next one is fine.
+            free(rx.buf); rx.buf = (uint8_t*)malloc(base); rx.cap = base;
+            s_grow_max = 0;
+            CHECK(!(hid ? hid_deliver(&rx, req, n) : serial_deliver(&rx, req, n, wire, sizeof wire, 4096)));
+            CHECK_EQ_INT(rx.cap, base);
+            CHECK(rx.dropped >= 1);
+            CHECK_EQ_INT(mw_link_msg_build(MW_LINK_CMD_INFO, 0, NULL, 0, req, sizeof req, &n), MW_OK);
+            CHECK(hid ? hid_deliver(&rx, req, n) : serial_deliver(&rx, req, n, wire, sizeof wire, 4096));
+            mw_link_rx_reset(&rx);
+            // Noise without a header never grows the buffer.
+            if (!hid) {
+                size_t used = 0;
+                s_grows = 0;
+                memset(wire, 7, sizeof wire);
+                CHECK(!mw_link_rx_feed(&rx, wire, sizeof wire, &used));
+                CHECK_EQ_INT(s_grows, 0);
+            }
+            free(rx.buf);
+        }
+    }
+    // The answer: how large a buffer it needs, and an error without one.
+    CHECK_EQ_INT(mw_link_outbox_put(MW_FILE_KIND_KEYIMAGES, file, 500000), MW_OK);
+    CHECK_EQ_INT(mw_link_msg_build(MW_LINK_CMD_GET, 1, NULL, 0, req, sizeof req, &n), MW_OK);
+    CHECK_EQ_INT(mw_link_reply_room(req, n), mw_link_msg_size(500000));
+    r = mw_link_handle_usb(req, n, rsp, MW_LINK_BASE_MSG);
+    CHECK_EQ_INT(mw_link_msg_parse(rsp, r, &m), MW_OK);
+    CHECK_EQ_INT(m.cmd, MW_LINK_RSP_ERROR);
+    r = mw_link_handle_usb(req, n, rsp, mw_link_reply_room(req, n));
+    CHECK_EQ_INT(mw_link_msg_parse(rsp, r, &m), MW_OK);
+    CHECK_EQ_INT(m.len, 500000);
+    // INFO: by the free memory, never outside 256..512 KB; nothing by sound.
+    const uint32_t room[3] = { 1000, 400000, 9000000 }, bytes[3] = { 262144, 400000, 524288 },
+                   outs[3] = { 2720, 4156, 5400 };
+    mw_link_set_room(test_room);
+    CHECK_EQ_INT(mw_link_msg_build(MW_LINK_CMD_INFO, 0, NULL, 0, req, sizeof req, &n), MW_OK);
+    for (int i = 0; i < 3; i++) {
+        s_room = room[i];
+        r = mw_link_handle_usb(req, n, rsp, sizeof rsp);
+        CHECK_EQ_INT(mw_link_msg_parse(rsp, r, &m), MW_OK);
+        CHECK_EQ_INT(rd32(m.payload + 4), 262144);
+        CHECK_EQ_INT(rd32(m.payload + 98), bytes[i]);
+        CHECK_EQ_INT(rd32(m.payload + 102), outs[i]);
+    }
+    r = mw_link_handle(req, n, rsp, sizeof rsp);
+    CHECK_EQ_INT(mw_link_msg_parse(rsp, r, &m), MW_OK);
+    CHECK_EQ_INT(rd32(m.payload + 98), 0);
+    mw_link_set_room(NULL);
+    mw_link_deinit();
+}
+
 static int  s_hook_calls = 0;
 static int  s_hook_abort_after = -1;
 static bool wait_hook(uint32_t elapsed_ms, void* ctx) {
@@ -1217,5 +1317,6 @@ int main(void) {
     RUN_TEST(test_hid_rx_resync_on_magic);
     RUN_TEST(test_dispatch_busy_refusal);
     RUN_TEST(test_info_crash_fields);
+    RUN_TEST(test_large_files);
     return mw_test_summary();
 }

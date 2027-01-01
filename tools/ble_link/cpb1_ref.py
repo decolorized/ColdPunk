@@ -13,7 +13,7 @@ TX_UUID   = "ac44b99c-f74b-4a07-8bda-81662550edda"   # device -> PC, notify
 INFO_UUID = "ac44b99c-f74b-4a07-8bda-81662550eddb"   # read, public
 NAME_PREFIX = "ColdPunk "
 W0 = 4096                    # credit both sides may use before the first CREDIT frame
-MAX_BODY = 300000
+MAX_BODY = 600000       # 300000 before firmware 0.3.89
 
 # ----------------------------------------------------------------- checksums
 def crc32(b): return zlib.crc32(b) & 0xFFFFFFFF

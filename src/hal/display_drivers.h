@@ -680,13 +680,13 @@ bool     mw_display_is_mono(void);
 void     mw_display_flush(void);
 
 // --- SD extras -------------------------------------------------------------
-// FAT32, LFN, files up to 256 KB.  Every path handed to the SD API is
+// FAT32, LFN, files up to 512 KB.  Every path handed to the SD API is
 // bounded by these two limits.
 #define MW_SD_PATH_MAX   128
 #define MW_SD_NAME_MAX   64
 // Same ceiling as the USB link (MW_TRANSFER_MAX_FILE): a large Feather outputs
 // export must fit either way.
-#define MW_SD_FILE_MAX   (256u * 1024u)
+#define MW_SD_FILE_MAX   (512u * 1024u)
 
 // One regular file of a directory, for the SD file browser.
 #define MW_SD_ENTRY_NAME 96              // longer names are skipped, not cut

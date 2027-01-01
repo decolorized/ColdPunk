@@ -149,6 +149,9 @@ static void info(mw_link_info_t* out, void* ctx) {
     }
 }
 
+static long g_room = 512 * 1024;            // --room: bytes of one file (INFO)
+static uint32_t room(void) { return (uint32_t)g_room; }
+
 int main(int argc, char** argv) {
 #if defined(_WIN32)
     _setmode(_fileno(stdin), _O_BINARY);
@@ -158,6 +161,7 @@ int main(int argc, char** argv) {
         if (strcmp(argv[i], "--locked") == 0) g_locked = 1;
         else if (strcmp(argv[i], "--crash") == 0) g_crash = 1;
         else if (strcmp(argv[i], "--confirm-ms") == 0 && i + 1 < argc) g_confirm_ms = atol(argv[++i]);
+        else if (strcmp(argv[i], "--room") == 0 && i + 1 < argc) g_room = atol(argv[++i]);
         else if (strcmp(argv[i], "--decline") == 0 && i + 1 < argc) g_decline = atol(argv[++i]);
         else {
             fprintf(stderr, "link_sim: unknown option %s\n", argv[i]);
@@ -168,6 +172,7 @@ int main(int argc, char** argv) {
     mw_link_set_up(true, MW_LINK_CAP_SERIAL);
     mw_link_set_classifier(classify);
     mw_link_set_info_provider(info, NULL);
+    mw_link_set_room(room);
     mw_link_set_state(g_locked ? MW_LINK_STATE_LOCKED : MW_LINK_STATE_WALLET,
                       g_locked ? 0 : WALLET_MASK);
 
@@ -181,7 +186,7 @@ int main(int argc, char** argv) {
         if (mw_link_rx_feed(&rx, chunk, got, &used)) {
             // Let a finished review produce its result before STATUS answers.
             process();
-            size_t n = mw_link_handle(rx.buf, rx.len, g_rsp, sizeof g_rsp);
+            size_t n = mw_link_handle_usb(rx.buf, rx.len, g_rsp, sizeof g_rsp);
             mw_link_rx_reset(&rx);
             if (n) send_frame(g_rsp, n);
             process();

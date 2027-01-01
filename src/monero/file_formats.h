@@ -69,7 +69,7 @@ extern "C" {
 
 // Largest key image batch the device produces in one file. Bounded by the
 // USB link payload (68 + 96 * N bytes must fit MW_LINK_MAX_PAYLOAD).
-#define MW_MAX_EXPORTED_OUTPUTS 2700
+#define MW_MAX_EXPORTED_OUTPUTS 5400
 
 // At most this many transactions in one unsigned set (wallet2 splits big
 // transfers into several; each one is confirmed and signed on the device).

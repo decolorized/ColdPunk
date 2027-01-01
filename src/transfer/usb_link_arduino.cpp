@@ -225,10 +225,8 @@ struct Link {
     TaskHandle_t task;
     SemaphoreHandle_t mutex;
 
-    mw_link_rx_t rx_serial;
-    mw_link_rx_t rx_hid;
-    uint8_t*     rx_serial_buf;      // COBS-encoded frame, decoded in place
-    uint8_t*     rx_hid_buf;         // raw message
+    mw_link_rx_t rx_serial;          // buf: COBS-encoded frame, decoded in place
+    mw_link_rx_t rx_hid;             // buf: raw message
     uint8_t*     tx_msg;             // response / event message
     uint8_t*     tx_frame;           // COBS-encoded response (serial only)
     size_t       rx_serial_cap, rx_hid_cap, tx_msg_cap, tx_frame_cap;
@@ -256,22 +254,63 @@ void psram_free(void* p, size_t n) {
 void port_lock(void* ctx)   { xSemaphoreTake((SemaphoreHandle_t)ctx, portMAX_DELAY); }
 void port_unlock(void* ctx) { xSemaphoreGive((SemaphoreHandle_t)ctx); }
 
-bool buffers_alloc() {
-    g_link.rx_serial_cap = mw_cobs_max_encoded(MW_LINK_MAX_MSG);
-    g_link.rx_hid_cap    = MW_LINK_MAX_MSG;
-    g_link.tx_msg_cap    = MW_LINK_MAX_MSG;
-    g_link.tx_frame_cap  = mw_cobs_max_encoded(MW_LINK_MAX_MSG) + 1;
+// 0.3.89: the buffers that stay are for files up to 256 KB. A longer message
+// gets a larger buffer while it is received or sent (buf_shrink() gives it
+// back), so an idle link leaves the PSRAM to the key images.
+void buf_resize_free(uint8_t* p, size_t n) { if (p) { mw_memzero(p, n); free(p); } }
 
-    g_link.rx_serial_buf = (uint8_t*)psram_alloc(g_link.rx_serial_cap);
-    g_link.rx_hid_buf    = (uint8_t*)psram_alloc(g_link.rx_hid_cap);
+// At least `need` bytes, the first `keep` ones kept.
+bool buf_grow(uint8_t** buf, size_t* cap, size_t need, size_t keep) {
+    if (need <= *cap) return true;
+    uint8_t* p = (uint8_t*)heap_caps_malloc(need, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) {
+        MW_LOGE("link", "no memory for a message of %u bytes", (unsigned)need);
+        return false;
+    }
+    if (keep) memcpy(p, *buf, keep);
+    buf_resize_free(*buf, *cap);
+    *buf = p;
+    *cap = need;
+    return true;
+}
+
+// Back to the usual size; the content is gone. Without memory for the small
+// buffer the large one stays.
+void buf_shrink(uint8_t** buf, size_t* cap, size_t base) {
+    if (*cap <= base) return;
+    uint8_t* p = (uint8_t*)heap_caps_malloc(base, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!p) return;
+    buf_resize_free(*buf, *cap);
+    *buf = p;
+    *cap = base;
+}
+
+bool rx_grow(void* v, size_t need) {
+    mw_link_rx_t* rx = (mw_link_rx_t*)v;
+    return buf_grow(&rx->buf, &rx->cap, need, rx->len < rx->cap ? rx->len : rx->cap);
+}
+
+bool buffers_alloc() {
+    g_link.rx_serial_cap = mw_cobs_max_encoded(MW_LINK_BASE_MSG);
+    g_link.rx_hid_cap    = MW_LINK_BASE_MSG;
+    g_link.tx_msg_cap    = MW_LINK_BASE_MSG;
+    g_link.tx_frame_cap  = mw_cobs_max_encoded(MW_LINK_BASE_MSG) + 1;
+
+    // The receivers own their buffers (they may be replaced while growing).
+    mw_link_rx_init(&g_link.rx_serial, MW_LINK_TRANSPORT_SERIAL,
+                    (uint8_t*)psram_alloc(g_link.rx_serial_cap), g_link.rx_serial_cap);
+    mw_link_rx_init(&g_link.rx_hid, MW_LINK_TRANSPORT_HID,
+                    (uint8_t*)psram_alloc(g_link.rx_hid_cap), g_link.rx_hid_cap);
+    g_link.rx_serial.grow = rx_grow;
+    g_link.rx_hid.grow    = rx_grow;
     g_link.tx_msg        = (uint8_t*)psram_alloc(g_link.tx_msg_cap);
     g_link.tx_frame      = (uint8_t*)psram_alloc(g_link.tx_frame_cap);
-    return g_link.rx_serial_buf && g_link.rx_hid_buf && g_link.tx_msg && g_link.tx_frame;
+    return g_link.rx_serial.buf && g_link.rx_hid.buf && g_link.tx_msg && g_link.tx_frame;
 }
 
 void buffers_free() {
-    free(g_link.rx_serial_buf); g_link.rx_serial_buf = nullptr;
-    free(g_link.rx_hid_buf);    g_link.rx_hid_buf = nullptr;
+    free(g_link.rx_serial.buf); g_link.rx_serial.buf = nullptr;
+    free(g_link.rx_hid.buf);    g_link.rx_hid.buf = nullptr;
     free(g_link.tx_msg);        g_link.tx_msg = nullptr;
     free(g_link.tx_frame);      g_link.tx_frame = nullptr;
 }
@@ -294,9 +333,10 @@ bool send_serial(const uint8_t* msg, size_t len, uint32_t deadline_ms) {
     return false;                        // built without the serial transport
 #else
     if (!MW_LINK_SERIAL) { serial_host_gone(); return false; }
+    if (!buf_grow(&g_link.tx_frame, &g_link.tx_frame_cap, mw_cobs_max_encoded(len) + 1, 0)) return false;
     size_t n = mw_link_serial_frame(msg, len, g_link.tx_frame, g_link.tx_frame_cap);
     if (n == 0) return false;
-    const uint32_t t0 = millis();
+    uint32_t t0 = millis();              // 0.3.89: of the last progress, not of the start
     size_t done = 0;
     bool ok = true;
     while (done < n) {
@@ -304,6 +344,7 @@ bool send_serial(const uint8_t* msg, size_t len, uint32_t deadline_ms) {
         if (w == 0) { serial_host_gone(); ok = false; break; }
         done += w;
         if (done >= n) break;
+        if (deadline_ms >= SEND_DEADLINE_MS) t0 = millis();
         if (millis() - t0 > deadline_ms) {
             if (deadline_ms >= SEND_DEADLINE_MS)
                 MW_LOGE("link", "serial tx stalled after %u/%u bytes", (unsigned)done, (unsigned)n);
@@ -325,7 +366,7 @@ bool send_serial(const uint8_t* msg, size_t len, uint32_t deadline_ms) {
 bool send_hid(const uint8_t* msg, size_t len, uint32_t deadline_ms) {
     const size_t reports = mw_link_hid_report_count(len);
     uint8_t rep[MW_LINK_HID_DATA];
-    const uint32_t t0 = millis();
+    uint32_t t0 = millis();              // 0.3.89: of the last report that went out
     for (size_t i = 0; i < reports; ++i) {
         mw_link_hid_report(msg, len, i, rep);
         while (!g_hid.SendReport(MW_LINK_HID_REPORT_ID, rep, MW_LINK_HID_DATA,
@@ -340,6 +381,7 @@ bool send_hid(const uint8_t* msg, size_t len, uint32_t deadline_ms) {
             }
             vTaskDelay(pdMS_TO_TICKS(2));
         }
+        if (deadline_ms >= SEND_DEADLINE_MS) t0 = millis();
     }
     mw_memzero(rep, sizeof(rep));
     return true;
@@ -347,8 +389,11 @@ bool send_hid(const uint8_t* msg, size_t len, uint32_t deadline_ms) {
 #endif
 
 void dispatch(mw_link_rx_t* rx, bool via_hid) {
-    size_t n = mw_link_handle(rx->buf, rx->len, g_link.tx_msg, g_link.tx_msg_cap);
+    // Without memory for a large answer the handler says so in an ERROR.
+    (void)buf_grow(&g_link.tx_msg, &g_link.tx_msg_cap, mw_link_reply_room(rx->buf, rx->len), 0);
+    size_t n = mw_link_handle_usb(rx->buf, rx->len, g_link.tx_msg, g_link.tx_msg_cap);
     mw_link_rx_reset(rx);
+    buf_shrink(&rx->buf, &rx->cap, via_hid ? g_link.rx_hid_cap : g_link.rx_serial_cap);
     if (n == 0) return;
     MW_LOGD("link", "%s -> %s (%u bytes)", via_hid ? "hid" : "serial",
             mw_link_cmd_name(g_link.tx_msg[9]), (unsigned)n);   // header: cmd at 9
@@ -362,6 +407,8 @@ void dispatch(mw_link_rx_t* rx, bool via_hid) {
     // 0.3.45: the answer (e.g. the wallet export with the private view key)
     // sat in tx_msg, which is PSRAM: wipe it once it is sent.
     mw_memzero(g_link.tx_msg, n);
+    buf_shrink(&g_link.tx_msg, &g_link.tx_msg_cap, MW_LINK_BASE_MSG);
+    buf_shrink(&g_link.tx_frame, &g_link.tx_frame_cap, mw_cobs_max_encoded(MW_LINK_BASE_MSG) + 1);
 }
 
 #if MW_LINK_HAVE_HID
@@ -540,11 +587,6 @@ extern "C" mw_err_t mw_usb_link_init(void) {
     port.ctx    = g_link.mutex;
     mw_link_set_port(&port);
     mw_link_init();
-
-    mw_link_rx_init(&g_link.rx_serial, MW_LINK_TRANSPORT_SERIAL,
-                    g_link.rx_serial_buf, g_link.rx_serial_cap);
-    mw_link_rx_init(&g_link.rx_hid, MW_LINK_TRANSPORT_HID,
-                    g_link.rx_hid_buf, g_link.rx_hid_cap);
 
     // The standard Serial. begin() is harmless when the core already opened
     // it (CDC On Boot); on UART0 it sets the baud rate the host must use.

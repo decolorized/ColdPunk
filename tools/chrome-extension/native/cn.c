@@ -4,7 +4,7 @@
 #include "crypto/chacha.h"
 #include "crypto/memzero.h"
 #define X(n) __attribute__((export_name(#n)))
-static unsigned char io[262144 + 64];
+static unsigned char io[(4 << 20) + 64];      // a wallet of some 40 thousand outputs
 void mw_random_bytes(void* p, size_t n) { memset(p, 0, n); }   // only for the scratchpad mask, which is off
 X(buf) unsigned char* buf(void) { return io; }
 // in: io[0..32) secret view key; out: io[0..32) chacha key

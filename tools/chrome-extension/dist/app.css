@@ -55,7 +55,7 @@ dialog .warn { box-shadow: none; color: var(--warn); }
 dialog { background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 14px; padding: 24px; width: min(520px, calc(100vw - 32px)); } dialog::backdrop { background: rgb(0 0 0 / .7); }
 .pulse { height: 4px; border-radius: 2px; margin: 12px 0 18px; background: linear-gradient(90deg, var(--field) 30%, var(--accent) 50%, var(--field) 70%) 0 / 300% 100%; animation: go 1.6s linear infinite; } @keyframes go { from { background-position: 100% 0; } to { background-position: -50% 0; } }
 .toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--text); color: #000; padding: 10px 18px; border-radius: 10px; max-width: min(560px, calc(100vw - 32px)); z-index: 9; } .toast.bad { background: var(--bad); }
-@media (max-width: 560px) { .recv { grid-template-columns: 1fr; } .big { font-size: 34px; } h1 { font-size: 26px; } header { padding: 10px 12px; gap: 4px; flex-wrap: wrap; } header > :not(.grow) { flex-shrink: 0; } }
+@media (max-width: 560px) { .recv { grid-template-columns: 1fr; } .big { font-size: 34px; } h1 { font-size: 26px; } header { padding: 10px 12px; gap: 4px; flex-wrap: wrap; } header button.quiet { padding: 6px; font-size: 15px; } header > :not(.grow) { flex-shrink: 0; } }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; background: var(--accent); } }
 input.code { font: 600 28px ui-monospace, Consolas, monospace; letter-spacing: .15em; text-align: center; }
 .row + p { margin: 14px 0 0; }
@@ -65,6 +65,11 @@ input.code { font: 600 28px ui-monospace, Consolas, monospace; letter-spacing: .
 dd .quiet { margin-left: -10px; } dialog h2 { margin-top: 0; }
 video { display: block; width: 100%; max-height: 46vh; background: #000; border-radius: 8px; object-fit: contain; }
 .scan .qr { display: block; width: min(100%, 52vh); height: auto; margin: 0 auto 8px; } .scan progress, .scan select { margin-top: 14px; }
+ol.stages { list-style: none; margin: 0 0 16px; padding: 0; } .stages li, .list .stages li { position: relative; border: 0; margin: 0; padding: 0 0 8px 26px; color: var(--dim); }
+.stages li::before { content: ''; position: absolute; left: 3px; top: 6px; width: 12px; height: 12px; border: 2px solid var(--line); border-radius: 50%; background: var(--bg); z-index: 1; } .stages li:not(:last-child)::after { content: ''; position: absolute; left: 8px; top: 12px; bottom: -8px; width: 2px; background: var(--line); }
+.stages .done { color: var(--text); } .stages .done::before { background: var(--ok); border-color: var(--ok); } .stages li.done:not(:last-child)::after { background: var(--ok); } .stages .now { color: var(--accent); font-weight: 600; } .stages .now::before { border-color: var(--accent); background: var(--accent); } .stages .bad { color: var(--bad); } .stages .bad::before { border-color: var(--bad); background: var(--bad); }
+.head { margin-bottom: 6px; } .way { display: flex; gap: 4px; margin-top: 6px; width: 130px; max-width: 100%; } .way i { flex: 1; height: 4px; border-radius: 2px; background: var(--line); } .way .done { background: var(--ok); } .way .now { background: var(--accent); }
+.line .addr { margin: 2px 0 0; font-size: 13.5px; line-height: 1.45; } .line > b { flex: none; }
 .at + .at { margin-top: 14px; }
 .check { display: flex; gap: 12px; align-items: flex-start; margin: 0 0 16px; cursor: pointer; } .check input { width: 18px; height: 18px; margin: 4px 0 0; flex: none; accent-color: var(--accent); }
 .amount.with { grid-template-columns: 1fr auto auto; } .amount .unit { width: auto; margin-top: 29px; } .amount > small { grid-column: 1 / -1; margin-top: -4px; }

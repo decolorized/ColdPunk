@@ -14,6 +14,7 @@
 // SPDX-License-Identifier: MIT
 // ============================================================================
 #include "link.h"
+#include "../monero/file_formats.h"   // MW_MAX_EXPORTED_OUTPUTS
 #include "../crypto/hash.h"
 #include "../crypto/memzero.h"
 #include "../hal/secure_mem.h"
@@ -223,12 +224,31 @@ void mw_link_rx_reset(mw_link_rx_t* rx) {
     rx->ready = false;
 }
 
+// 0.3.89: the serial buffer is full. A frame whose header is valid and names
+// a longer message gets a larger buffer; anything else is noise.
+static bool rx_serial_more(mw_link_rx_t* rx) {
+    uint8_t hdr[MW_LINK_HDR_LEN + 8];
+    size_t  n = 0;
+    if (!rx->grow) return false;
+    // COBS of the header: at least the first MW_LINK_HDR_LEN bytes, decoded by hand.
+    for (size_t i = 0; i < rx->len && n < MW_LINK_HDR_LEN;) {
+        const uint8_t c = rx->buf[i++];
+        if (c == 0) return false;
+        for (uint8_t k = 1; k < c && i < rx->len && n < MW_LINK_HDR_LEN; ++k) hdr[n++] = rx->buf[i++];
+        if (c != 255 && n < MW_LINK_HDR_LEN) hdr[n++] = 0;
+    }
+    uint32_t plen = 0;
+    if (!mw_link_hdr_valid(hdr, n, &plen) || plen > MW_LINK_MAX_PAYLOAD) return false;
+    const size_t need = mw_cobs_max_encoded(mw_link_msg_size(plen));
+    return need > rx->cap && rx->grow(rx, need) && rx->len < rx->cap;
+}
+
 static bool rx_feed_serial(mw_link_rx_t* rx, const uint8_t* data, size_t n, size_t* consumed) {
     for (size_t i = 0; i < n; ++i) {
         uint8_t b = data[i];
         if (b != 0x00) {
             if (rx->overflow) continue;
-            if (rx->len >= rx->cap) { rx->overflow = true; continue; }
+            if (rx->len >= rx->cap && !rx_serial_more(rx)) { rx->overflow = true; continue; }
             rx->buf[rx->len++] = b;
             continue;
         }
@@ -294,6 +314,8 @@ static bool rx_feed_hid(mw_link_rx_t* rx, const uint8_t* data, size_t n, size_t*
             mw_link_rx_reset(rx);
             return false;
         }
+        if (plen <= MW_LINK_MAX_PAYLOAD && mw_link_msg_size(plen) > rx->cap && rx->grow)
+            (void)rx->grow(rx, mw_link_msg_size(plen));
         if (plen > MW_LINK_MAX_PAYLOAD || mw_link_msg_size(plen) > rx->cap) {
             rx->dropped++;
             mw_link_rx_reset(rx);
@@ -531,6 +553,14 @@ bool mw_link_inbox_pending(mw_file_kind_id_t kind, size_t* len) {
     return pending;
 }
 
+size_t mw_link_inbox_len(mw_file_kind_id_t kind) {
+    if (!kind_ok(kind)) return 0;
+    store_lock();
+    const size_t n = g.inbox[kind].len;
+    store_unlock();
+    return n;
+}
+
 mw_err_t mw_link_inbox_take(mw_file_kind_id_t kind, uint8_t* buf, size_t cap, size_t* len) {
     if (!buf || cap == 0) return MW_ERR_INVALID_ARG;
     if (!g.inited || !kind_ok((unsigned)kind)) return MW_ERR_INVALID_ARG;
@@ -642,7 +672,11 @@ static void fill_lens(uint8_t* p) {
         put_u32(p + 4 * MW_LINK_FILE_KINDS + 4 * i, (uint32_t)g.outbox[i].len);
 }
 
-static size_t reply_info(uint8_t* out, size_t cap) {
+static mw_link_room_fn s_room;
+
+void mw_link_set_room(mw_link_room_fn fn) { s_room = fn; }
+
+static size_t reply_info(uint8_t* out, size_t cap, bool large) {
     uint8_t* p = mw_link_msg_begin(MW_LINK_RSP_INFO, 0, MW_LINK_INFO_WIRE_LEN, out, cap);
     if (!p) return 0;
     memset(p, 0, MW_LINK_INFO_WIRE_LEN);
@@ -658,7 +692,7 @@ static size_t reply_info(uint8_t* out, size_t cap) {
     p[2] = g.state;
     store_unlock();
     p[3] = info.network;
-    put_u32(p + 4, MW_LINK_MAX_PAYLOAD);
+    put_u32(p + 4, MW_LINK_BASE_PAYLOAD);
     p[8]  = info.wallet_count;
     p[9]  = info.unlocked ? 1 : 0;
     p[10] = info.pp_variant ? 1 : 0;
@@ -682,6 +716,17 @@ static size_t reply_info(uint8_t* out, size_t cap) {
         p[95] = info.crash_flags;
         p[96] = (uint8_t)info.crash_stack_free;
         p[97] = (uint8_t)(info.crash_stack_free >> 8);
+    }
+    if (large && s_room) {
+        uint32_t most = s_room();
+        if (most < MW_LINK_BASE_PAYLOAD) most = MW_LINK_BASE_PAYLOAD;
+        if (most > MW_LINK_MAX_PAYLOAD)  most = MW_LINK_MAX_PAYLOAD;
+        // The key image file of N outputs: 96 * N and less than 1 KB around.
+        uint32_t outs = (most - 1024u) / 96u;
+        if (outs < MW_LINK_BASE_OUTPUTS)    outs = MW_LINK_BASE_OUTPUTS;
+        if (outs > MW_MAX_EXPORTED_OUTPUTS) outs = MW_MAX_EXPORTED_OUTPUTS;
+        put_u32(p + 98, most);
+        put_u32(p + 102, outs);
     }
     return mw_link_msg_finish(out, MW_LINK_INFO_WIRE_LEN);
 }
@@ -802,18 +847,33 @@ static size_t reply_chain(const mw_link_msg_t* m, uint8_t* out, size_t cap) {
 }
 
 static size_t link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap,
-                          bool from_ble);
+                          bool from_ble, bool large);
 
 size_t mw_link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap) {
-    return link_handle(msg, msg_len, out, cap, false);
+    return link_handle(msg, msg_len, out, cap, false, false);
+}
+
+size_t mw_link_handle_usb(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap) {
+    return link_handle(msg, msg_len, out, cap, false, true);
+}
+
+size_t mw_link_reply_room(const uint8_t* msg, size_t msg_len) {
+    size_t n = mw_link_msg_size(1024);
+    // The body CRC is checked by the handler; the header is enough here.
+    if (!g.inited || !mw_link_hdr_valid(msg, msg_len, NULL)) return n;
+    if (msg[9] != MW_LINK_CMD_GET || !kind_ok(msg[10])) return n;
+    store_lock();
+    const size_t f = mw_link_msg_size((uint32_t)g.outbox[msg[10]].len);
+    store_unlock();
+    return f > n ? f : n;
 }
 
 size_t mw_link_handle_ble(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap) {
-    return link_handle(msg, msg_len, out, cap, true);
+    return link_handle(msg, msg_len, out, cap, true, true);
 }
 
 static size_t link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size_t cap,
-                          bool from_ble) {
+                          bool from_ble, bool large) {
     if (!out || cap < MW_LINK_OVERHEAD) return 0;
     if (!g.inited) return reply_error(MW_LINK_ERR_NOT_READY, "link not initialised", out, cap);
 
@@ -844,7 +904,7 @@ static size_t link_handle(const uint8_t* msg, size_t msg_len, uint8_t* out, size
     }
 
     case MW_LINK_CMD_INFO:
-        n = reply_info(out, cap);
+        n = reply_info(out, cap, large);
         return n ? n : reply_error(MW_LINK_ERR_NO_MEMORY, "reply buffer", out, cap);
 
     case MW_LINK_CMD_STATUS:

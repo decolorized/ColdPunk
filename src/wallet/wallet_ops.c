@@ -245,7 +245,8 @@ mw_err_t mw_ops_outputs_to_keyimages_x(const mw_account_keys_t* keys,
     // 0.3.5: an export from the first transfer is the whole wallet.
     const bool snapshot = it.offset == 0;
     if (snapshot) mw_ki_cache_snapshot_begin();
-    mw_ki_cache_sync_begin();             // 0.3.6: settles what was signed here
+    // 0.3.6: settles what was signed here
+    mw_ki_cache_sync_begin_part(it.offset, it.count, it.total);
     for (uint32_t i = 0; ; ++i) {
         mw_exported_output_t o;
         mw_exported_key_image_t ki;
