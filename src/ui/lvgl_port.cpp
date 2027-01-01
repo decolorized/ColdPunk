@@ -1109,6 +1109,14 @@ uint32_t mw_ui_login_idle_ms(void) {
 // Status bar values (TZ 4.2)
 // ---------------------------------------------------------------------------
 void mw_ui_set_status(int battery_percent, bool sd, bool usb) {
+    // 0.3.90: the bar also shows the free memory (called once a second).
+    static uint32_t s_ram_kb = 0, s_psram_kb = 0;
+    uint32_t ram = 0, psram = 0;
+    if (mw_ui_mem_free_kb(&ram, &psram) && (ram != s_ram_kb || psram != s_psram_kb)) {
+        s_ram_kb   = ram;
+        s_psram_kb = psram;
+        s_status_dirty = true;
+    }
     if (battery_percent != s_batt || sd != s_sd || usb != s_usb) {
         s_batt = battery_percent;
         s_sd   = sd;

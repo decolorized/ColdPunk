@@ -95,6 +95,59 @@ static const char* battery_symbol(int pct) {
     return LV_SYMBOL_BATTERY_EMPTY;
 }
 
+// ---- free memory (0.3.90) --------------------------------------------------
+bool mw_ui_mem_free_kb(uint32_t* ram_kb, uint32_t* psram_kb) {
+#if defined(MW_LOGO_PSRAM)                       // esp_heap_caps.h is there
+    *ram_kb   = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) / 1024u);
+    *psram_kb = (uint32_t)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024u);
+    return true;
+#elif defined(MW_HOST_MEM_RAM_KB)                // host renders of the screens
+    *ram_kb   = MW_HOST_MEM_RAM_KB;
+    *psram_kb = MW_HOST_MEM_PSRAM_KB;
+    return true;
+#else
+    *ram_kb = *psram_kb = 0;
+    return false;
+#endif
+}
+
+static void mem_size(char* out, size_t cap, uint32_t kb) {
+    if (kb < 1000u) snprintf(out, cap, "%uK", (unsigned)kb);
+    else            snprintf(out, cap, "%u.%uM", (unsigned)(kb / 1024u),
+                             (unsigned)(kb % 1024u * 10u / 1024u));
+}
+
+static lv_coord_t text_width(const char* txt, const lv_font_t* font) {
+    lv_point_t sz;
+#if LVGL_VERSION_MAJOR >= 9
+    lv_text_get_size(&sz, txt, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+#else
+    lv_txt_get_size(&sz, txt, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+#endif
+    return (lv_coord_t)sz.x;
+}
+
+// The longest wording that fits `room` pixels of the small font; "" when
+// even the shortest does not.
+static void mem_text(char* out, size_t cap, lv_coord_t room) {
+    static const char* const k_fmt[] = { "RAM %s  PSRAM %s", "R %s  P %s", "%s/%s" };
+    uint32_t ram = 0, psram = 0;
+    out[0] = 0;
+    if (!mw_ui_mem_free_kb(&ram, &psram)) return;
+    char a[16], b[16];
+    mem_size(a, sizeof(a), ram);
+    mem_size(b, sizeof(b), psram);
+    for (size_t i = 0; i < sizeof(k_fmt) / sizeof(k_fmt[0]); i++) {
+        snprintf(out, cap, k_fmt[i], a, b);
+        if (text_width(out, mw_metrics()->font_small) <= room) return;
+    }
+    out[0] = 0;
+}
+
+static void label_update(lv_obj_t* lbl, const char* txt) {
+    if (strcmp(lv_label_get_text(lbl), txt) != 0) lv_label_set_text(lbl, txt);
+}
+
 static void status_paint(lv_obj_t* bar) {
     int  batt = -1;
     bool sd = false, usb = false;
@@ -120,7 +173,27 @@ static void status_paint(lv_obj_t* bar) {
                  usb ? LV_SYMBOL_USB     : " ",
                  battery_symbol(batt));
     }
-    lv_label_set_text(lbl, txt);
+    label_update(lbl, txt);
+
+    // Free RAM / PSRAM: at the left of the bar; on tiny panels (one row with
+    // the title) between the title and the icons, if the title keeps its
+    // whole width.
+    const mw_metrics_t* m = mw_metrics();
+    lv_obj_t* mem = lv_obj_get_child(bar, 1);
+    if (!mem) return;
+    lv_coord_t room = (lv_coord_t)(m->w - 2 * m->pad - text_width(txt, m->font_small) -
+                                   (m->compact ? 4 : 8));
+    if (m->compact) {
+        lv_obj_t* title = lv_obj_get_child(lv_obj_get_parent(bar), 0);
+        if (title && title != bar)
+            room = (lv_coord_t)(room - m->gap - text_width(lv_label_get_text(title),
+                                                           m->font_title));
+    }
+    char free_txt[48];
+    mem_text(free_txt, sizeof(free_txt), room);
+    label_update(mem, free_txt);
+    if (free_txt[0]) MW_OBJ_CLEAR_FLAG(mem, LV_OBJ_FLAG_HIDDEN);
+    else             lv_obj_add_flag(mem, LV_OBJ_FLAG_HIDDEN);
 }
 
 static lv_obj_t* status_widget(lv_obj_t* parent, bool inline_row) {
@@ -144,6 +217,16 @@ static lv_obj_t* status_widget(lv_obj_t* parent, bool inline_row) {
     lv_obj_add_style(lbl, mw_style_dim(), LV_PART_MAIN);
     if (!inline_row) lv_obj_align(lbl, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_label_set_text(lbl, "");
+
+    lv_obj_t* mem = lv_label_create(bar);            // child 1: free memory
+    lv_obj_add_style(mem, mw_style_dim(), LV_PART_MAIN);
+    lv_label_set_text(mem, "");
+    if (inline_row) {
+        lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW_REVERSE);   // memory, icons
+        lv_obj_set_style_pad_column(bar, 4, LV_PART_MAIN);
+    } else {
+        lv_obj_align(mem, LV_ALIGN_LEFT_MID, 0, 0);
+    }
 
     for (int i = 0; i < MW_STATUS_SLOTS; i++) {
         if (!s_status_slots[i]) { s_status_slots[i] = bar; break; }
@@ -920,6 +1003,8 @@ typedef struct {
     lv_obj_t* bar;
     lv_obj_t* lbl_detail;
     lv_obj_t* lbl_pct;
+    lv_obj_t* lbl_mem;         // free RAM / PSRAM (mw_ui_progress_mem) or NULL
+    bool      mem;
     bool      open;
     // Cancel support (mw_ui_progress_cancellable). `cancelled` is written on
     // the LVGL task and read from the crypto task; a plain volatile bool is
@@ -1163,6 +1248,7 @@ static void progress_del_cb(lv_event_t* e) {
     s_progress.bar        = NULL;
     s_progress.lbl_detail = NULL;
     s_progress.lbl_pct    = NULL;
+    s_progress.lbl_mem    = NULL;
     s_progress.page.scr   = NULL;
 }
 
@@ -1176,6 +1262,18 @@ static void progress_escape(void* user) {
     s_progress.cancelled = true;
 }
 
+// The free memory at the right of the title line; the title keeps the rest.
+static void progress_mem_paint(progress_ctx_t* c) {
+    if (!c->lbl_mem || !c->page.title) return;
+    const mw_metrics_t* m = mw_metrics();
+    char txt[48];
+    mem_text(txt, sizeof(txt),
+             (lv_coord_t)(m->w - 2 * m->pad - 6 - text_width(c->title, m->font_title)));
+    label_update(c->lbl_mem, txt);
+    const lv_coord_t used = txt[0] ? (lv_coord_t)(text_width(txt, m->font_small) + 6) : 0;
+    lv_obj_set_width(c->page.title, (lv_coord_t)(m->w - used));
+}
+
 static void progress_job(void* arg) {
     progress_ctx_t* c = (progress_ctx_t*)arg;
 
@@ -1185,6 +1283,16 @@ static void progress_job(void* arg) {
         const mw_metrics_t* m = mw_metrics();
         mw_ui_overlay_create(&c->page, c->title);
         lv_obj_add_event_cb(c->page.scr, progress_del_cb, LV_EVENT_DELETE, NULL);
+
+        if (c->mem) {
+            c->lbl_mem = lv_label_create(c->page.scr);
+            lv_obj_add_style(c->lbl_mem, mw_style_dim(), LV_PART_MAIN);
+            lv_label_set_text(c->lbl_mem, "");
+            lv_obj_add_flag(c->lbl_mem, LV_OBJ_FLAG_FLOATING);
+            lv_obj_align(c->lbl_mem, LV_ALIGN_TOP_RIGHT, -m->pad,
+                         (lv_coord_t)((lv_font_get_line_height(m->font_title) -
+                                       lv_font_get_line_height(m->font_small)) / 2));
+        }
 
         lv_obj_t* area = lv_obj_create(c->page.body);
         c->area = area;
@@ -1257,6 +1365,7 @@ static void progress_job(void* arg) {
         lv_label_set_text(c->page.title, c->title);
     }
 
+    progress_mem_paint(c);
     if (c->bar)        lv_bar_set_value(c->bar, c->permille, LV_ANIM_OFF);
     if (c->lbl_pct)    lv_label_set_text_fmt(c->lbl_pct, "%d%%", c->permille / 10);
     if (c->lbl_detail) {
@@ -1352,6 +1461,8 @@ void mw_ui_busy_hide_job(void) {
     mw_ui_page_destroy(&s_busy_page);
     s_busy_open = false;
 }
+
+void mw_ui_progress_mem(bool on) { s_progress.mem = on; }
 
 void mw_ui_progress_cancellable(bool on) {
     s_progress.cancellable = on;

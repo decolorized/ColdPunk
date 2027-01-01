@@ -659,6 +659,9 @@ lv_obj_t* mw_ui_status_bar(lv_obj_t* parent);
 void      mw_ui_status_apply(void);   // repaints every live status bar
 // Latest values published by mw_ui_set_status() (lvgl_port.cpp).
 void      mw_ui_status_values(int* battery_percent, bool* sd, bool* usb);
+// 0.3.90: free internal RAM and PSRAM in KB. False where there is no such
+// heap to ask (host and browser builds): nothing is shown then.
+bool      mw_ui_mem_free_kb(uint32_t* ram_kb, uint32_t* psram_kb);
 
 // ===========================================================================
 //  Blocking modals - safe from any task
@@ -678,6 +681,10 @@ void mw_ui_progress_close(void);
 // the next mw_ui_progress_cancellable(true).
 void mw_ui_progress_cancellable(bool on);
 bool mw_ui_progress_cancelled(void);
+// 0.3.90: free RAM / PSRAM in small print at the top right of the progress
+// page, renewed with every mw_ui_progress() call (signing). Call it BEFORE
+// the mw_ui_progress() that opens the page.
+void mw_ui_progress_mem(bool on);
 
 // Message dialog. mw_ui_message() blocks until the user dismisses it.
 // mw_ui_message_timeout() dismisses itself after timeout_ms milliseconds

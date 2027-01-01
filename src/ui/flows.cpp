@@ -2357,6 +2357,7 @@ static void handle_unsigned(const mw_account_keys_t* keys, uint8_t* file, size_t
         op_progress_t p = { T(STR_SIGNING), -1, MW_CRUMB_OP_SIGN, "" };
         mw_ops_cb_t cb = { ops_progress, &p };
         size_t out_len = 0;
+        mw_ui_progress_mem(true);            // 0.3.90: free RAM / PSRAM, top right
         mw_ui_progress(T(STR_SIGNING), 0, NULL);
         MW_LOGI("file", "signing");
         // 0.3.6: the inputs stay pending under the numbers the transactions
@@ -2366,6 +2367,7 @@ static void handle_unsigned(const mw_account_keys_t* keys, uint8_t* file, size_t
         const uint32_t first_seq = s->first_seq, n_txes = rv->n_txes;
         e = mw_ops_unsigned_sign(keys, s, out, ocap, &out_len, &cb, &er);
         mw_ui_progress_close();
+        mw_ui_progress_mem(false);
         if (e != MW_OK) {
             undo_signed(first_seq, n_txes);
             show_refusal(TX(XSTR_TX_REFUSED), &er);
@@ -2385,9 +2387,11 @@ static void handle_unsigned(const mw_account_keys_t* keys, uint8_t* file, size_t
         s_usb_signed.first_seq = first_seq;
         s_usb_signed.n = n_txes;
         if (!(mw_wallet_store_opts() & MW_ACC_OPT_NO_BALANCE)) {
+            mw_ui_progress_mem(true);
             mw_ui_progress(T(STR_SIGNING), 1000, TX(XSTR_SAVING));
             record_signed(rv);
             mw_ui_progress_close();
+            mw_ui_progress_mem(false);
         }
         result_ready();
         if (sink->saved_as) {
