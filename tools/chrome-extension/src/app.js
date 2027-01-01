@@ -99,7 +99,7 @@ function toast(text, bad) {
 const copy = text => button(t('copy'), async () => { await navigator.clipboard.writeText(text); toast(t('copied')); }, '.quiet');
 // The first and last characters stand out: they are what people compare.
 const addr = a => h('span.addr', {}, h('b', {}, a.slice(0, 8)), a.slice(8, -8), h('b', {}, a.slice(-8)));
-// Under the start, lock, main and settings pages: the flasher of the site and the
+// In the head of the start, lock, main and settings pages: the flasher of the site and the
 // address of the project. It is nobody's wallet address, so it says what it is for
 // and never stands next to an address of the user. A new tab: the wallet stays open.
 const DONATE = '86GxG9Rgd4X5CgKHC5nhdTiR74Tz8w7Ks9gnjqMUgepnb3j2LTATUUVXtxV9aBGJcp7NwAXxHX3HZTtZUivAkWXGUvWz5oL';
@@ -113,10 +113,10 @@ async function donate() {
   if (!a.unlocked) return toast(t('donateNone'));
   go('send', { address: DONATE }); scrollTo(0, 0);
 }
-function foot() {
+function top() {
   const key = copy(DONATE); key.setAttribute('aria-label', t('donateCopy'));
-  return h('footer.foot', {}, h('p', {}, h('a', { href: onSite ? '../flash/' : 'https://monerocoldwallet.diy/flash/', target: '_blank', rel: 'noopener noreferrer' }, t('flash'))),
-    h('p', {}, t('donate')), h('button.give', { type: 'button', title: t('donateGo'), onclick: action(donate) }, addr(DONATE)), key);
+  return h('div.top', {}, h('span', {}, t('donate')), h('button.give', { type: 'button', title: t('donateGo'), onclick: action(donate) }, addr(DONATE)), key,
+    h('a', { href: onSite ? '../flash/' : 'https://monerocoldwallet.diy/flash/', target: '_blank', rel: 'noopener noreferrer' }, t('flash')));
 }
 function pickFile() {
   return new Promise((ok, no) => {
@@ -311,7 +311,7 @@ function welcome() {
     const j = await onDevice(h('p', {}, t('confirmView')), o => device.requestViewOnly(o));
     await setup({ address: j.address, viewKey: j.view_key, restoreHeight: j.restore_height || 0, network: NET.indexOf(j.network), name: j.wallet });
   };
-  show(vault ? nav() : brand(langSwitch()), h('main', {}, vault && backHome(),
+  show(vault ? nav() : brand(langSwitch()), top(), h('main', {}, vault && backHome(),
     h('h1', {}, vault ? t('addWallet') : 'ColdPunk Wallet'), h('p.lead', {}, t(vault ? 'addText' : 'lead')),
     !Object.values(HAS).some(Boolean) ? h('section.card', {}, bluefy() || h('p', {}, t('noDevices'))) : h('section.card', {}, h('ol', {}, h('li', {}, t(HAS.hid || HAS.serial ? 's1' : 's1ble')), h('li', {}, t('s2')), h('li', {}, t('s3'))),
       h('div.row', {}, HAS.hid && button(t('connect'), via('hid'), '.main'), HAS.serial && button(t('connectSerial'), via('serial')), hasBle && button(t('connectBle'), via('ble'), HAS.hid ? '' : '.main')),
@@ -325,7 +325,7 @@ function welcome() {
       }), button(t('manual'), async () => setup({ address: '', viewKey: '', restoreHeight: 0, manual: true }))),
       h('p', {}, t('scanHint')), scanButton(async () => { const w = await scanKeys(); if (w) await setup({ restoreHeight: 0, ...w }); }))),
     // Whoever serves a page can change it: a copy of one's own depends on nobody.
-    onSite && !vault && h('p.dim.site', {}, t('siteText') + ' ', h('a', { href: 'ColdPunk-Wallet.zip', download: '' }, t('siteGet'))), foot()));
+    onSite && !vault && h('p.dim.site', {}, t('siteText') + ' ', h('a', { href: 'ColdPunk-Wallet.zip', download: '' }, t('siteGet')))));
 }
 
 function nodePicker(network, current) {
@@ -416,9 +416,9 @@ async function setup(w) {
 async function timed(name, f) { step(name); try { const r = await f(); step(null); return r; } catch (e) { failed(); throw e; } }
 function unlock() {
   const p = pwInput('current-password');
-  show(brand(langSwitch()), h('main', {}, h('form.card.narrow', { onsubmit: action(async () => { vault = await timed('password', () => Vault.open(p.value)); await openCurrent(); }) },
+  show(brand(langSwitch()), top(), h('main', {}, h('form.card.narrow', { onsubmit: action(async () => { vault = await timed('password', () => Vault.open(p.value)); await openCurrent(); }) },
     h('h1', {}, t('open')), h('div', { id: 'behind', role: 'status' }), field(t('password'), p), h('button.main', { type: 'submit' }, t('unlock')),
-    h('details', {}, h('summary', {}, t('forgot')), h('p', {}, t('forgotText')), button(t('erase'), async () => { if (await ask(t('forgotText'), t('erase'))) { const k = kept; kept = null; await k?.engine.close(); await k?.vault.busy; await Vault.erase(); scanLine(); welcome(); } }, '.danger'))), foot()));
+    h('details', {}, h('summary', {}, t('forgot')), h('p', {}, t('forgotText')), button(t('erase'), async () => { if (await ask(t('forgotText'), t('erase'))) { const k = kept; kept = null; await k?.engine.close(); await k?.vault.busy; await Vault.erase(); scanLine(); welcome(); } }, '.danger')))));
   scanLine(); p.focus();
 }
 
@@ -574,7 +574,7 @@ function statusLine() {
 const nav = () => brand(wallet.meta.network ? h('span.tag', {}, t('testnet', NET[wallet.meta.network])) : null,
   h('button.quiet', { type: 'button', onclick: () => go('settings') }, t('settings')), h('button.quiet', { type: 'button', onclick: lock }, t('lock')));
 const backHome = () => h('button.quiet.back', { type: 'button', onclick: () => go('home') }, '← ' + t('back'));
-const sub = (title, ...kids) => show(nav(), h('main', {}, backHome(), h('h1', {}, title), ...kids));
+const sub = (title, ...kids) => show(nav(), page === 'settings' && top(), h('main', {}, backHome(), h('h1', {}, title), ...kids));
 function go(p, form) { unsent = false; if (p !== page) change(); page = p; form ? send(form) : render(); }
 const route = () => engine ? render() : Vault.exists().then(x => x ? unlock() : welcome());
 function render() { ({ home, receive, send: () => send(), settings, add: welcome })[page](); }
@@ -651,7 +651,7 @@ function payment(x) {
 }
 function home() {
   const d = data, a = account(), list = a?.history ?? [];
-  show(nav(), h('main', {},
+  show(nav(), top(), h('main', {},
     upgrade && h('section.card.warn', {}, h('p', {}, t('upgrade'))),
     h('section.hero', {}, h('div.pick', {}, picker(), d && accountPicker(d)),
       h('div.big' + (a?.unsynced ? '.unsure' : ''), {}, a ? (a.unsynced ? '≈ ' : '') + format(a.balance) : '…', h('small', {}, ' XMR')),
@@ -666,7 +666,7 @@ function home() {
       h('details', { id: 'codes' }, h('summary', {}, t('kiCodes')), h('p', {}, t('qrNeeds')), button(t('qrStart'), async () => { let n = 0; for (const x of await engine.exportParts()) { const f = await byQr('output', x, 'keyimage'); if (!f) return; n += await engine.importKeyImageFile(f); } toast(t('kiDone', n)); }))),
     h('h2', {}, t('history')),
     // The newest ones, and every one that still needs the device.
-    list.length ? h('ul.list', {}, list.filter((x, i) => i < 200 || x.unsynced).map(payment)) : h('p.dim', {}, t('empty')), foot()));
+    list.length ? h('ul.list', {}, list.filter((x, i) => i < 200 || x.unsynced).map(payment)) : h('p.dim', {}, t('empty'))));
   statusLine();
 }
 
@@ -823,7 +823,7 @@ function settings() {
       if (!await ask(t('removeText'), t('removeGo'))) return;
       const { id } = wallet; await closeWallet(); await vault.remove(id);
       if (vault.current) await openCurrent(); else { await stop(); await Vault.erase(); welcome(); } }, '.danger')),
-    h('p.dim', {}, t('version', VERSION), h('small', {}, took())), foot());
+    h('p.dim', {}, t('version', VERSION), h('small', {}, took())));
 }
 
 // An answer the closed engine still owes may never come: nobody waits for it.
