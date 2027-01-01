@@ -681,10 +681,6 @@ void mw_ui_progress_close(void);
 // the next mw_ui_progress_cancellable(true).
 void mw_ui_progress_cancellable(bool on);
 bool mw_ui_progress_cancelled(void);
-// 0.3.90: free RAM / PSRAM in small print at the top right of the progress
-// page, renewed with every mw_ui_progress() call (signing). Call it BEFORE
-// the mw_ui_progress() that opens the page.
-void mw_ui_progress_mem(bool on);
 
 // Message dialog. mw_ui_message() blocks until the user dismisses it.
 // mw_ui_message_timeout() dismisses itself after timeout_ms milliseconds

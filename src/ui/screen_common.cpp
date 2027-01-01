@@ -241,7 +241,57 @@ lv_obj_t* mw_ui_status_bar(lv_obj_t* parent) {
     return status_widget(parent, false);
 }
 
+// 0.3.91: free memory on the pages without a status bar that show work going
+// on (progress, "Please wait"): small print at the right of the title, or on
+// a line of its own under a title too long for that (`own_line` false: not
+// shown then, the page needs every line for its text).
+static lv_obj_t* page_mem_create(mw_page_t* p) {
+    lv_obj_t* lbl = lv_label_create(p->scr);
+    lv_obj_add_style(lbl, mw_style_dim(), LV_PART_MAIN);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(lbl, mw_metrics()->pad, LV_PART_MAIN);
+    lv_label_set_text(lbl, "");
+    lv_obj_move_to_index(lbl, 1);                    // title, this, body
+    lv_obj_add_flag(lbl, LV_OBJ_FLAG_HIDDEN);
+    return lbl;
+}
+
+static void page_mem_paint(mw_page_t* p, lv_obj_t* lbl, bool own_line) {
+    if (!lbl || !p->scr || !p->title) return;
+    const mw_metrics_t* m = mw_metrics();
+    const lv_coord_t wide = (lv_coord_t)(m->w - 2 * m->pad);
+    char txt[48];
+    mem_text(txt, sizeof(txt),
+             (lv_coord_t)(wide - 6 - text_width(lv_label_get_text(p->title), m->font_title)));
+    const bool beside = txt[0] != 0;
+    if (!beside && own_line) mem_text(txt, sizeof(txt), wide);
+    if (!txt[0]) {
+        lv_obj_add_flag(lbl, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_width(p->title, lv_pct(100));
+        return;
+    }
+    label_update(lbl, txt);
+    if (beside) {
+        lv_obj_add_flag(lbl, LV_OBJ_FLAG_FLOATING);
+        lv_obj_set_width(lbl, LV_SIZE_CONTENT);
+        lv_obj_align(lbl, LV_ALIGN_TOP_RIGHT, 0,
+                     (lv_coord_t)((lv_font_get_line_height(m->font_title) -
+                                   lv_font_get_line_height(m->font_small)) / 2));
+        lv_obj_set_width(p->title, (lv_coord_t)(m->w - 6 -
+                                                text_width(txt, m->font_small)));
+    } else {
+        MW_OBJ_CLEAR_FLAG(lbl, LV_OBJ_FLAG_FLOATING);
+        lv_obj_set_align(lbl, LV_ALIGN_DEFAULT);
+        lv_obj_set_width(lbl, lv_pct(100));
+        lv_obj_set_width(p->title, lv_pct(100));
+    }
+    MW_OBJ_CLEAR_FLAG(lbl, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void work_pages_mem_paint(void);
+
 void mw_ui_status_apply(void) {
+    work_pages_mem_paint();
     for (int i = 0; i < MW_STATUS_SLOTS; i++) {
         if (s_status_slots[i]) status_paint(s_status_slots[i]);
     }
@@ -1003,8 +1053,7 @@ typedef struct {
     lv_obj_t* bar;
     lv_obj_t* lbl_detail;
     lv_obj_t* lbl_pct;
-    lv_obj_t* lbl_mem;         // free RAM / PSRAM (mw_ui_progress_mem) or NULL
-    bool      mem;
+    lv_obj_t* lbl_mem;         // free RAM / PSRAM
     bool      open;
     // Cancel support (mw_ui_progress_cancellable). `cancelled` is written on
     // the LVGL task and read from the crypto task; a plain volatile bool is
@@ -1262,16 +1311,11 @@ static void progress_escape(void* user) {
     s_progress.cancelled = true;
 }
 
-// The free memory at the right of the title line; the title keeps the rest.
+// Several lines of text (the sound exchange's code) on a 64 px high panel
+// keep the whole page.
 static void progress_mem_paint(progress_ctx_t* c) {
-    if (!c->lbl_mem || !c->page.title) return;
-    const mw_metrics_t* m = mw_metrics();
-    char txt[48];
-    mem_text(txt, sizeof(txt),
-             (lv_coord_t)(m->w - 2 * m->pad - 6 - text_width(c->title, m->font_title)));
-    label_update(c->lbl_mem, txt);
-    const lv_coord_t used = txt[0] ? (lv_coord_t)(text_width(txt, m->font_small) + 6) : 0;
-    lv_obj_set_width(c->page.title, (lv_coord_t)(m->w - used));
+    page_mem_paint(&c->page, c->lbl_mem,
+                   !(mw_metrics()->slim && strchr(c->detail, '\n')));
 }
 
 static void progress_job(void* arg) {
@@ -1284,15 +1328,8 @@ static void progress_job(void* arg) {
         mw_ui_overlay_create(&c->page, c->title);
         lv_obj_add_event_cb(c->page.scr, progress_del_cb, LV_EVENT_DELETE, NULL);
 
-        if (c->mem) {
-            c->lbl_mem = lv_label_create(c->page.scr);
-            lv_obj_add_style(c->lbl_mem, mw_style_dim(), LV_PART_MAIN);
-            lv_label_set_text(c->lbl_mem, "");
-            lv_obj_add_flag(c->lbl_mem, LV_OBJ_FLAG_FLOATING);
-            lv_obj_align(c->lbl_mem, LV_ALIGN_TOP_RIGHT, -m->pad,
-                         (lv_coord_t)((lv_font_get_line_height(m->font_title) -
-                                       lv_font_get_line_height(m->font_small)) / 2));
-        }
+        c->lbl_mem = page_mem_create(&c->page);
+        progress_mem_paint(c);                       // before the logo takes the room
 
         lv_obj_t* area = lv_obj_create(c->page.body);
         c->area = area;
@@ -1421,11 +1458,20 @@ bool mw_ui_page_is_active(void) { return s_active_page != NULL; }
 // ---------------------------------------------------------------------------
 static mw_page_t s_busy_page;
 static bool      s_busy_open;
+static lv_obj_t* s_busy_mem;
 
 static void busy_del_cb(lv_event_t* e) {
     MW_UNUSED(e);
     s_busy_open = false;
+    s_busy_mem  = NULL;
     s_busy_page.scr = NULL;
+}
+
+// Once a second, with the status bar; the progress page also repaints its
+// numbers with every step.
+static void work_pages_mem_paint(void) {
+    if (s_progress.open) progress_mem_paint(&s_progress);
+    if (s_busy_open)     page_mem_paint(&s_busy_page, s_busy_mem, true);
 }
 
 void mw_ui_busy_show_job(void) {
@@ -1433,6 +1479,8 @@ void mw_ui_busy_show_job(void) {
     const mw_metrics_t* m = mw_metrics();
     mw_ui_overlay_create(&s_busy_page, TX(XSTR_BUSY));
     lv_obj_add_event_cb(s_busy_page.scr, busy_del_cb, LV_EVENT_DELETE, NULL);
+    s_busy_mem = page_mem_create(&s_busy_page);
+    page_mem_paint(&s_busy_page, s_busy_mem, true);
     lv_obj_t* area = lv_obj_create(s_busy_page.body);
     lv_obj_remove_style_all(area);
     lv_obj_set_width(area, lv_pct(100));
@@ -1461,8 +1509,6 @@ void mw_ui_busy_hide_job(void) {
     mw_ui_page_destroy(&s_busy_page);
     s_busy_open = false;
 }
-
-void mw_ui_progress_mem(bool on) { s_progress.mem = on; }
 
 void mw_ui_progress_cancellable(bool on) {
     s_progress.cancellable = on;
