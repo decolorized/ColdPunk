@@ -29,13 +29,16 @@ try {
   await click('Connect by USB'); await text('Protect the wallet');
   for (const i of [0, 1]) await page.locator('input[type=password]').nth(i).fill('correct horse');
   await page.locator('input[type=number]').first().fill('0'); await page.locator('form select').selectOption(''); await page.getByRole('textbox', { name: 'Another node' }).fill(url);
-  await click('Create'); await text('Up to date'); await click('Sync key images'); await text('Key images received');
+  await click('Create'); await text('Up to date'); const DONATE = /const DONATE = '(\w{95})'/.exec(fs.readFileSync('src/app.js', 'utf8'))[1], give = page.locator('button.give');
+  await give.click(); await text('Sync key images first'); assert.equal(await page.locator('form.card textarea').count(), 0); await click('Sync key images'); await text('Key images received');
 
   await click('Receive'); await click('New address'); await page.locator('.recv h2', { hasText: 'Address 1' }).waitFor();
   const full = (await page.locator('.recv .addr').innerText()).trim(), lines = await page.locator('.line .addr').allInnerTexts(); assert(lines.length >= 2 && lines.every(a => /^\w{95}$/.test(a.trim())) && lines.some(a => a.trim() === full), lines.join()); assert(!(await page.locator('main').innerText()).includes('…'));
   for (const width of [320, 390, 900]) { await page.setViewportSize({ width, height: 900 }); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'addresses ' + width); await shot('receive-' + width); } step('whole addresses in the list: ' + lines.length);
 
-  await click('← Back'); await click('Send'); await page.locator('textarea').fill('888tNkZrPN6JsEgekjMnABU4TBzc2Dt29EPAvkRxbANsAnjyPbb3iQ1YBRk1UXcdRsiKc9dhwMVgN5S9cQUiyoogDavup3H'); await page.locator('.amount input').fill('0.5'); await click('Continue'); await text('Check the payment');
+  // A donation: the address is filled in, the amount is not.
+  await click('Settings'); await give.click(); assert.equal(await page.locator('form.card textarea').inputValue(), DONATE); await click('← Back'); await click('Send'); assert.equal(await page.locator('form.card textarea').inputValue(), ''); await click('← Back');
+  await give.click(); assert.equal(await page.locator('form.card textarea').inputValue(), DONATE); assert.equal(await page.locator('.amount input').inputValue(), ''); await shot('donate'); await page.locator('.amount input').fill('0.5'); await click('Continue'); await text('Check the payment'); assert.equal((await page.locator('dd .addr').first().innerText()).trim(), DONATE);
   await click('Sign on the device'); await text('Send this payment?'); await click('Confirm and send'); await text('The payment is in the network'); await page.locator('#way .now').waitFor();
   assert.deepEqual(await way('#way .stages'), ['+Sent to the node', '+In the mempool', '>Waiting for a block, usually about 2 minutes', '-Confirmations: 0 of 10', '-Completed, the change can be spent']); await shot('sent'); step('sent: in the mempool');
   node.mine(); await page.locator('#way', { hasText: 'In block' }).waitFor({ timeout: 70000 }); const a = await way('#way .stages'); assert.match(a[2], /^\+In block 120$/); assert.match(a[3], /^>Confirmations: 1 of 10$/); await shot('block'); step('the page after sending goes on by itself: ' + a[3]);

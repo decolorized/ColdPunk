@@ -23,8 +23,11 @@ try {
     const link = foot.getByRole('link', { name: ru ? 'Прошить или обновить устройство' : 'Flash or update a device' });
     assert.deepEqual(await link.evaluate(e => [e.href, e.target, e.rel]), [FLASH, '_blank', 'noopener noreferrer']);
     assert.match(await foot.innerText(), ru ? /Донат проекту ColdPunk:/ : /Donate to the ColdPunk project:/);
-    await page.evaluate(() => { document.querySelector('.toast')?.remove(); }); await foot.getByRole('button').click(); await page.locator('.toast').waitFor();
+    await page.evaluate(() => { document.querySelector('.toast')?.remove(); }); await foot.getByRole('button', { name: ru ? 'Копировать адрес для донатов' : 'Copy the donation address' }).click(); await page.locator('.toast').waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), DONATE);
+    // The whole address; a click on it copies it, or says why nothing can be sent yet.
+    const give = foot.locator('button.give'); assert.equal((await give.innerText()).trim(), DONATE); await page.evaluate(() => { document.querySelector('.toast').remove(); return navigator.clipboard.writeText('-'); }); await give.click();
+    const say = await page.locator('.toast').innerText(), open = /main|settings/.test(where); assert.match(say, open ? /no coins to send|пока нет монет/ : /Address copied\. Open|Адрес скопирован\. Чтобы/, where); assert.equal(await page.evaluate(() => navigator.clipboard.readText()), open ? '-' : DONATE);
     for (const width of [320, 390, 700]) { await page.setViewportSize({ width, height: 800 }); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), where + ' ' + width); await a.shot(`${where}-${width}`); }
     step(where);
   };

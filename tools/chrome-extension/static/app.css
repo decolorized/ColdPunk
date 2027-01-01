@@ -48,7 +48,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); }
 dl { margin: 0 0 16px; display: grid; grid-template-columns: minmax(80px, auto) 1fr; gap: 8px 18px; } dt { color: var(--dim); } dd { margin: 0; font-variant-numeric: tabular-nums; } dd .addr { margin: 0; } .sum { font-size: 22px; font-weight: 650; line-height: 1.2; }
 .recv { display: grid; grid-template-columns: 220px 1fr; gap: 24px; } .qr { width: 220px; height: 220px; background: #fff; border-radius: 8px; }
 .site { margin-top: 24px; font-size: 14.5px; } a { color: var(--accent); }
-.foot { margin-top: 40px; padding-top: 16px; border-top: 1px solid #24242b; color: var(--dim); font-size: 14.5px; } .foot p { margin: 0; } .foot code { font: 14px ui-monospace, Consolas, monospace; white-space: nowrap; }
+.foot { margin-top: 40px; padding-top: 16px; border-top: 1px solid #24242b; color: var(--dim); font-size: 14.5px; } .foot p { margin: 0; } .foot p + .give { margin-top: 2px; } .give { display: block; width: 100%; padding: 4px 0; border: 0; background: none; text-align: left; } .give .addr { margin: 0; font-size: 14px; } .give:hover .addr { text-decoration: underline; } .foot .quiet { margin-left: -10px; }
 .via { margin: 14px 0; }
 dialog .warn { box-shadow: none; color: var(--warn); }
 .tag { background: var(--warn); color: #000; border-radius: 6px; padding: 2px 8px; font-size: 13.5px; }

@@ -103,10 +103,20 @@ const addr = a => h('span.addr', {}, h('b', {}, a.slice(0, 8)), a.slice(8, -8), 
 // address of the project. It is nobody's wallet address, so it says what it is for
 // and never stands next to an address of the user. A new tab: the wallet stays open.
 const DONATE = '86GxG9Rgd4X5CgKHC5nhdTiR74Tz8w7Ks9gnjqMUgepnb3j2LTATUUVXtxV9aBGJcp7NwAXxHX3HZTtZUivAkWXGUvWz5oL';
+// A click on it fills in the form to send; the amount is the person's, and the
+// device and this page ask as for any payment. With no wallet open it only copies.
+async function donate() {
+  const d = data, a = engine && account();
+  if (!engine || wallet.meta.network) { await navigator.clipboard.writeText(DONATE); return toast(t(engine ? 'donateNet' : 'donateOpen')); }
+  if (!d || upgrade) return toast(t('donateWait'));
+  if (d.unsynced) return toast(t('donateSync'));
+  if (!a.unlocked) return toast(t('donateNone'));
+  go('send', { address: DONATE }); scrollTo(0, 0);
+}
 function foot() {
   const key = copy(DONATE); key.setAttribute('aria-label', t('donateCopy'));
   return h('footer.foot', {}, h('p', {}, h('a', { href: onSite ? '../flash/' : 'https://monerocoldwallet.diy/flash/', target: '_blank', rel: 'noopener noreferrer' }, t('flash'))),
-    h('p', {}, t('donate') + ' ', h('code', { title: DONATE }, DONATE.slice(0, 8) + '…' + DONATE.slice(-8)), key));
+    h('p', {}, t('donate')), h('button.give', { type: 'button', title: t('donateGo'), onclick: action(donate) }, addr(DONATE)), key);
 }
 function pickFile() {
   return new Promise((ok, no) => {
@@ -565,7 +575,7 @@ const nav = () => brand(wallet.meta.network ? h('span.tag', {}, t('testnet', NET
   h('button.quiet', { type: 'button', onclick: () => go('settings') }, t('settings')), h('button.quiet', { type: 'button', onclick: lock }, t('lock')));
 const backHome = () => h('button.quiet.back', { type: 'button', onclick: () => go('home') }, '← ' + t('back'));
 const sub = (title, ...kids) => show(nav(), h('main', {}, backHome(), h('h1', {}, title), ...kids));
-function go(p) { unsent = false; if (p !== page) change(); page = p; render(); }
+function go(p, form) { unsent = false; if (p !== page) change(); page = p; form ? send(form) : render(); }
 const route = () => engine ? render() : Vault.exists().then(x => x ? unlock() : welcome());
 function render() { ({ home, receive, send: () => send(), settings, add: welcome })[page](); }
 
