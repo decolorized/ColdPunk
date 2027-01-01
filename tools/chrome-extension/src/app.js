@@ -99,6 +99,15 @@ function toast(text, bad) {
 const copy = text => button(t('copy'), async () => { await navigator.clipboard.writeText(text); toast(t('copied')); }, '.quiet');
 // The first and last characters stand out: they are what people compare.
 const addr = a => h('span.addr', {}, h('b', {}, a.slice(0, 8)), a.slice(8, -8), h('b', {}, a.slice(-8)));
+// Under the start, lock, main and settings pages: the flasher of the site and the
+// address of the project. It is nobody's wallet address, so it says what it is for
+// and never stands next to an address of the user. A new tab: the wallet stays open.
+const DONATE = '86GxG9Rgd4X5CgKHC5nhdTiR74Tz8w7Ks9gnjqMUgepnb3j2LTATUUVXtxV9aBGJcp7NwAXxHX3HZTtZUivAkWXGUvWz5oL';
+function foot() {
+  const key = copy(DONATE); key.setAttribute('aria-label', t('donateCopy'));
+  return h('footer.foot', {}, h('p', {}, h('a', { href: onSite ? '../flash/' : 'https://monerocoldwallet.diy/flash/', target: '_blank', rel: 'noopener noreferrer' }, t('flash'))),
+    h('p', {}, t('donate') + ' ', h('code', { title: DONATE }, DONATE.slice(0, 8) + '…' + DONATE.slice(-8)), key));
+}
 function pickFile() {
   return new Promise((ok, no) => {
     const i = h('input', { type: 'file' });
@@ -306,7 +315,7 @@ function welcome() {
       }), button(t('manual'), async () => setup({ address: '', viewKey: '', restoreHeight: 0, manual: true }))),
       h('p', {}, t('scanHint')), scanButton(async () => { const w = await scanKeys(); if (w) await setup({ restoreHeight: 0, ...w }); }))),
     // Whoever serves a page can change it: a copy of one's own depends on nobody.
-    onSite && !vault && h('p.dim.site', {}, t('siteText') + ' ', h('a', { href: 'ColdPunk-Wallet.zip', download: '' }, t('siteGet')))));
+    onSite && !vault && h('p.dim.site', {}, t('siteText') + ' ', h('a', { href: 'ColdPunk-Wallet.zip', download: '' }, t('siteGet'))), foot()));
 }
 
 function nodePicker(network, current) {
@@ -399,7 +408,7 @@ function unlock() {
   const p = pwInput('current-password');
   show(brand(langSwitch()), h('main', {}, h('form.card.narrow', { onsubmit: action(async () => { vault = await timed('password', () => Vault.open(p.value)); await openCurrent(); }) },
     h('h1', {}, t('open')), h('div', { id: 'behind', role: 'status' }), field(t('password'), p), h('button.main', { type: 'submit' }, t('unlock')),
-    h('details', {}, h('summary', {}, t('forgot')), h('p', {}, t('forgotText')), button(t('erase'), async () => { if (await ask(t('forgotText'), t('erase'))) { const k = kept; kept = null; await k?.engine.close(); await k?.vault.busy; await Vault.erase(); scanLine(); welcome(); } }, '.danger')))));
+    h('details', {}, h('summary', {}, t('forgot')), h('p', {}, t('forgotText')), button(t('erase'), async () => { if (await ask(t('forgotText'), t('erase'))) { const k = kept; kept = null; await k?.engine.close(); await k?.vault.busy; await Vault.erase(); scanLine(); welcome(); } }, '.danger'))), foot()));
   scanLine(); p.focus();
 }
 
@@ -631,7 +640,7 @@ function home() {
       h('details', { id: 'codes' }, h('summary', {}, t('kiCodes')), h('p', {}, t('qrNeeds')), button(t('qrStart'), async () => { const f = await byQr('output', await engine.exportOutputs(), 'keyimage'); if (f) toast(t('kiDone', await engine.importKeyImageFile(f))); }))),
     h('h2', {}, t('history')),
     // The newest ones, and every one that still needs the device.
-    list.length ? h('ul.list', {}, list.filter((x, i) => i < 200 || x.unsynced).map(payment)) : h('p.dim', {}, t('empty'))));
+    list.length ? h('ul.list', {}, list.filter((x, i) => i < 200 || x.unsynced).map(payment)) : h('p.dim', {}, t('empty')), foot()));
   statusLine();
 }
 
@@ -781,7 +790,7 @@ function settings() {
       if (!await ask(t('removeText'), t('removeGo'))) return;
       const { id } = wallet; await closeWallet(); await vault.remove(id);
       if (vault.current) await openCurrent(); else { await stop(); await Vault.erase(); welcome(); } }, '.danger')),
-    h('p.dim', {}, t('version', VERSION), h('small', {}, took())));
+    h('p.dim', {}, t('version', VERSION), h('small', {}, took())), foot());
 }
 
 // An answer the closed engine still owes may never come: nobody waits for it.
